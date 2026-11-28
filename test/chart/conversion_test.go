@@ -34,6 +34,8 @@ import (
 	networkingv1 "k8s.io/api/networking/v1"
 	policyv1 "k8s.io/api/policy/v1"
 	apix "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
+	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"sigs.k8s.io/yaml"
@@ -183,8 +185,8 @@ func TestConversionCertificate(t *testing.T) {
 	}
 }
 
-// TestConversionPod makes sure that the webhook pod has no token, no environment and no volume
-// other than the certificate.
+// TestConversionPod makes sure that the webhook pod has no token, no environment other than its
+// memory limit, and no volume other than the certificate.
 func TestConversionPod(t *testing.T) {
 	out := render(t, "")
 	sa := one[corev1.ServiceAccount](t, out, "ServiceAccount")
@@ -201,8 +203,17 @@ func TestConversionPod(t *testing.T) {
 		t.Fatalf("got the pod %+v", pod)
 	}
 	c := pod.Containers[0]
-	if !slices.Equal(c.Command, []string{"/conversion"}) || len(c.Args) != 0 || len(c.Env) != 0 || len(c.EnvFrom) != 0 {
+	if !slices.Equal(c.Command, []string{"/conversion"}) || len(c.Args) != 0 || len(c.EnvFrom) != 0 {
 		t.Errorf("want only the command /conversion, got %+v", c)
+	}
+	wantEnv := []corev1.EnvVar{{Name: "KOODAM_MEMORY_LIMIT", ValueFrom: &corev1.EnvVarSource{
+		ResourceFieldRef: &corev1.ResourceFieldSelector{ContainerName: "conversion", Resource: "limits.memory",
+			Divisor: resource.MustParse("1")}}}}
+	if !equality.Semantic.DeepEqual(c.Env, wantEnv) {
+		t.Errorf("want only the memory limit in the environment, got %+v", c.Env)
+	}
+	if got := c.Resources.Limits[corev1.ResourceMemory]; got.Cmp(resource.MustParse("1Gi")) != 0 {
+		t.Errorf("want the memory limit 1Gi, got %s", got.String())
 	}
 	if len(c.Ports) != 1 || c.Ports[0].ContainerPort != 9443 || c.Ports[0].Name != convertPort {
 		t.Errorf("got the ports %+v", c.Ports)

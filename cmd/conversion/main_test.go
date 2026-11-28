@@ -179,3 +179,36 @@ func TestServer(t *testing.T) {
 		t.Errorf("got the output %q, want %q", got, want)
 	}
 }
+
+// TestSetMemoryLimit checks that the Go memory limit is 90% of a valid container limit, and that
+// GOMEMLIMIT or a value that is not valid makes no change.
+func TestSetMemoryLimit(t *testing.T) {
+	const gib = int64(1 << 30)
+	for _, tc := range []struct {
+		name string
+		env  map[string]string
+		want int64
+		out  string
+	}{
+		{name: "unset", env: map[string]string{}},
+		{name: "valid", env: map[string]string{memoryLimitEnv: "1073741824"}, want: gib / 10 * 9,
+			out: fmt.Sprintf(msgMemory, gib/10*9) + "\n"},
+		{name: "GOMEMLIMIT set", env: map[string]string{"GOMEMLIMIT": "100MiB", memoryLimitEnv: "1073741824"}},
+		{name: "not a number", env: map[string]string{memoryLimitEnv: "1Gi"}, out: fmt.Sprintf(msgBadMem, "1Gi") + "\n"},
+		{name: "zero", env: map[string]string{memoryLimitEnv: "0"}, out: fmt.Sprintf(msgBadMem, "0") + "\n"},
+		{name: "negative", env: map[string]string{memoryLimitEnv: "-5"}, out: fmt.Sprintf(msgBadMem, "-5") + "\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			lookup := func(key string) (string, bool) {
+				value, ok := tc.env[key]
+				return value, ok
+			}
+			var got int64
+			out := &bytes.Buffer{}
+			setMemoryLimit(lookup, func(limit int64) int64 { got = limit; return 0 }, out)
+			if got != tc.want || out.String() != tc.out {
+				t.Errorf("got the limit %d and the output %q, want %d and %q", got, out.String(), tc.want, tc.out)
+			}
+		})
+	}
+}

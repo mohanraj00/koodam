@@ -46,6 +46,14 @@ spec:
         - containerPort: 9443
           name: convert
           protocol: TCP
+        # The webhook sets the Go memory limit to 90% of the container memory limit.
+        env:
+        - name: KOODAM_MEMORY_LIMIT
+          valueFrom:
+            resourceFieldRef:
+              containerName: conversion
+              resource: limits.memory
+              divisor: "1"
         securityContext:
           readOnlyRootFilesystem: true
           allowPrivilegeEscalation: false
@@ -69,7 +77,7 @@ spec:
         resources:
           limits:
             cpu: 500m
-            memory: 512Mi
+            memory: 1Gi
           requests:
             cpu: 10m
             memory: 64Mi

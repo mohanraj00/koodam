@@ -359,10 +359,11 @@ conversion:
   enabled: true
   # With 2 or more replicas, the chart adds a PodDisruptionBudget with minAvailable 1.
   replicas: 2
+  # The webhook sets the Go memory limit to 90% of limits.memory.
   resources:
     limits:
       cpu: 500m
-      memory: 512Mi
+      memory: 1Gi
     requests:
       cpu: 10m
       memory: 64Mi
