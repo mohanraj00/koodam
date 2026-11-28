@@ -119,12 +119,13 @@ test-e2e: setup-test-e2e manifests generate fmt vet ## Run the e2e tests. Expect
 # The upgrade test installs the released chart on kind, makes one v1alpha1 object of each kind,
 # upgrades to the chart and the image of this tree, and runs hack/migrate-storage.sh. It needs
 # kind, helm, kubectl and access to the registry of the release. UPGRADE_ARGS are more flags for
-# go test.
+# go test. The flag -count=1 turns off the test cache: go test does not see the charts, the
+# images and the script as inputs, so a cached result does not show a change of them.
 UPGRADE_ARGS ?=
 
 .PHONY: test-upgrade
 test-upgrade: setup-test-e2e manifests generate fmt vet ## Run the upgrade test from the last release on Kind.
-	KIND=$(KIND) KIND_CLUSTER=$(KIND_CLUSTER) go test -tags=upgrade ./test/upgrade/ -run TestUpgrade -v -timeout 40m $(UPGRADE_ARGS)
+	KIND=$(KIND) KIND_CLUSTER=$(KIND_CLUSTER) go test -tags=upgrade ./test/upgrade/ -run TestUpgrade -count=1 -v -timeout 40m $(UPGRADE_ARGS)
 	$(MAKE) cleanup-test-e2e
 
 .PHONY: cleanup-test-e2e
