@@ -81,3 +81,4 @@ This change applies from v0.7.0 ([#553](https://github.com/mohanraj00/koodam/iss
 - With `apps.claimCheck.tenantToken=false`, the app must send `<namespace>/<label>` as the customer ID.
 - The raw label is no longer counted for a TenantQuota.
 - The default (`tenantToken=true`) does not change, because the proxy sets the ID.
+- Before the upgrade, check the raw labels of v0.6.0 that contain a slash, as [tenants.md](tenants.md#upgrade-from-v060) tells. Such a label can have the same ID as a tenant label in a namespace ([#579](https://github.com/mohanraj00/koodam/issues/579)).
