@@ -14,7 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package v1alpha1
+package v1beta1
 
 import (
 	"encoding/json"
@@ -39,10 +39,10 @@ const (
 	port    = `,"ingressPort":8080`
 )
 
-// agent returns an Agent v1alpha1 with the marker in its name and an annotation. extra is added to
+// agent returns an Agent v1beta1 with the marker in its name and an annotation. extra is added to
 // the spec.
 func agent(extra string) string {
-	return `{"apiVersion":"core.koodam.dev/v1alpha1","kind":"Agent","metadata":{"name":"` + marker +
+	return `{"apiVersion":"core.koodam.dev/v1beta1","kind":"Agent","metadata":{"name":"` + marker +
 		`","namespace":"n","annotations":{"note":"` + marker + `"}},"spec":{"image":"img","command":["run"],` +
 		`"model":"m","budget":"1"` + extra + `}}`
 }
@@ -50,8 +50,8 @@ func agent(extra string) string {
 // body returns an AdmissionReview v1. fields is added to the request. An empty object or old is
 // not in the request.
 func body(op, obj, old, fields string) string {
-	r := `{"uid":"` + uid + `","kind":{"group":"core.koodam.dev","version":"v1alpha1","kind":"Agent"},` +
-		`"resource":{"group":"core.koodam.dev","version":"v1alpha1","resource":"agents"},` +
+	r := `{"uid":"` + uid + `","kind":{"group":"core.koodam.dev","version":"v1beta1","kind":"Agent"},` +
+		`"resource":{"group":"core.koodam.dev","version":"v1beta1","resource":"agents"},` +
 		`"name":"` + marker + `","namespace":"n","operation":"` + op + `","userInfo":{"username":"` + marker + `"}` + fields
 	if obj != "" {
 		r += `,"object":` + obj
@@ -101,8 +101,14 @@ var _ = Describe("Agent ingress admission", func() {
 		Entry("CREATE with an ingress port", valid, nil),
 		Entry("CREATE without an ingress port keeps the legacy http name", body(create, agent(httpTpl), "", ""), nil),
 		Entry("CREATE with exact original kind and resource", body(create, agent(port+webTpl), "",
+			`,"requestKind":{"group":"core.koodam.dev","version":"v1beta1","kind":"Agent"},`+
+				`"requestResource":{"group":"core.koodam.dev","version":"v1beta1","resource":"agents"}`), nil),
+		Entry("CREATE converted from v1alpha1", body(create, agent(port+webTpl), "",
 			`,"requestKind":{"group":"core.koodam.dev","version":"v1alpha1","kind":"Agent"},`+
 				`"requestResource":{"group":"core.koodam.dev","version":"v1alpha1","resource":"agents"}`), nil),
+		Entry("UPDATE converted from v1alpha1 with http", body(update, agent(port+httpTpl), agent(port+webTpl),
+			`,"requestKind":{"group":"core.koodam.dev","version":"v1alpha1","kind":"Agent"},`+
+				`"requestResource":{"group":"core.koodam.dev","version":"v1alpha1","resource":"agents"}`), reserved),
 		Entry("CREATE with http on the main container", body(create, agent(port+httpTpl), "", ""), reserved),
 		Entry("CREATE with http on an init container", body(create, agent(port+
 			`,"podTemplate":{"spec":{"initContainers":[{"name":"i","ports":[{"name":"http","containerPort":1}]}]}}`),
@@ -142,12 +148,16 @@ var _ = Describe("Agent ingress admission", func() {
 		Entry("CONNECT", body("CONNECT", agent(port), "", "")),
 		Entry("other kind", strings.Replace(valid, `"kind":"Agent"}`, `"kind":"Workspace"}`, 1)),
 		Entry("other resource", strings.Replace(valid, `"resource":"agents"`, `"resource":"workspaces"`, 1)),
-		Entry("other version", strings.Replace(valid, `"version":"v1alpha1"`, `"version":"v1"`, 1)),
+		Entry("other version", strings.Replace(valid, `"version":"v1beta1"`, `"version":"v1"`, 1)),
 		Entry("status subresource", body(update, agent(port), agent(port), `,"subResource":"status"`)),
-		Entry("converted kind", body(create, agent(port), "",
+		Entry("original kind only", body(create, agent(port), "",
 			`,"requestKind":{"group":"core.koodam.dev","version":"v1beta1","kind":"Agent"}`)),
-		Entry("converted resource", body(create, agent(port), "",
+		Entry("original resource only", body(create, agent(port), "",
 			`,"requestResource":{"group":"core.koodam.dev","version":"v1beta1","resource":"agents"}`)),
+		Entry("mixed original versions", body(create, agent(port), "",
+			`,"requestKind":{"group":"core.koodam.dev","version":"v1alpha1","kind":"Agent"},`+`"requestResource":{"group":"core.koodam.dev","version":"v1beta1","resource":"agents"}`)),
+		Entry("other original version", body(create, agent(port), "",
+			`,"requestKind":{"group":"core.koodam.dev","version":"v1","kind":"Agent"},`+`"requestResource":{"group":"core.koodam.dev","version":"v1","resource":"agents"}`)),
 		Entry("request subresource", body(create, agent(port), "", `,"requestSubResource":"status"`)),
 		Entry("CREATE with no object", body(create, "", "", "")),
 		Entry("CREATE with a null object", body(create, "null", "", "")),
@@ -155,7 +165,7 @@ var _ = Describe("Agent ingress admission", func() {
 		Entry("UPDATE with no old object", body(update, agent(port), "", "")),
 		Entry("object with no kind", body(create, strings.Replace(agent(port), `"kind":"Agent",`, "", 1), "", "")),
 		Entry("object of other kind", body(create, strings.Replace(agent(port), `"Agent"`, `"Workspace"`, 1), "", "")),
-		Entry("object of other version", body(create, strings.Replace(agent(port), "v1alpha1", "v1beta1", 1), "", "")),
+		Entry("object of other version", body(create, strings.Replace(agent(port), "v1beta1", "v1alpha1", 1), "", "")),
 		Entry("object is not an object", body(create, `"`+marker+`"`, "", "")),
 		Entry("unknown object field", body(create, strings.Replace(agent(port), `"spec":`, `"`+marker+`":1,"spec":`, 1), "", "")),
 		Entry("duplicate object field", body(create, strings.Replace(agent(port), `"spec":`, `"kind":"Agent","spec":`, 1), "", "")),

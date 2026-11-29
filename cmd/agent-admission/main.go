@@ -38,7 +38,7 @@ import (
 	ctrllog "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/webhook"
 
-	agentwebhook "github.com/mohanraj00/koodam/internal/webhook/v1alpha1"
+	agentwebhook "github.com/mohanraj00/koodam/internal/webhook/v1beta1"
 )
 
 // serveArg selects the private serving mode. Only the supervisor gives it.
@@ -48,7 +48,7 @@ const serveArg = "--internal-serve-agent-admission"
 const (
 	certFile    = "/etc/koodam/agent-admission/tls.crt"
 	keyFile     = "/etc/koodam/agent-admission/tls.key"
-	webhookPath = "/validate-core-koodam-dev-v1alpha1-agent-ingress"
+	webhookPath = "/validate-core-koodam-dev-v1beta1-agent-ingress"
 	servePort   = 9443
 	alpnHTTP1   = "http/1.1"
 )
