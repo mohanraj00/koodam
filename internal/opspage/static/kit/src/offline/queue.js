@@ -23,6 +23,9 @@ const MAX_LABEL = 120;
 const MAX_PRINCIPAL = 128;
 const MAX_MESSAGE = 200;
 const MAX_REFERENCE = 80;
+// The service name and the reason code of a receipt. The kit shows them only as text.
+const MAX_SERVICE = 80;
+const MAX_CODE = 80;
 const TIMEOUT = 10000;
 const REJECTED = 'The service rejected the action.';
 const UNREADABLE = 'A saved action that this version cannot read';
@@ -65,7 +68,8 @@ export function receiptOf(value, request, ids) {
     if (typeof key !== 'string' || key !== request.key) return null;
     receipt.key = key;
   }
-  for (const [field, limit] of [['message', MAX_MESSAGE], ['reference', MAX_REFERENCE]]) {
+  for (const [field, limit] of [['message', MAX_MESSAGE], ['reference', MAX_REFERENCE], ['service', MAX_SERVICE],
+    ['code', MAX_CODE]]) {
     if (!Object.hasOwn(value, field)) continue;
     const content = value[field];
     if (!shortText(content, limit)) return null;
@@ -103,9 +107,14 @@ export function copyArgs(args) {
 }
 
 // The queue uses all supported link schemes. The action path checks the page policy for new values.
+// A record that an earlier kit stored can hold rich text with the contract version before release 1.0.0. The queue
+// accepts that version, so a pending action stays valid after an upgrade. The action path refuses it for new values.
+const STORED_RICH_TEXT = Object.freeze({ earlierVersion: true });
+const richTextErrors = (value) => richTextValueErrors(value, RICH_TEXT_SCHEMES, STORED_RICH_TEXT);
+
 function validArguments(args) {
   return isPlain(args) && Object.values(args).every((value) => isScalar(value) || isOrderedPair(value) || isTextList(value)
-    || richTextValueErrors(value, RICH_TEXT_SCHEMES).length === 0);
+    || richTextErrors(value).length === 0);
 }
 
 // A deep copy of the typed edits of a request, or null.
@@ -120,7 +129,7 @@ function editsOf(edits) {
       if (isScalar(value)) item[name] = value;
       else if (fieldValue && (isOrderedPair(value) || isTextList(value))) item[name] = copyValue(value);
       else if (fieldValue && value?.component === 'rich-text') {
-        if (richTextValueErrors(value, RICH_TEXT_SCHEMES).length) return null;
+        if (richTextErrors(value).length) return null;
         item[name] = copyValue(value);
       } else if (isPlain(value) && Object.values(value).every(isScalar)) item[name] = { ...value };
       else return null;
@@ -776,7 +785,7 @@ export function queueFill(label, entries) {
   const actions = [];
   const recovery = [];
   for (const { key, label, state, tries, queued, message } of entries) {
-    const row = { component: 'queued-action', version: '0.1.0', data: { key, label, state } };
+    const row = { component: 'queued-action', version: '1.0.0', data: { key, label, state } };
     if (state === 'unreadable') {
       if (recovery.length < MAX_ACTIONS) recovery.push(row);
     } else {
@@ -784,5 +793,5 @@ export function queueFill(label, entries) {
       actions.push(row);
     }
   }
-  return { component: 'action-queue', version: '0.1.0', data: { label, actions, ...(recovery.length ? { recovery } : {}) } };
+  return { component: 'action-queue', version: '1.0.0', data: { label, actions, ...(recovery.length ? { recovery } : {}) } };
 }

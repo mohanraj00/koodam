@@ -1,6 +1,6 @@
 // A table of text. The application or the service gives each row status.
 import { MuElement } from '../primitives/base.js';
-import { EDGE, el, sheet } from '../render/dom.js';
+import { EDGE, controlIcon, el, sheet } from '../render/dom.js';
 
 export class MuTable extends MuElement {
   static component = 'table';
@@ -8,14 +8,29 @@ export class MuTable extends MuElement {
     :host { display: block; min-width: 0; }
     /* A long table scrolls in this area, and the column headers stay in view. */
     .table { overflow: auto; max-block-size: 30rem; color: var(--mu-color-text); background: var(--mu-color-surface); font: var(--mu-type-body); }
-    table { border-collapse: separate; border-spacing: 0; width: 100%; min-width: 24rem; table-layout: fixed; }
+    table { border-collapse: separate; border-spacing: 0; width: max-content; min-width: max(100%, 24rem); }
+    /* Each column takes the width of its text, so short cell text stays on one line with each font. A column keeps
+       at least half of the narrow column size, and a long text wraps at the wide column size. If the columns need
+       more than the element, the table scrolls in the table area, and the page does not scroll to the side. */
+    th, td { min-width: calc(var(--mu-size-column-narrow) / 2); max-width: var(--mu-size-column-wide); }
     caption { text-align: start; font-weight: var(--mu-type-weight-strong); padding: var(--mu-space-2) var(--mu-space-3); }
     th, td { text-align: start; vertical-align: top; overflow-wrap: anywhere;
       padding: var(--mu-space-2) var(--mu-space-3); border-bottom: 1px solid ${EDGE}; }
     th { font-weight: var(--mu-type-weight-strong); }
-    thead th { position: sticky; inset-block-start: 0; z-index: 1; background: var(--mu-color-surface); }
-    button { font: inherit; color: inherit; background: transparent; border: 1px solid var(--mu-color-border);
-      min-height: 2.75rem; min-width: 2.75rem; padding: var(--mu-space-2); cursor: pointer; overflow-wrap: anywhere; max-width: 100%; }
+    thead th { position: sticky; inset-block-start: 0; z-index: 1; background: var(--mu-color-surface-subtle);
+      font: var(--mu-type-caption); font-weight: var(--mu-type-weight-strong); color: var(--mu-color-text-muted);
+      vertical-align: middle; padding-block: var(--mu-space-1); }
+    /* The sort control is the header text with a small sort mark. It has no frame.
+       Its negative margin puts its padding in the cell padding, so its maximum width includes that margin. */
+    thead button { display: inline-flex; align-items: center; gap: var(--mu-space-1); font: inherit; color: inherit;
+      background: transparent; border: 0; border-radius: var(--mu-radius-1); margin-inline: calc(-1 * var(--mu-space-1));
+      min-height: var(--mu-size-control); min-width: var(--mu-size-control); padding: 0 var(--mu-space-1); cursor: pointer;
+      overflow-wrap: anywhere; max-width: calc(100% + 2 * var(--mu-space-1)); text-align: start; }
+    thead button:hover { color: var(--mu-color-text); }
+    .sort-mark { display: inline-flex; flex: none; opacity: 0.45; }
+    .sort-mark .icon { inline-size: calc(var(--mu-size-icon) * 0.875); block-size: calc(var(--mu-size-icon) * 0.875); }
+    th[aria-sort] { color: var(--mu-color-text); }
+    th[aria-sort] .sort-mark, thead button:hover .sort-mark, thead button:focus-visible .sort-mark { opacity: 1; }
     p { margin: var(--mu-space-2) var(--mu-space-3); overflow-wrap: anywhere; }
     .muted { font: var(--mu-type-caption); color: var(--mu-color-text-muted); }
     /* The author stays in view at the bottom of the scroll area. */
@@ -25,7 +40,11 @@ export class MuTable extends MuElement {
       .table, .muted { color: CanvasText; background: Canvas; }
       th, td { border-color: CanvasText; }
       thead th { background: Canvas; }
-      button { color: ButtonText; border-color: ButtonText; background: ButtonFace; }
+      thead th { color: CanvasText; }
+      thead button { color: ButtonText; background: ButtonFace; }
+      /* The sort control has no border, so hover shows a line, as a summary does. */
+      thead button:hover:not(:focus-visible) { outline: 1px solid Highlight; outline-offset: -1px; }
+      .sort-mark { opacity: 1; }
     }
   `)];
 
@@ -58,7 +77,8 @@ export class MuTable extends MuElement {
     const body = el('tbody');
     const announcement = el('p', { class: 'muted', role: 'status', 'aria-live': 'polite', part: 'sort-status' });
     const headers = data.columns.map((label, index) => {
-      const button = el('button', { type: 'button' }, label);
+      const mark = el('span', { class: 'sort-mark', part: 'sort-mark' });
+      const button = el('button', { type: 'button' }, label, mark);
       button.addEventListener('click', () => {
         direction = key === index && direction === 'ascending' ? 'descending' : 'ascending';
         key = index;
@@ -71,6 +91,8 @@ export class MuTable extends MuElement {
       headers.forEach((header, index) => {
         if (index === key) header.setAttribute('aria-sort', direction);
         else header.removeAttribute('aria-sort');
+        const name = index !== key ? 'sort-none' : direction === 'ascending' ? 'sort-up' : 'sort-down';
+        header.querySelector('.sort-mark').replaceChildren(controlIcon(name));
       });
       const rows = data.rows.map((row, index) => ({ row, index }));
       if (key !== undefined) rows.sort((a, b) => {

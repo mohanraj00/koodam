@@ -11,6 +11,7 @@
     "version": {"type": "string", "pattern": "^(0|[1-9][0-9]{0,5})\\.(0|[1-9][0-9]{0,5})\\.(0|[1-9][0-9]{0,5})$"},
     "kind": {"enum": ["primitive", "component"]},
     "description": {"type": "string", "minLength": 1, "maxLength": 300},
+    "deprecated": {"$ref": "#/$defs/deprecated"},
     "ai_content": {"type": "boolean"},
     "field": {"type": "boolean"},
     "slots": {
@@ -74,11 +75,13 @@
       "properties": {
         "name": {"type": "string", "maxLength": 40, "pattern": "^[a-z0-9-]+$"},
         "description": {"type": "string", "minLength": 1, "maxLength": 300},
-        "guardrail": {"type": "boolean"}
+        "guardrail": {"type": "boolean"},
+        "deprecated": {"$ref": "#/$defs/deprecated"}
       }
     },
     "field_name": {"type": "string", "maxLength": 40, "pattern": "^[a-z][a-z0-9]*(_[a-z0-9]+)*$"},
     "label": {"type": "string", "minLength": 1, "maxLength": 80},
+    "deprecated": {"type": "string", "minLength": 1, "maxLength": 300},
     "slot": {
       "type": "object",
       "required": ["required"],
@@ -115,6 +118,7 @@
       "properties": {
         "type": {"const": "text"},
         "label": {"$ref": "#/$defs/label"},
+        "deprecated": {"$ref": "#/$defs/deprecated"},
         "required": {"type": "boolean"},
         "editable": {"type": "boolean"},
         "format": {"const": "name"},
@@ -129,6 +133,7 @@
       "properties": {
         "type": {"enum": ["number", "integer"]},
         "label": {"$ref": "#/$defs/label"},
+        "deprecated": {"$ref": "#/$defs/deprecated"},
         "required": {"type": "boolean"},
         "editable": {"type": "boolean"},
         "minimum": {"type": "number"},
@@ -142,6 +147,7 @@
       "properties": {
         "type": {"const": "number-or-pair"},
         "label": {"$ref": "#/$defs/label"},
+        "deprecated": {"$ref": "#/$defs/deprecated"},
         "required": {"type": "boolean"},
         "editable": {"type": "boolean"}
       }
@@ -153,6 +159,7 @@
       "properties": {
         "type": {"const": "boolean"},
         "label": {"$ref": "#/$defs/label"},
+        "deprecated": {"$ref": "#/$defs/deprecated"},
         "required": {"type": "boolean"},
         "editable": {"type": "boolean"}
       }
@@ -164,6 +171,7 @@
       "properties": {
         "type": {"const": "date"},
         "label": {"$ref": "#/$defs/label"},
+        "deprecated": {"$ref": "#/$defs/deprecated"},
         "required": {"type": "boolean"},
         "editable": {"type": "boolean"}
       }
@@ -175,6 +183,7 @@
       "properties": {
         "type": {"const": "enum"},
         "label": {"$ref": "#/$defs/label"},
+        "deprecated": {"$ref": "#/$defs/deprecated"},
         "required": {"type": "boolean"},
         "editable": {"type": "boolean"},
         "values": {"type": "array", "minItems": 1, "maxItems": 50, "uniqueItems": true, "items": {"$ref": "#/$defs/field_name"}}
@@ -187,6 +196,7 @@
       "properties": {
         "type": {"const": "list"},
         "label": {"$ref": "#/$defs/label"},
+        "deprecated": {"$ref": "#/$defs/deprecated"},
         "required": {"type": "boolean"},
         "editable": {"type": "boolean"},
         "min_items": {"type": "integer", "minimum": 0, "maximum": 500},
@@ -210,6 +220,7 @@
       "properties": {
         "type": {"const": "record"},
         "label": {"$ref": "#/$defs/label"},
+        "deprecated": {"$ref": "#/$defs/deprecated"},
         "required": {"type": "boolean"},
         "fields": {
           "type": "object",
@@ -227,6 +238,7 @@
       "properties": {
         "type": {"const": "component"},
         "label": {"$ref": "#/$defs/label"},
+        "deprecated": {"$ref": "#/$defs/deprecated"},
         "required": {"type": "boolean"},
         "field": {"const": true}
       }
@@ -238,6 +250,7 @@
       "properties": {
         "type": {"const": "component"},
         "label": {"$ref": "#/$defs/label"},
+        "deprecated": {"$ref": "#/$defs/deprecated"},
         "required": {"type": "boolean"},
         "name": {"$ref": "#/$defs/name"}
       }
@@ -249,6 +262,7 @@
       "properties": {
         "type": {"const": "component"},
         "label": {"$ref": "#/$defs/label"},
+        "deprecated": {"$ref": "#/$defs/deprecated"},
         "required": {"type": "boolean"},
         "names": {"type": "array", "minItems": 2, "maxItems": 12, "uniqueItems": true, "items": {"$ref": "#/$defs/name"}}
       }
