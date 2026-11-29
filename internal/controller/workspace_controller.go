@@ -152,7 +152,7 @@ type WorkspaceReconciler struct {
 // +kubebuilder:rbac:groups=apps,resources=statefulsets,verbs=get;list;watch;create;update
 // +kubebuilder:rbac:groups="",resources=configmaps,verbs=get;list;watch;create;update
 // +kubebuilder:rbac:groups="",resources=secrets,verbs=get;create;delete
-// +kubebuilder:rbac:groups="",resources=serviceaccounts,verbs=get;create;delete
+// +kubebuilder:rbac:groups="",resources=serviceaccounts,verbs=get;create
 // +kubebuilder:rbac:groups="",resources=persistentvolumeclaims,verbs=patch
 
 // Reconcile makes the objects of the Workspace and writes its status.
@@ -277,7 +277,9 @@ func (r *WorkspaceReconciler) apply(ctx context.Context, ws *corev1beta1.Workspa
 		ws.Status.HostKey = pub
 		err = r.applyConfigMap(ctx, ws)
 	}
-	// A suspended Workspace can stop the pod without a ServiceAccount.
+	// A suspend must stop the pod also if a different object has the ServiceAccount name, so a
+	// suspended Workspace does not make or check its ServiceAccount. The StatefulSet then has 0
+	// replicas, and a resume makes the ServiceAccount before the StatefulSet changes.
 	if err == nil && !ws.Spec.Suspend {
 		err = r.applyServiceAccount(ctx, ws)
 	}

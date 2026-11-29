@@ -20,6 +20,7 @@ import (
 	"testing"
 
 	. "github.com/onsi/gomega"
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -189,4 +190,29 @@ func TestOwnedSecrets(t *testing.T) {
 	if len(errs) != 2 || errs[0].Field != "spec[3]" || errs[1].Field != "spec[4]" {
 		t.Fatalf("errors = %v", errs)
 	}
+}
+
+func TestSuspendedWorkspaceServiceAccount(t *testing.T) {
+	g := NewWithT(t)
+	ws := &corev1beta1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "paused-ws", Namespace: "sample", UID: "paused-uid"},
+		Spec: corev1beta1.WorkspaceSpec{Suspend: true}}
+	// A ServiceAccount of a different owner has the name of the Workspace ServiceAccount.
+	other := &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Name: workspaceServiceAccountName(ws), Namespace: ws.Namespace}}
+	scheme := runtime.NewScheme()
+	g.Expect(clientgoscheme.AddToScheme(scheme)).To(Succeed())
+	g.Expect(corev1beta1.AddToScheme(scheme)).To(Succeed())
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(other).Build()
+	r := &WorkspaceReconciler{Client: c, APIReader: c, Image: "registry.example.com/workspace:v1"}
+
+	_, _, _, err := r.apply(t.Context(), ws, "sample-profile")
+	g.Expect(err).NotTo(HaveOccurred(), "A suspend stops the pod also if a different object has the name.")
+	sts := &appsv1.StatefulSet{}
+	g.Expect(c.Get(t.Context(), client.ObjectKeyFromObject(ws), sts)).To(Succeed())
+	g.Expect(sts.Spec.Replicas).To(HaveValue(BeZero()))
+
+	// A resume refuses the ServiceAccount of a different owner.
+	ws.Spec.Suspend = false
+	phase, reason, _, err := r.apply(t.Context(), ws, "sample-profile")
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect([]any{phase, reason}).To(Equal([]any{corev1beta1.WorkspaceFailed, reasonNameConflict}))
 }
