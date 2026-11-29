@@ -62,20 +62,20 @@ func TestWorkloadTemplateRefusals(t *testing.T) {
 		{"existing-login", secret("koodam-login"), true, []string{volumePath + ".secret.secretName: " + reserved}},
 		{"existing-gateway", secret("sample-gateway"), true, []string{volumePath + ".secret.secretName: " + reserved}},
 		{"existing-ssh-host", secret("sample-ssh-host"), true, []string{volumePath + ".secret.secretName: " + reserved}},
-		{"token", projection, false, []string{tokenPath + "[1].serviceAccountToken: " + token, tokenPath + "[2].serviceAccountToken: " + token}},
+		{"service-account-token", projection, false, []string{tokenPath + "[1].serviceAccountToken: " + token, tokenPath + "[2].serviceAccountToken: " + token}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			g := NewWithT(t)
 			tmpl := corev1beta1.PodTemplate{Spec: corev1.PodSpec{
 				Volumes: []corev1.Volume{{Name: "sample-data", VolumeSource: tc.source}},
 			}}
-			agent := &corev1beta1.Agent{ObjectMeta: metav1.ObjectMeta{Name: "run", Namespace: namespace},
+			agent := &corev1beta1.Agent{ObjectMeta: metav1.ObjectMeta{Name: "sample-run", Namespace: namespace},
 				Spec: corev1beta1.AgentSpec{Model: "sample-model", Budget: resource.MustParse("1"), PodTemplate: tmpl.DeepCopy()}}
 			ws := &corev1beta1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "session", Namespace: namespace},
 				Spec: corev1beta1.WorkspaceSpec{PodTemplate: tmpl.DeepCopy()}}
 			app := &corev1beta1.App{ObjectMeta: metav1.ObjectMeta{Name: "sample-app", Namespace: namespace, UID: "app-uid"}}
 			tmpl.Spec.Containers = []corev1.Container{{Name: corev1beta1.AppContainerName,
-				Ports: []corev1.ContainerPort{{Name: "http", ContainerPort: 8080}}}}
+				Ports: []corev1.ContainerPort{{Name: "sample-http", ContainerPort: 8080}}}}
 			av := &corev1beta1.AppVersion{ObjectMeta: metav1.ObjectMeta{Name: "version", Namespace: namespace},
 				Spec: corev1beta1.AppVersionSpec{AppRef: corev1beta1.AppReference{Name: app.Name},
 					BudgetPerDay: new(resource.MustParse("1")), Template: corev1beta1.AppVersionTemplate{
@@ -105,7 +105,7 @@ func TestWorkloadTemplateRefusals(t *testing.T) {
 				pathPrefix string
 			}{
 				{"Agent", agent, &AgentReconciler{Client: c, APIReader: c}, &agent.Status.Conditions, condProvisioned, "spec"},
-				{"Workspace", ws, &WorkspaceReconciler{Client: c, APIReader: c}, &ws.Status.Conditions, condReady, "spec"},
+				{"Workspace-pod", ws, &WorkspaceReconciler{Client: c, APIReader: c}, &ws.Status.Conditions, condReady, "spec"},
 				{"AppVersion", av, &AppVersionReconciler{Client: c, APIReader: c}, &av.Status.Conditions, condProvisioned, "spec.template"},
 			} {
 				t.Run(workload.kind, func(t *testing.T) {
@@ -127,10 +127,13 @@ func TestWorkloadTemplateRefusals(t *testing.T) {
 	}
 }
 
+// defaultServiceAccount is the ServiceAccount that Kubernetes makes in each namespace.
+const defaultServiceAccount = "default"
+
 func TestWorkspaceServiceAccount(t *testing.T) {
 	g := NewWithT(t)
-	ws := &corev1beta1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "default", Namespace: "sample", UID: "workspace-uid"}}
-	defaultAccount := &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Name: "default", Namespace: ws.Namespace}}
+	ws := &corev1beta1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "sample-ws", Namespace: "sample", UID: "workspace-uid"}}
+	defaultAccount := &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Name: defaultServiceAccount, Namespace: ws.Namespace}}
 	scheme := runtime.NewScheme()
 	g.Expect(clientgoscheme.AddToScheme(scheme)).To(Succeed())
 	g.Expect(corev1beta1.AddToScheme(scheme)).To(Succeed())
@@ -150,7 +153,7 @@ func TestWorkspaceServiceAccount(t *testing.T) {
 	}
 
 	account := &corev1.ServiceAccount{}
-	g.Expect(c.Get(ctx, client.ObjectKey{Namespace: ws.Namespace, Name: "workspace-default"}, account)).To(Succeed())
+	g.Expect(c.Get(ctx, client.ObjectKey{Namespace: ws.Namespace, Name: workspaceServiceAccountName(ws)}, account)).To(Succeed())
 	g.Expect(metav1.IsControlledBy(account, ws)).To(BeTrue())
 	g.Expect(account.AutomountServiceAccountToken).To(HaveValue(BeFalse()))
 	g.Expect(c.Get(ctx, key, &corev1.ServiceAccount{})).To(Succeed())
