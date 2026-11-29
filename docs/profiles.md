@@ -67,6 +67,26 @@ An Agent declares a cost group with the label `koodam.dev/cost-group`. Before it
 
 The controller saves the value in `status.costGroup` before it makes the key. The gateway key metadata has the same value in `costGroup`. A later change to the label or the Profile does not change the saved value or the key.
 
+## Egress host list
+
+An admin can set `spec.egress.allowHosts` to limit the hosts that pods in the bound namespaces can reach through the egress proxy.
+
+```yaml
+spec:
+  egress:
+    allowHosts:
+    - api.example.test:443
+    - "*.cdn.example.test"
+```
+
+- The list can have up to 64 entries. Omit it to use the usual egress rules. Set `allowHosts: []` to refuse each host.
+- An entry can be an exact DNS name or a `*.` pattern. For example, `*.cdn.example.test` matches `a.cdn.example.test` and `b.a.cdn.example.test`. It does not match `cdn.example.test`.
+- A port from 1 to 65535 limits an entry to that port. With no port, the entry matches each port that the proxy permits.
+- Use the ASCII form of a DNS name. The proxy compares names in lower case and ignores a final dot. An IP address needs an exact literal entry. Use brackets around an IPv6 literal if the entry has a port, as in `[2001:db8::1]:443`.
+- A scheme, a path, a space or an empty entry is invalid.
+
+The list applies to HTTP, CONNECT and transparent TLS. See [Traced egress](traced-egress.md#host-refusals) for the refusals.
+
 ## The Workspace network
 
 The chart can make a NetworkPolicy for the Workspace pods in each Profile namespace. The chart does not read the Profiles. Thus, add each Profile namespace to the chart values, and run `helm upgrade` after each change. The namespace must exist before the upgrade.

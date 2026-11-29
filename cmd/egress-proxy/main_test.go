@@ -20,6 +20,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -34,6 +35,19 @@ func TestList(t *testing.T) {
 	}
 	if got := list(""); got != nil {
 		t.Fatalf("got %q", got)
+	}
+}
+
+func TestPermitPublic(t *testing.T) {
+	permit := permitPublic(netip.MustParseAddr("2001:db8::1"), netip.MustParseAddr("192.0.2.1"))
+	for addr, want := range map[string]bool{
+		"192.0.2.1": false, "::ffff:192.0.2.1": false, "2001:db8::1": false,
+		"2001:db8::1%test": false, "169.254.169.254": false, "127.0.0.1": false,
+		"192.0.2.2": true,
+	} {
+		if got := permit(netip.MustParseAddr(addr)); got != want {
+			t.Errorf("%s permitted = %t, want %t", addr, got, want)
+		}
 	}
 }
 

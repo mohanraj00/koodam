@@ -206,6 +206,9 @@ type Proxy struct {
 	// proxy refuses a host with a declared zone that is not Zone. With no Zone, there is no check.
 	Zone      string
 	HostZones *HostZones
+	// AllowsHost checks the host and port of a call from a bound namespace. If it is nil, the
+	// proxy applies no Profile host rules.
+	AllowsHost func(namespace, host, port string) bool
 	// Quarantine is asked for each identified call. If ok is false, the proxy refuses the call
 	// with the reason quarantined. Otherwise the proxy ends the call when stop is called, and it
 	// calls done when the call ends. If done gives true, the span of the call gets the result
@@ -226,6 +229,10 @@ func (p *Proxy) init() {
 			host, port, err := net.SplitHostPort(addr)
 			if err != nil {
 				return nil, err
+			}
+			// The transport can convert an international name to ASCII before it dials.
+			if p.outOfZone(host) {
+				return nil, errOutOfZone
 			}
 			return p.dial(ctx, host, port)
 		}
@@ -328,6 +335,10 @@ func (p *Proxy) connect(w http.ResponseWriter, r *http.Request, sp *Span) {
 		p.deny(w, sp, reasonPort)
 		return
 	}
+	if reason := p.hostRefusal(sp.Namespace, host, port); reason != "" {
+		p.deny(w, sp, reason)
+		return
+	}
 	hj, ok := w.(http.Hijacker)
 	if !ok {
 		sp.Result, sp.Reason, sp.Status = ResultError, "no hijack", http.StatusInternalServerError
@@ -385,6 +396,11 @@ func (p *Proxy) forward(w http.ResponseWriter, r *http.Request, sp *Span) {
 	sp.Port = port
 	if r.URL.Scheme != schemeHTTP || !slices.Contains(orDefault(p.HTTPPorts, "80"), port) {
 		p.deny(w, sp, reasonPort)
+		return
+	}
+	// The transport can reuse an upstream connection for a call from a different namespace.
+	if reason := p.hostRefusal(sp.Namespace, r.URL.Hostname(), port); reason != "" {
+		p.deny(w, sp, reason)
 		return
 	}
 	// The Rewrite keeps the absolute URL, and the Host header is the URL host. ReverseProxy removes
@@ -570,11 +586,6 @@ func (p *Proxy) dialFailed(w http.ResponseWriter, sp *Span, err error) {
 // dial resolves host and dials the first address. It refuses the call if one address is not
 // permitted. It dials the checked address, thus a second name lookup cannot change it.
 func (p *Proxy) dial(ctx context.Context, host, port string) (net.Conn, error) {
-	// The zone check is before the name lookup. Thus the proxy sends no DNS query for a host of
-	// a different zone.
-	if p.outOfZone(host) {
-		return nil, errOutOfZone
-	}
 	var addrs []netip.Addr
 	if a, err := netip.ParseAddr(host); err == nil {
 		addrs = []netip.Addr{a}
