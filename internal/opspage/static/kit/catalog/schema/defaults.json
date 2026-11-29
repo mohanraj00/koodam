@@ -1,7 +1,7 @@
 {
   "format": 3,
   "contract": {
-    "version": "0.1.0",
+    "version": "1.0.0",
     "kind": "component",
     "ai_content": true,
     "slots": {"authorship": {"required": true}},

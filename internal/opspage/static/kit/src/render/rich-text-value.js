@@ -2,7 +2,20 @@
 export const RICH_TEXT_SCHEMES = Object.freeze(['https:', 'http:', 'mailto:']);
 export const RICH_TEXT_MAX_BLOCKS = 100;
 export const RICH_TEXT_EDIT_LIMIT = 'The edit does not fit the rich text rules. Use less text or formatting.';
-const VERSION = '0.1.0';
+// The version of each rich text contract. A node needs the same major version and a minor version that is not
+// larger, as a fill does in src/render/validate.js.
+const VERSION = [1, 0];
+const VERSION_FORM = /^(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})$/;
+// The version of each rich text contract before release 1.0.0. An earlier kit stored it in the records of the
+// offline queue. The queue accepts it, so that a pending action stays valid after an upgrade of the kit.
+const EARLIER_VERSION = '0.1.0';
+
+function versionError(version, path, earlier) {
+  if (earlier && version === EARLIER_VERSION) return '';
+  const match = typeof version === 'string' ? VERSION_FORM.exec(version) : null;
+  if (match && Number(match[1]) === VERSION[0] && Number(match[2]) <= VERSION[1]) return '';
+  return `${path}.version: must have the major version ${VERSION[0]} and a minor version of ${VERSION[1]} maximum`;
+}
 const MAX_HEADING = 3;
 const MAX_INLINE = 2000;
 const BLOCKS = ['rich-paragraph', 'rich-heading', 'rich-list', 'rich-code', 'rich-quote'];
@@ -78,12 +91,12 @@ function integer(maximum) {
 }
 
 function nodes(names, maximum) {
-  return (list, path) => {
+  return (list, path, earlier) => {
     if (!Array.isArray(list)) return `${path}: must be a list`;
     if (list.length > maximum) return `${path}: more than ${maximum} items`;
     for (let index = 0; index < list.length; index += 1) {
       const node = own(list, index) ? list[index] : undefined;
-      const error = nodeError(node, names, `${path}[${index}]`);
+      const error = nodeError(node, names, `${path}[${index}]`, earlier);
       if (error) return error;
     }
     return '';
@@ -107,13 +120,15 @@ const FIELDS = {
   'rich-link': [['text', text(200)], ['url', text(2000)]],
 };
 
-function nodeError(node, names, path) {
+// earlier tells if a node can have the version of the rich text contracts before release 1.0.0.
+function nodeError(node, names, path, earlier = false) {
   if (!isObject(node)) return `${path}: must be an object`;
   if (!names.includes(node.component)) return `${path}.component: must be ${names.join(' or ')}`;
   for (const key of FILL_KEYS) {
     if (!own(node, key)) return `${path}: missing key ${key}`;
   }
-  if (node.version !== VERSION) return `${path}.version: must be ${VERSION}`;
+  const version = versionError(node.version, path, earlier);
+  if (version) return version;
   const data = node.data;
   if (!isObject(data)) return `${path}.data: must be an object`;
   if (own(node, 'slots')) return `${path}.slots: a nested fill takes the slots of its outer fill`;
@@ -127,7 +142,7 @@ function nodeError(node, names, path) {
   for (const [name, check, optional] of fields) {
     const at = `${path}.data.${name}`;
     if (own(data, name)) {
-      const error = check(data[name], at);
+      const error = check(data[name], at, earlier);
       if (error) return error;
     } else if (!optional) return `${at}: a required field is missing`;
   }
@@ -184,12 +199,14 @@ export function richTextRules(data, schemes = richTextLinkSchemes()) {
   return error ? [error] : [];
 }
 
-function shapeError(value) {
-  return value?.component === 'rich-text' ? nodeError(value, ['rich-text'], 'value') : 'value.component: must be rich-text';
+function shapeError(value, earlier = false) {
+  if (value?.component !== 'rich-text') return 'value.component: must be rich-text';
+  return nodeError(value, ['rich-text'], 'value', earlier);
 }
 
-export function richTextValueErrors(value, schemes = richTextLinkSchemes()) {
-  const error = shapeError(value);
+// With earlierVersion, a node can also have the version of the rich text contracts before release 1.0.0.
+export function richTextValueErrors(value, schemes = richTextLinkSchemes(), { earlierVersion = false } = {}) {
+  const error = shapeError(value, earlierVersion);
   return error ? [error] : richTextRules(value.data, schemes);
 }
 
