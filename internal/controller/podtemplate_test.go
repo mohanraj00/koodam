@@ -156,7 +156,8 @@ func TestWorkspaceServiceAccount(t *testing.T) {
 	g.Expect(c.Get(ctx, client.ObjectKey{Namespace: ws.Namespace, Name: workspaceServiceAccountName(ws)}, account)).To(Succeed())
 	g.Expect(metav1.IsControlledBy(account, ws)).To(BeTrue())
 	g.Expect(account.AutomountServiceAccountToken).To(HaveValue(BeFalse()))
-	g.Expect(c.Get(ctx, key, &corev1.ServiceAccount{})).To(Succeed())
+	// The default ServiceAccount stays.
+	g.Expect(c.Get(ctx, client.ObjectKeyFromObject(defaultAccount), &corev1.ServiceAccount{})).To(Succeed())
 	g.Expect(c.Get(ctx, key, sts)).To(Succeed())
 	g.Expect(sts.Spec.Template.Spec.ServiceAccountName).To(Equal(account.Name))
 	g.Expect(sts.Spec.Template.Spec.AutomountServiceAccountToken).To(HaveValue(BeFalse()))
