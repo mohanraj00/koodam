@@ -87,7 +87,7 @@ func roundTrip[S, H any, PS interface {
 }, PH interface {
 	*H
 	conversion.Hub
-}](t *testing.T, seed int64) {
+}](t *testing.T, seed int64, setFields func(PS, PH)) {
 	t.Helper()
 	codecs := serializer.NewCodecFactory(runtime.NewScheme())
 	filler := fuzzer.FuzzerFor(fuzzer.MergeFuzzerFuncs(metafuzzer.Funcs, fillFuncs), rand.NewSource(seed), codecs)
@@ -98,26 +98,30 @@ func roundTrip[S, H any, PS interface {
 		}
 	}
 
-	spoke, hub, back := PS(new(S)), PH(new(H)), PS(new(S))
+	spoke, hub := PS(new(S)), PH(new(H))
 	filler.Fill(spoke)
+	filler.Fill(hub)
+	if setFields != nil {
+		setFields(spoke, hub)
+	}
+	toHub, back := PH(new(H)), PS(new(S))
 	source := spoke.DeepCopyObject()
-	if err := spoke.ConvertTo(hub); err != nil {
+	if err := spoke.ConvertTo(toHub); err != nil {
 		t.Fatal(err)
 	}
 	same("the conversion to v1beta1 changed its source", source, spoke)
-	if err := back.ConvertFrom(hub); err != nil {
+	if err := back.ConvertFrom(toHub); err != nil {
 		t.Fatal(err)
 	}
 	same("v1alpha1 to v1beta1 to v1alpha1 changed the object", spoke, back)
 
-	hub, spoke, hubBack := PH(new(H)), PS(new(S)), PH(new(H))
-	filler.Fill(hub)
+	toSpoke, hubBack := PS(new(S)), PH(new(H))
 	source = hub.DeepCopyObject()
-	if err := spoke.ConvertFrom(hub); err != nil {
+	if err := toSpoke.ConvertFrom(hub); err != nil {
 		t.Fatal(err)
 	}
 	same("the conversion to v1alpha1 changed its source", source, hub)
-	if err := spoke.ConvertTo(hubBack); err != nil {
+	if err := toSpoke.ConvertTo(hubBack); err != nil {
 		t.Fatal(err)
 	}
 	same("v1beta1 to v1alpha1 to v1beta1 changed the object", hub, hubBack)
@@ -134,7 +138,7 @@ func fuzzKind[S, H any, PS interface {
 	for seed := range int64(seeds) {
 		f.Add(seed)
 	}
-	f.Fuzz(func(t *testing.T, seed int64) { roundTrip[S, H, PS, PH](t, seed) })
+	f.Fuzz(func(t *testing.T, seed int64) { roundTrip[S, H, PS, PH](t, seed, nil) })
 }
 
 func FuzzAgent(f *testing.F)          { fuzzKind[Agent, corev1beta1.Agent](f) }
@@ -142,11 +146,30 @@ func FuzzApp(f *testing.F)            { fuzzKind[App, corev1beta1.App](f) }
 func FuzzAppVersion(f *testing.F)     { fuzzKind[AppVersion, corev1beta1.AppVersion](f) }
 func FuzzApprovalRecord(f *testing.F) { fuzzKind[ApprovalRecord, corev1beta1.ApprovalRecord](f) }
 func FuzzHold(f *testing.F)           { fuzzKind[Hold, corev1beta1.Hold](f) }
-func FuzzProfile(f *testing.F)        { fuzzKind[Profile, corev1beta1.Profile](f) }
 func FuzzSpendBudget(f *testing.F)    { fuzzKind[SpendBudget, corev1beta1.SpendBudget](f) }
 func FuzzTenantQuota(f *testing.F)    { fuzzKind[TenantQuota, corev1beta1.TenantQuota](f) }
 func FuzzTestKey(f *testing.F)        { fuzzKind[TestKey, corev1beta1.TestKey](f) }
 func FuzzWorkspace(f *testing.F)      { fuzzKind[Workspace, corev1beta1.Workspace](f) }
+
+func FuzzProfile(f *testing.F) {
+	for seed := range int64(seeds) {
+		f.Add(seed, "", false)
+	}
+	f.Add(int64(0), "api.example.test:443", true)
+	f.Add(int64(0), "", true)
+	f.Fuzz(func(t *testing.T, seed int64, host string, set bool) {
+		roundTrip(t, seed, func(spoke *Profile, hub *corev1beta1.Profile) {
+			if set {
+				hosts := []string{}
+				if host != "" {
+					hosts = append(hosts, host)
+				}
+				spoke.Spec.Egress = &ProfileEgress{AllowHosts: hosts}
+				hub.Spec.Egress = &corev1beta1.ProfileEgress{AllowHosts: hosts}
+			}
+		})
+	})
+}
 
 // TestEachKindConverts makes sure that the scheme has the conversion functions of each kind, and
 // that each v1beta1 kind is a hub.
