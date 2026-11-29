@@ -23,7 +23,6 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 
-	corev1alpha1 "github.com/mohanraj00/koodam/api/v1alpha1"
 	corev1beta1 "github.com/mohanraj00/koodam/api/v1beta1"
 )
 
@@ -36,15 +35,6 @@ var (
 	ErrReservedPort = errors.New("spec.podTemplate cannot have a container or init container port " +
 		"with the name http when spec.ingressPort is set")
 )
-
-// Check validates the ingress fields for the v1alpha1 admission webhook.
-func Check(spec corev1alpha1.AgentSpec) error {
-	var pod *corev1.PodSpec
-	if spec.PodTemplate != nil {
-		pod = &spec.PodTemplate.Spec
-	}
-	return checkPorts(spec.IngressPort, pod)
-}
 
 // CheckSpec validates the ingress fields of a v1beta1 Agent.
 func CheckSpec(spec corev1beta1.AgentSpec) error {

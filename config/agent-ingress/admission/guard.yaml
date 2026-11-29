@@ -12,13 +12,13 @@ webhooks:
     service:
       name: koodam-agent-admission
       namespace: KOODAM-INPUT-NAMESPACE
-      path: /validate-core-koodam-dev-v1alpha1-agent-ingress
+      path: /validate-core-koodam-dev-v1beta1-agent-ingress
       port: 443
     caBundle: KOODAM-INPUT-CA-BUNDLE
   rules:
   - operations: ["CREATE", "UPDATE"]
     apiGroups: ["core.koodam.dev"]
-    apiVersions: ["v1alpha1"]
+    apiVersions: ["v1beta1"]
     resources: ["agents"]
     scope: Namespaced
   failurePolicy: Fail
