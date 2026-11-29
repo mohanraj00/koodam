@@ -41,8 +41,8 @@ import (
 )
 
 const (
-	// tenantQuotaFinalizer keeps a TenantQuota until the gateway customer of its tenant label is
-	// deleted, or a different TenantQuota has the label.
+	// tenantQuotaFinalizer keeps a TenantQuota until the gateway customer is deleted or another
+	// TenantQuota in the namespace owns the label.
 	tenantQuotaFinalizer = "core.koodam.dev/tenantquota-customer"
 	// DefaultTenantUsageInterval is the time between 2 reads of the use of a tenant.
 	DefaultTenantUsageInterval = 30 * time.Second
@@ -55,15 +55,15 @@ const (
 	reasonTenantCapped    = "RequestCountCapped"
 )
 
-// TenantQuotaReconciler makes the gateway customer of each tenant label and writes the use of
-// the current period to the status of the TenantQuota. The condition QuotaExceeded is the mark
-// that the claim check of an App reads.
+// TenantQuotaReconciler makes the gateway customer for each namespace and tenant label. It
+// writes the use of the current period to the status of the TenantQuota. The claim check of an
+// App reads the condition QuotaExceeded.
 //
 // The App role has the grants of this controller. The verb update on tenantquotas adds and
 // removes the finalizer. The controller makes no object for a TenantQuota.
 type TenantQuotaReconciler struct {
 	client.Client
-	// Customers is the gateway with a customer for each tenant label.
+	// Customers is the gateway with the tenant customers.
 	Customers gateway.Customers
 	// Interval is the time between 2 reads of the use. If it is 0, the controller uses
 	// DefaultTenantUsageInterval.
@@ -85,7 +85,7 @@ func (r *TenantQuotaReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 	if q.Spec.Tenant == tenanttoken.NoTenant {
 		return ctrl.Result{}, r.reserved(ctx, q)
 	}
-	owner, err := r.owner(ctx, q.Spec.Tenant)
+	owner, err := r.owner(ctx, q.Namespace, q.Spec.Tenant)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
@@ -99,9 +99,8 @@ func (r *TenantQuotaReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 		return ctrl.Result{}, r.Update(ctx, q)
 	}
 	if owner == nil || owner.UID != q.UID {
-		// The gateway has one customer for each tenant label. An older TenantQuota has this label.
 		return ctrl.Result{}, r.noEffect(ctx, q, reasonTenantDuplicate,
-			"An older TenantQuota of the install has this tenant label. This TenantQuota has no effect.")
+			"An older TenantQuota in the namespace has this tenant label. This TenantQuota has no effect.")
 	}
 	old := q.Status.DeepCopy()
 	usage, err := r.sync(ctx, q)
@@ -152,22 +151,22 @@ func (r *TenantQuotaReconciler) noEffect(ctx context.Context, q *corev1beta1.Ten
 	return r.writeStatus(ctx, q, old)
 }
 
-// owner gives back the TenantQuota that has the tenant label in the gateway: the oldest one that
-// is not in delete. The namespace and the name decide between 2 objects with the same time.
-func (r *TenantQuotaReconciler) owner(ctx context.Context, tenant string) (*corev1beta1.TenantQuota, error) {
+// owner returns the oldest TenantQuota with the tenant label in the namespace that is not in
+// delete. The name decides between 2 objects with the same creation time.
+func (r *TenantQuotaReconciler) owner(ctx context.Context, namespace, tenant string) (*corev1beta1.TenantQuota, error) {
 	list := &corev1beta1.TenantQuotaList{}
-	if err := r.List(ctx, list); err != nil {
+	if err := r.List(ctx, list, client.InNamespace(namespace)); err != nil {
 		return nil, err
 	}
-	return tenantOwner(list.Items, tenant), nil
+	return tenantOwner(list.Items, namespace, tenant), nil
 }
 
-// tenantOwner gives back the owner of a tenant label in a list of TenantQuotas, or nil.
-func tenantOwner(all []corev1beta1.TenantQuota, tenant string) *corev1beta1.TenantQuota {
+// tenantOwner returns the owner of a tenant label in a namespace, or nil.
+func tenantOwner(all []corev1beta1.TenantQuota, namespace, tenant string) *corev1beta1.TenantQuota {
 	var owner *corev1beta1.TenantQuota
 	for i := range all {
 		q := &all[i]
-		if q.Spec.Tenant != tenant || !q.DeletionTimestamp.IsZero() {
+		if q.Namespace != namespace || q.Spec.Tenant != tenant || !q.DeletionTimestamp.IsZero() {
 			continue
 		}
 		if owner == nil || tenantQuotaOrder(q, owner) < 0 {
@@ -181,21 +180,18 @@ func tenantQuotaOrder(a, b *corev1beta1.TenantQuota) int {
 	if c := a.CreationTimestamp.Compare(b.CreationTimestamp.Time); c != 0 {
 		return c
 	}
-	if c := strings.Compare(a.Namespace, b.Namespace); c != 0 {
-		return c
-	}
 	return strings.Compare(a.Name, b.Name)
 }
 
 // release deletes the gateway customer of a TenantQuota in delete, then removes the finalizer.
-// If a different TenantQuota has the tenant label, the customer stays with its spend, and that
-// TenantQuota sets the limits.
+// If another TenantQuota in the namespace has the label, it sets the limits and the customer
+// keeps its spend.
 func (r *TenantQuotaReconciler) release(ctx context.Context, q, owner *corev1beta1.TenantQuota) error {
 	if !controllerutil.ContainsFinalizer(q, tenantQuotaFinalizer) {
 		return nil
 	}
 	if owner == nil {
-		if err := r.Customers.DeleteCustomer(ctx, q.Spec.Tenant); err != nil {
+		if err := r.Customers.DeleteCustomer(ctx, gateway.TenantCustomerID(q.Namespace, q.Spec.Tenant)); err != nil {
 			return tenantGatewayError(err)
 		}
 		logf.FromContext(ctx).Info("Deleted the gateway customer of a tenant", "tenant", q.Spec.Tenant)
@@ -208,17 +204,18 @@ func (r *TenantQuotaReconciler) release(ctx context.Context, q, owner *corev1bet
 // After the gateway accepted the limits of a generation, a reconcile only reads the use. If the
 // gateway then has no customer, the controller makes the customer again.
 func (r *TenantQuotaReconciler) sync(ctx context.Context, q *corev1beta1.TenantQuota) (gateway.CustomerUsage, error) {
+	spec := tenantCustomer(q)
 	ready := meta.FindStatusCondition(q.Status.Conditions, corev1beta1.TenantQuotaReady)
 	if ready != nil && ready.Status == metav1.ConditionTrue && ready.ObservedGeneration == q.Generation {
-		usage, err := r.Customers.CustomerUsage(ctx, q.Spec.Tenant)
+		usage, err := r.Customers.CustomerUsage(ctx, spec.ID)
 		if !errors.Is(err, gateway.ErrCustomerNotFound) {
 			return usage, err
 		}
 	}
-	if err := r.Customers.SetCustomer(ctx, tenantCustomer(q)); err != nil {
+	if err := r.Customers.SetCustomer(ctx, spec); err != nil {
 		return gateway.CustomerUsage{}, err
 	}
-	return r.Customers.CustomerUsage(ctx, q.Spec.Tenant)
+	return r.Customers.CustomerUsage(ctx, spec.ID)
 }
 
 // errTenantGateway is the error of a gateway call that failed, with no text of the gateway.
@@ -236,7 +233,7 @@ func tenantGatewayError(err error) error {
 
 // tenantCustomer gives back the gateway customer of a TenantQuota.
 func tenantCustomer(q *corev1beta1.TenantQuota) gateway.CustomerSpec {
-	spec := gateway.CustomerSpec{ID: q.Spec.Tenant, Period: 24 * time.Hour}
+	spec := gateway.CustomerSpec{ID: gateway.TenantCustomerID(q.Namespace, q.Spec.Tenant), Period: 24 * time.Hour}
 	if q.Spec.Period == corev1beta1.TenantQuotaPeriodHour {
 		spec.Period = time.Hour
 	}
@@ -311,12 +308,12 @@ func (r *TenantQuotaReconciler) writeStatus(ctx context.Context, q *corev1beta1.
 	return r.Status().Update(ctx, q)
 }
 
-// sameTenant gives the other TenantQuotas with the tenant label of a TenantQuota that changed.
-// Thus a TenantQuota gets the label when the owner of the label goes.
+// sameTenant returns the other TenantQuotas with the same tenant label in the namespace.
+// Thus a TenantQuota gets the label when the owner goes.
 func (r *TenantQuotaReconciler) sameTenant(ctx context.Context, obj client.Object) []reconcile.Request {
 	q, ok := obj.(*corev1beta1.TenantQuota)
 	list := &corev1beta1.TenantQuotaList{}
-	if !ok || r.List(ctx, list) != nil {
+	if !ok || r.List(ctx, list, client.InNamespace(q.Namespace)) != nil {
 		return nil
 	}
 	var reqs []reconcile.Request

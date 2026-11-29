@@ -48,6 +48,7 @@ import (
 	corev1beta1 "github.com/mohanraj00/koodam/api/v1beta1"
 	"github.com/mohanraj00/koodam/internal/appclaim"
 	"github.com/mohanraj00/koodam/internal/egress"
+	"github.com/mohanraj00/koodam/internal/gateway"
 	"github.com/mohanraj00/koodam/test/utils"
 )
 
@@ -395,6 +396,7 @@ var _ = Describe("Thin App", Ordered, Label("app"), func() {
 	It("counts a model call only on the tenant of the token", func() {
 		// claimToken signs each claim for this tenant.
 		const tenant, forger = "team-e2e", "tenant-forge"
+		customer := gateway.TenantCustomerID(appNS, tenant)
 		// get sends one request with the signed claim to the path of the version v1.
 		get := func(path string) string {
 			req, err := http.NewRequest(http.MethodGet, strings.TrimSuffix(localURL, "/")+path, nil)
@@ -446,7 +448,7 @@ var _ = Describe("Thin App", Ordered, Label("app"), func() {
 		Expect(get("/model")).To(Equal("200 403 " + egress.ReasonTenantTokenMissing))
 
 		By("reading the count of the gateway for the tenant of the token and for the tenant of the body")
-		Eventually(func() int { return count(tenant) }, 3*time.Minute, 2*time.Second).Should(Equal(calls),
+		Eventually(func() int { return count(customer) }, 3*time.Minute, 2*time.Second).Should(Equal(calls),
 			"The gateway did not count the model call on the tenant of the token.")
 		Expect(count(otherTenant)).To(BeZero(), "The gateway counted a call on the tenant of the body.")
 
@@ -473,7 +475,7 @@ var _ = Describe("Thin App", Ordered, Label("app"), func() {
 		}, time.Minute, 2*time.Second).Should(Equal("200"), "The model call of the Agent pod did not work.")
 		Eventually(func() int { return count(egress.NoTenantCustomer) }, 3*time.Minute, 2*time.Second).
 			Should(BeNumerically(">=", 1), "The gateway did not count the Agent call on the reserved customer.")
-		Expect(count(tenant)).To(Equal(calls), "The gateway counted the Agent call on the tenant.")
+		Expect(count(customer)).To(Equal(calls), "The gateway counted the Agent call on the tenant.")
 
 		By("refusing the gateway key of the App in a model call from the Agent pod")
 		appKey := &corev1.Secret{}
