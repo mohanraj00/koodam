@@ -19,6 +19,7 @@ package controller
 import (
 	"context"
 	"errors"
+	"testing"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -29,6 +30,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	corev1beta1 "github.com/mohanraj00/koodam/api/v1beta1"
@@ -74,6 +76,81 @@ func (f *fakeCustomers) DeleteCustomer(_ context.Context, id string) error {
 	f.deletes = append(f.deletes, id)
 	delete(f.specs, id)
 	return nil
+}
+
+func TestTenantQuotaNamespace(t *testing.T) {
+	const tenant, idA, idB = "shared", "team-a/shared", "team-b/shared"
+	quota := func(namespace, budget string) *corev1beta1.TenantQuota {
+		q := limitsQuota("quota", namespace, tenant, nil)
+		q.Finalizers = []string{tenantQuotaFinalizer}
+		q.Spec.Spend = new(resource.MustParse(budget))
+		return &q
+	}
+	a, b := quota("team-a", "2"), quota("team-b", "8")
+	c := fake.NewClientBuilder().WithScheme(ingWorld(t).Scheme()).WithObjects(a, b).
+		WithStatusSubresource(a).Build()
+	gw := newFakeCustomers()
+	periodEnd := time.Date(2026, 11, 26, 0, 0, 0, 0, time.UTC)
+	gw.usage[idA] = gateway.CustomerUsage{Spend: 1.5, Requests: 4, PeriodEnd: periodEnd}
+	gw.usage[idB] = gateway.CustomerUsage{Spend: 3, Requests: 9, PeriodEnd: periodEnd}
+	r := &TenantQuotaReconciler{Client: c, Customers: gw}
+	ctx := t.Context()
+	g := NewWithT(t)
+	run := func(q *corev1beta1.TenantQuota) {
+		t.Helper()
+		key := client.ObjectKeyFromObject(q)
+		_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(c.Get(ctx, key, q)).To(Succeed())
+		g.Expect(meta.IsStatusConditionTrue(q.Status.Conditions, corev1beta1.TenantQuotaReady)).To(BeTrue())
+	}
+	run(a)
+	run(b)
+	g.Expect(gw.specs).To(HaveLen(2))
+	g.Expect(gw.specs[idA].Budget).To(Equal(2.0))
+	bSpec, bStatus := gw.specs[idB], b.Status.DeepCopy()
+	g.Expect(bSpec.Budget).To(Equal(8.0))
+	g.Expect(bStatus.Spend).To(Equal("3"))
+	g.Expect(bStatus.Requests).To(Equal(int64(9)))
+	g.Expect(r.sameTenant(ctx, a)).To(BeEmpty())
+
+	a.Spec.Spend = new(resource.MustParse("1"))
+	a.Generation++
+	g.Expect(c.Update(ctx, a)).To(Succeed())
+	run(a)
+	g.Expect(gw.specs[idA].Budget).To(Equal(1.0))
+	g.Expect(meta.IsStatusConditionTrue(a.Status.Conditions, corev1beta1.TenantQuotaExceeded)).To(BeTrue())
+	run(b)
+	g.Expect(b.Status).To(Equal(*bStatus))
+	g.Expect(gw.specs[idB]).To(Equal(bSpec))
+
+	g.Expect(c.Delete(ctx, a)).To(Succeed())
+	_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(a)})
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(gw.deletes).To(Equal([]string{idA}))
+	g.Expect(gw.specs[idB]).To(Equal(bSpec))
+	run(b)
+	g.Expect(b.Status).To(Equal(*bStatus))
+}
+
+func TestTenantQuotaCreatesCustomerAfterUpgrade(t *testing.T) {
+	const label, id = "group", "team-a/group"
+	q := limitsQuota("quota", "team-a", label, nil)
+	q.Status.Conditions = []metav1.Condition{{Type: corev1beta1.TenantQuotaReady,
+		Status: metav1.ConditionTrue, ObservedGeneration: q.Generation}}
+	gw := newFakeCustomers()
+	old := gateway.CustomerSpec{ID: label, Budget: 2, Period: time.Hour}
+	gw.specs[label] = old
+	gw.usage[label] = gateway.CustomerUsage{Spend: 1, Requests: 3}
+	r := &TenantQuotaReconciler{Customers: gw}
+	usage, err := r.sync(t.Context(), &q)
+	g := NewWithT(t)
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(usage.Spend).To(BeZero())
+	g.Expect(usage.Requests).To(BeZero())
+	g.Expect(gw.specs).To(HaveKey(id))
+	g.Expect(gw.specs[label]).To(Equal(old))
+	g.Expect(gw.deletes).To(BeEmpty())
 }
 
 var _ = Describe("TenantQuota Controller", func() {
@@ -132,18 +209,19 @@ var _ = Describe("TenantQuota Controller", func() {
 
 	It("makes the gateway customer and writes the use", func() {
 		const tenant = "tq-sync"
+		id := gateway.TenantCustomerID(ns, tenant)
 		q := newQuota("sync", tenant, func(s *corev1beta1.TenantQuotaSpec) {
 			s.Period = corev1beta1.TenantQuotaPeriodHour
 			s.Requests = new(int64(10))
 			s.Spend = new(resource.MustParse("2500m"))
 			s.RateLimit = &corev1beta1.TenantRateLimit{RequestsPerSecond: resource.MustParse("500m")}
 		})
-		gw.usage[tenant] = gateway.CustomerUsage{Spend: 0.1234567, Requests: 4, PeriodEnd: periodEnd}
+		gw.usage[id] = gateway.CustomerUsage{Spend: 0.1234567, Requests: 4, PeriodEnd: periodEnd}
 		got, res, err := run(q)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(res.RequeueAfter).To(Equal(time.Minute))
 		Expect(got.Finalizers).To(ContainElement(tenantQuotaFinalizer))
-		Expect(gw.specs[tenant]).To(Equal(gateway.CustomerSpec{ID: tenant, Budget: 2.5, Period: time.Hour,
+		Expect(gw.specs[id]).To(Equal(gateway.CustomerSpec{ID: id, Budget: 2.5, Period: time.Hour,
 			RequestsPerMinute: 30}))
 		Expect(got.Status.Requests).To(Equal(int64(4)))
 		Expect(got.Status.Spend).To(Equal("0.123457"))
@@ -165,12 +243,13 @@ var _ = Describe("TenantQuota Controller", func() {
 	DescribeTable("marks a tenant at a limit with the typed reason",
 		func(usage gateway.CustomerUsage, exceeded bool, message string) {
 			const tenant = "tq-limit"
+			id := gateway.TenantCustomerID(ns, tenant)
 			q := newQuota("limit", tenant, func(s *corev1beta1.TenantQuotaSpec) {
 				s.Requests = new(int64(10))
 				s.Spend = new(resource.MustParse("1"))
 			})
 			usage.PeriodEnd = periodEnd
-			gw.usage[tenant] = usage
+			gw.usage[id] = usage
 			got, _, err := run(q)
 			Expect(err).NotTo(HaveOccurred())
 			c := cond(got, corev1beta1.TenantQuotaExceeded)
@@ -182,7 +261,7 @@ var _ = Describe("TenantQuota Controller", func() {
 			Expect(c.Reason).To(Equal(corev1beta1.ReasonTenantQuotaExceeded))
 			Expect(c.Message).To(ContainSubstring(message))
 			// A new period removes the mark.
-			gw.usage[tenant] = gateway.CustomerUsage{PeriodEnd: periodEnd.Add(24 * time.Hour)}
+			gw.usage[id] = gateway.CustomerUsage{PeriodEnd: periodEnd.Add(24 * time.Hour)}
 			got, _, err = run(got)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(cond(got, corev1beta1.TenantQuotaExceeded).Status).To(Equal(metav1.ConditionFalse))
@@ -196,8 +275,9 @@ var _ = Describe("TenantQuota Controller", func() {
 
 	It("gives no mark for a capped count below the request limit", func() {
 		const tenant = "tq-capped"
+		id := gateway.TenantCustomerID(ns, tenant)
 		q := newQuota("capped", tenant, func(s *corev1beta1.TenantQuotaSpec) { s.Requests = new(int64(10)) })
-		gw.usage[tenant] = gateway.CustomerUsage{Requests: 9, RequestsCapped: true, PeriodEnd: periodEnd}
+		gw.usage[id] = gateway.CustomerUsage{Requests: 9, RequestsCapped: true, PeriodEnd: periodEnd}
 		got, _, err := run(q)
 		Expect(err).NotTo(HaveOccurred())
 		c := cond(got, corev1beta1.TenantQuotaExceeded)
@@ -205,7 +285,7 @@ var _ = Describe("TenantQuota Controller", func() {
 		Expect(c.Reason).To(Equal("RequestCountCapped"))
 		Expect(got.Status.Requests).To(Equal(int64(9)))
 		// A capped count at the limit is sufficient for the mark.
-		gw.usage[tenant] = gateway.CustomerUsage{Requests: 10, RequestsCapped: true, PeriodEnd: periodEnd}
+		gw.usage[id] = gateway.CustomerUsage{Requests: 10, RequestsCapped: true, PeriodEnd: periodEnd}
 		got, _, err = run(got)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(cond(got, corev1beta1.TenantQuotaExceeded).Status).To(Equal(metav1.ConditionTrue))
@@ -213,34 +293,37 @@ var _ = Describe("TenantQuota Controller", func() {
 
 	It("gives a tenant with no limit a customer with a day period and no mark", func() {
 		const tenant = "tq-open"
+		id := gateway.TenantCustomerID(ns, tenant)
 		got, _, err := run(newQuota("open", tenant, nil))
 		Expect(err).NotTo(HaveOccurred())
-		Expect(gw.specs[tenant]).To(Equal(gateway.CustomerSpec{ID: tenant, Period: 24 * time.Hour}))
+		Expect(gw.specs[id]).To(Equal(gateway.CustomerSpec{ID: id, Period: 24 * time.Hour}))
 		Expect(cond(got, corev1beta1.TenantQuotaExceeded).Status).To(Equal(metav1.ConditionFalse))
 	})
 
 	It("sets the limits again after a spec change, and makes a lost customer again", func() {
 		const tenant = "tq-change"
+		id := gateway.TenantCustomerID(ns, tenant)
 		got, _, err := run(newQuota("change", tenant, nil))
 		Expect(err).NotTo(HaveOccurred())
 		got.Spec.Spend = new(resource.MustParse("3"))
 		Expect(k8sClient.Update(ctx, got)).To(Succeed())
 		got, _, err = run(got)
 		Expect(err).NotTo(HaveOccurred())
-		Expect(gw.specs[tenant].Budget).To(Equal(3.0))
+		Expect(gw.specs[id].Budget).To(Equal(3.0))
 		Expect(cond(got, corev1beta1.TenantQuotaReady).ObservedGeneration).To(Equal(got.Generation))
 		sets := gw.sets
-		delete(gw.specs, tenant)
+		delete(gw.specs, id)
 		_, _, err = run(got)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(gw.sets).To(Equal(sets + 1))
-		Expect(gw.specs).To(HaveKey(tenant))
+		Expect(gw.specs).To(HaveKey(id))
 	})
 
 	It("shows a gateway error with fixed text and keeps the mark", func() {
 		const tenant = "tq-error"
+		id := gateway.TenantCustomerID(ns, tenant)
 		q := newQuota("error", tenant, func(s *corev1beta1.TenantQuotaSpec) { s.Requests = new(int64(1)) })
-		gw.usage[tenant] = gateway.CustomerUsage{Requests: 1, PeriodEnd: periodEnd}
+		gw.usage[id] = gateway.CustomerUsage{Requests: 1, PeriodEnd: periodEnd}
 		got, _, err := run(q)
 		Expect(err).NotTo(HaveOccurred())
 		gw.err = &gateway.HTTPError{Path: "/customer/info", Status: 500, Body: "the gateway answer has sk-secret-data"}
@@ -257,6 +340,7 @@ var _ = Describe("TenantQuota Controller", func() {
 
 	It("gives a tenant label to the oldest TenantQuota only", func() {
 		const tenant = "tq-twice"
+		id := gateway.TenantCustomerID(ns, tenant)
 		first := newQuota("first", tenant, func(s *corev1beta1.TenantQuotaSpec) { s.Spend = new(resource.MustParse("1")) })
 		// The API server keeps the creation time in seconds, and the name decides for the same second.
 		second := newQuota("second", tenant, func(s *corev1beta1.TenantQuotaSpec) { s.Spend = new(resource.MustParse("9")) })
@@ -265,7 +349,7 @@ var _ = Describe("TenantQuota Controller", func() {
 		got, res, err := run(second)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(res.RequeueAfter).To(BeZero())
-		Expect(gw.specs[tenant].Budget).To(Equal(1.0))
+		Expect(gw.specs[id].Budget).To(Equal(1.0))
 		ready := cond(got, corev1beta1.TenantQuotaReady)
 		Expect(ready.Status).To(Equal(metav1.ConditionFalse))
 		Expect(ready.Reason).To(Equal(reasonTenantDuplicate))
@@ -280,12 +364,13 @@ var _ = Describe("TenantQuota Controller", func() {
 		Expect(gw.deletes).To(BeEmpty())
 		got, _, err = run(second)
 		Expect(err).NotTo(HaveOccurred())
-		Expect(gw.specs[tenant].Budget).To(Equal(9.0))
+		Expect(gw.specs[id].Budget).To(Equal(9.0))
 		Expect(cond(got, corev1beta1.TenantQuotaReady).Status).To(Equal(metav1.ConditionTrue))
 	})
 
 	It("deletes the gateway customer before it removes the finalizer", func() {
 		const tenant = "tq-delete"
+		id := gateway.TenantCustomerID(ns, tenant)
 		q := newQuota("delete", tenant, nil)
 		got, _, err := run(q)
 		Expect(err).NotTo(HaveOccurred())
@@ -299,7 +384,7 @@ var _ = Describe("TenantQuota Controller", func() {
 		gw.err = nil
 		_, err = r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(q)})
 		Expect(err).NotTo(HaveOccurred())
-		Expect(gw.deletes).To(Equal([]string{tenant}))
+		Expect(gw.deletes).To(Equal([]string{id}))
 		Expect(apierrors.IsNotFound(k8sClient.Get(ctx, client.ObjectKeyFromObject(q), got))).To(BeTrue())
 	})
 })

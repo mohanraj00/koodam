@@ -38,6 +38,7 @@ import (
 
 	corev1beta1 "github.com/mohanraj00/koodam/api/v1beta1"
 	"github.com/mohanraj00/koodam/internal/appclaim"
+	"github.com/mohanraj00/koodam/internal/gateway"
 )
 
 const (
@@ -80,9 +81,7 @@ func podLimit(rate float64, burst, replicas int32) appclaim.TenantLimit {
 	return appclaim.TenantLimit{Rate: rate / n, Burst: int(math.Max(1, math.Ceil(float64(burst)/n)))}
 }
 
-// tenantOwners gives back the owner of each tenant label in a list of TenantQuotas. It reads the
-// list one time, so the limits file of an App with many tenants uses little time. It must agree
-// with tenantOwner.
+// tenantOwners returns the owner of each customer ID in one pass. It must agree with tenantOwner.
 func tenantOwners(all []corev1beta1.TenantQuota) map[string]*corev1beta1.TenantQuota {
 	owners := make(map[string]*corev1beta1.TenantQuota, len(all))
 	for i := range all {
@@ -90,8 +89,9 @@ func tenantOwners(all []corev1beta1.TenantQuota) map[string]*corev1beta1.TenantQ
 		if !q.DeletionTimestamp.IsZero() {
 			continue
 		}
-		if owner := owners[q.Spec.Tenant]; owner == nil || tenantQuotaOrder(q, owner) < 0 {
-			owners[q.Spec.Tenant] = q
+		id := gateway.TenantCustomerID(q.Namespace, q.Spec.Tenant)
+		if owner := owners[id]; owner == nil || tenantQuotaOrder(q, owner) < 0 {
+			owners[id] = q
 		}
 	}
 	return owners
@@ -164,9 +164,8 @@ func revokeCompleted(e event.UpdateEvent) bool {
 	return ok && ok2 && !revokeComplete(was) && revokeComplete(is)
 }
 
-// limits gives back the limits file of a version. It has each TenantQuota of the namespace that
-// has its tenant label in the install and that applies to the App of the version. The replicas
-// are the pods that share the rate of a tenant: see appReplicas.
+// limits returns the limits file of a version. It uses the owner of each tenant label in the
+// namespace if the owner applies to the App. The pods counted by appReplicas share the rate.
 func (c AppClaimCheck) limits(av *corev1beta1.AppVersion, replicas int32,
 	quotas []corev1beta1.TenantQuota) appclaim.TenantLimits {
 	out := appclaim.TenantLimits{RefuseUnknown: c.Tenants.RefuseUnknown, Tenants: map[string]appclaim.TenantLimit{}}
@@ -179,7 +178,7 @@ func (c AppClaimCheck) limits(av *corev1beta1.AppVersion, replicas int32,
 		if q.Namespace != av.Namespace || (q.Spec.AppRef != nil && q.Spec.AppRef.Name != av.Spec.AppRef.Name) {
 			continue
 		}
-		if owners[q.Spec.Tenant] != q {
+		if owners[gateway.TenantCustomerID(q.Namespace, q.Spec.Tenant)] != q {
 			continue
 		}
 		var limit appclaim.TenantLimit
@@ -205,7 +204,7 @@ func applyTenantLimits(ctx context.Context, c client.Client, reader client.Reade
 		return nil
 	}
 	list := &corev1beta1.TenantQuotaList{}
-	if err := c.List(ctx, list); err != nil {
+	if err := c.List(ctx, list, client.InNamespace(av.Namespace)); err != nil {
 		return err
 	}
 	replicas, err := appReplicas(ctx, c, av)
@@ -265,10 +264,9 @@ func (r *TenantLimitsReconciler) Reconcile(ctx context.Context, req ctrl.Request
 	return ctrl.Result{}, err
 }
 
-// allVersions gives each AppVersion after a change of a TenantQuota. A TenantQuota of one
-// namespace can take a tenant label from a TenantQuota of a different namespace.
-func (r *TenantLimitsReconciler) allVersions(ctx context.Context, _ client.Object) []reconcile.Request {
-	return r.versions(ctx, "", "")
+// quotaVersions returns the AppVersions in the namespace of a TenantQuota that changed.
+func (r *TenantLimitsReconciler) quotaVersions(ctx context.Context, obj client.Object) []reconcile.Request {
+	return r.versions(ctx, obj.GetNamespace(), "")
 }
 
 // appVersions gives each AppVersion of an App after a change of the App or of one of its
@@ -283,8 +281,8 @@ func (r *TenantLimitsReconciler) appVersions(ctx context.Context, obj client.Obj
 	return nil
 }
 
-// versions gives the AppVersions of an App in a namespace. With no namespace and no App, it
-// gives each AppVersion.
+// versions returns the AppVersions of an App in a namespace. With no App, it returns all
+// AppVersions in the namespace.
 func (r *TenantLimitsReconciler) versions(ctx context.Context, namespace, app string) []reconcile.Request {
 	list := &corev1beta1.AppVersionList{}
 	if err := r.List(ctx, list, client.InNamespace(namespace)); err != nil {
@@ -304,7 +302,7 @@ func (r *TenantLimitsReconciler) versions(ctx context.Context, namespace, app st
 func (r *TenantLimitsReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&corev1beta1.AppVersion{}).
-		Watches(&corev1beta1.TenantQuota{}, handler.EnqueueRequestsFromMapFunc(r.allVersions)).
+		Watches(&corev1beta1.TenantQuota{}, handler.EnqueueRequestsFromMapFunc(r.quotaVersions)).
 		// Only a change of the spec changes the weights of an App or the replicas of a version.
 		Watches(&corev1beta1.App{}, handler.EnqueueRequestsFromMapFunc(r.appVersions),
 			builder.WithPredicates(predicate.GenerationChangedPredicate{})).

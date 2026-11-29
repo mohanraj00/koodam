@@ -136,9 +136,9 @@ spec:
               tenant:
                 description: |-
                   Tenant is the tenant label of the signed claim. You cannot change it after create. The
-                  gateway has one customer for each tenant label of the install, so use one TenantQuota for
-                  each tenant label. The label koodam-no-tenant is reserved for the model calls with no
-                  tenant, and a tenant cannot have it.
+                  gateway has one customer for each tenant label in a namespace, so use one TenantQuota for
+                  each tenant label in a namespace. The label koodam-no-tenant is reserved for the model calls
+                  with no tenant, and a tenant cannot have it.
                 maxLength: 253
                 minLength: 1
                 type: string
@@ -363,9 +363,9 @@ spec:
               tenant:
                 description: |-
                   Tenant is the tenant label of the signed claim. You cannot change it after create. The
-                  gateway has one customer for each tenant label of the install, so use one TenantQuota for
-                  each tenant label. The label koodam-no-tenant is reserved for the model calls with no
-                  tenant, and a tenant cannot have it.
+                  gateway has one customer for each tenant label in a namespace, so use one TenantQuota for
+                  each tenant label in a namespace. The label koodam-no-tenant is reserved for the model calls
+                  with no tenant, and a tenant cannot have it.
                 maxLength: 253
                 minLength: 1
                 type: string
