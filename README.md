@@ -18,7 +18,7 @@ I run coding agents every day. On a laptop, each run needs a model key, a login 
 
 Koodam is for developers and platform teams that already run Kubernetes. A platform team controls the resources with RBAC, NetworkPolicy and GitOps. [CONSTITUTION.md](CONSTITUTION.md) has the purpose and the rules.
 
-The current release is v0.6.0. The API is `v1alpha1` and can change between tags. Status: pre-alpha.
+The current release is v0.6.0. The API is `v1alpha1` and can change between tags. [docs/compatibility.md](docs/compatibility.md) has the rules. Status: pre-alpha.
 
 ## Quickstart
 

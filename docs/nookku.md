@@ -156,7 +156,7 @@ This traffic goes direct, so it has no span. The Nookku HTTP tap records it.
 - A Workspace with a gateway key gets the alias `ws-<namespace>-<name>-<hash>`, in `status.keyAlias`.
 - A Workspace with a subscription login has no gateway key.
 - LiteLLM keeps the spend logs for each key alias. Koodam never writes the key value to a status, an event or a log. A span holds no header, no query string and no `http` path. The pod chooses only the host and the SNI ([egress-spans.md](egress-spans.md), #170).
-- A TestKey gives 1 key for each Nookku test, with the alias `tk-<testID>-<uid>`. Match the spend logs to a test by the alias. [test-keys.md](test-keys.md) has the API. Before v0.4, match by the time window and the key alias.
+- A TestKey gives 1 key for each Nookku test, with the alias `tk-<id>-<uid>`. Match the spend logs to a test by the alias. [test-keys.md](test-keys.md) has the API. Before v0.4, match by the time window and the key alias.
 
 ## Contract 6: the test key and the test folder
 

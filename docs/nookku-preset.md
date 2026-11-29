@@ -6,13 +6,15 @@ Koodam gives the pod the pinned Nookku files and a test folder. It does not load
 
 ## The field
 
-`plugins` is an optional set in `HarnessSpec`. The only value is `nookku`. You can set it on:
+`plugins` is an optional set of preset names in `HarnessSpec`. Each name is a DNS label. The set has at most 8 names, and each name can occur only one time. The controller has the preset table, `harnessPresets` in `internal/controller/nookku.go`. In this release, the table has one preset, `nookku`. You can set the field on:
 
 - `Agent.spec.harness.plugins`
 - each item of `Workspace.spec.harnesses[].plugins`
 
 If you omit the field or set an empty list, the object is the same as before. The API server
-refuses an unknown value and a duplicate value.
+refuses a duplicate name, a name that is not a DNS label, and more than 8 names. If a name is not in
+the preset table, the Agent fails with `Provisioned=False`, `Invalid`, and the Workspace gets the
+condition `Harnesses=False`, `UnknownPluginPreset`.
 
 ## The Agent test volume
 

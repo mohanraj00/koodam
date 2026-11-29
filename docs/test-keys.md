@@ -50,7 +50,7 @@ The status never holds the key value.
 
 ## The alias
 
-The alias is `tk-<testID>-<uid>`. The controller cuts `testRunID` to 48 characters, and uses the first 8 characters of the TestKey UID. The gateway metadata has `koodam_test_id` and `koodam_testkey`.
+The alias is `tk-<id>-<uid>`. The controller cuts `testRunID` to 48 characters, and uses the first 8 characters of the TestKey UID. The gateway metadata has `koodam_test_id` and `koodam_testkey`.
 
 ## The key slot
 
