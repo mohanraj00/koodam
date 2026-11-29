@@ -165,6 +165,20 @@ func TestWatchLatency(t *testing.T) {
 	}
 }
 
+// waitEnd waits for the end of the response body. The server ends the body only after the
+// handler returns, so the deferred closeWatch of the handler has run.
+func (s *watchStream) waitEnd(t *testing.T) {
+	t.Helper()
+	select {
+	case e, ok := <-s.events:
+		if ok {
+			t.Fatalf("an event arrived after the end event: %+v", e)
+		}
+	case <-time.After(latencyTarget):
+		t.Fatal("the response body did not end after the end event")
+	}
+}
+
 func TestWatchTimeLimit(t *testing.T) {
 	f, _, server := newWatchFixture(t)
 	f.watchTime = 400 * time.Millisecond
@@ -180,6 +194,7 @@ func TestWatchTimeLimit(t *testing.T) {
 	case <-time.After(latencyTarget):
 		t.Fatal("the watch did not stop at its time limit")
 	}
+	s.waitEnd(t)
 	if f.watches.Load() != 0 {
 		t.Fatal("the count of open watches is not 0 after the watch")
 	}
