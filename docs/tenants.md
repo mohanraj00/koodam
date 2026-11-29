@@ -46,7 +46,7 @@ A `TenantQuota` with no limit only makes the tenant label a known tenant.
 
 The gateway has one customer for each tenant label of the install. Thus use one `TenantQuota` for each tenant label. A `TenantQuota` sets the gateway budget of its tenant label for the full install, so give the right to create one only to the operator of the install.
 
-[config/samples/core_v1alpha1_tenantquota.yaml](../config/samples/core_v1alpha1_tenantquota.yaml) is an example.
+[config/samples/core_v1beta1_tenantquota.yaml](../config/samples/core_v1beta1_tenantquota.yaml) is an example.
 
 ## The status
 

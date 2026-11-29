@@ -274,12 +274,12 @@ func dumpOnFailure() {
 	}
 }
 
-// sampleAgent reads config/samples/core_v1alpha1_agent.yaml and changes it to run script with the
+// sampleAgent reads config/samples/core_v1beta1_agent.yaml and changes it to run script with the
 // mock model in runNS. The budget, the deadline and the rules stay as in the sample.
 func sampleAgent(name, script string) *corev1beta1.Agent {
 	dir, err := utils.GetProjectDir()
 	Expect(err).NotTo(HaveOccurred())
-	f, err := os.Open(filepath.Join(dir, "config", "samples", "core_v1alpha1_agent.yaml"))
+	f, err := os.Open(filepath.Join(dir, "config", "samples", "core_v1beta1_agent.yaml"))
 	Expect(err).NotTo(HaveOccurred())
 	defer func() { _ = f.Close() }()
 	a := &corev1beta1.Agent{}

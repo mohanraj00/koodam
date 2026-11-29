@@ -33,7 +33,7 @@ All the spec fields but `models` are necessary. The API server refuses a change 
 | `ttl` | A duration more than zero. It must not exceed `maxTTL`. |
 | `models` | Optional. A list of 1 to 16 models, each one only one time. Each model must be in the gateway of the Workspace (`gateway.model` or `gateway.models`). With no list, the key permits only the first model of the Workspace. |
 
-[config/samples/core_v1alpha1_testkey.yaml](../config/samples/core_v1alpha1_testkey.yaml) is an example.
+[config/samples/core_v1beta1_testkey.yaml](../config/samples/core_v1beta1_testkey.yaml) is an example.
 
 The controller refuses a key, and writes the reason to the condition `Active`, in these cases: the Workspace does not exist, the UID differs, the Workspace is suspended or in delete, no Profile binds the namespace, the Workspace has no gateway or no `testKeys`, the budget or TTL exceeds the limit, or a model of the TestKey is not in the gateway of the Workspace (the reason `ModelNotPermitted`).
 
