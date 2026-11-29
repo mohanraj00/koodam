@@ -36,6 +36,7 @@ import (
 
 	corev1beta1 "github.com/mohanraj00/koodam/api/v1beta1"
 	"github.com/mohanraj00/koodam/internal/gateway"
+	"github.com/mohanraj00/koodam/internal/podtemplate"
 )
 
 const (
@@ -58,8 +59,8 @@ func gatewaySecretName(ws *corev1beta1.Workspace) string { return ws.Name + gate
 
 // gatewaySecretSuffix and hostKeySecretSuffix are the name suffixes of the Workspace Secrets.
 const (
-	gatewaySecretSuffix = "-gateway"
-	hostKeySecretSuffix = "-ssh-host"
+	gatewaySecretSuffix = podtemplate.GatewaySecretSuffix
+	hostKeySecretSuffix = podtemplate.HostKeySecretSuffix
 )
 
 // wantKey is true if the pod must have a gateway key now.

@@ -85,7 +85,7 @@ func jobIngMerge(t *testing.T, a *corev1beta1.Agent) (corev1.PodTemplateSpec, co
 	t.Helper()
 	base := runJob(a, jobIngInstaller, jobIngPresetImages, jobIngGatewayURL).Spec.Template
 	out, err := withPodTemplate(t.Context(), fake.NewClientBuilder().Build(), a.Namespace, base,
-		a.Spec.PodTemplate, agentContainer)
+		a.Spec.PodTemplate, agentContainer, podTemplatePath)
 	return base, out, err
 }
 

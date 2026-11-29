@@ -96,6 +96,7 @@ var _ = Describe("Workspace Controller", func() {
 		cleanup(ws)
 		cleanup(&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: name + "-ssh-host", Namespace: ns}})
 		cleanup(&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: name + "-ssh", Namespace: ns}})
+		cleanup(&corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Name: workspaceServiceAccountName(ws), Namespace: ns}})
 		cleanup(&appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns}})
 	})
 
@@ -177,10 +178,10 @@ var _ = Describe("Workspace Controller", func() {
 	})
 
 	It("refuses a reference to a Secret that Koodam owns, and accepts a user Secret", func() {
-		owned := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "ws-b-gateway", Namespace: ns,
+		owned := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "sample-owned", Namespace: ns,
 			OwnerReferences: []metav1.OwnerReference{{APIVersion: corev1beta1.GroupVersion.String(),
 				Kind: "Workspace", Name: "ws-b", UID: "ws-b-uid"}}}}
-		mine := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "github-token", Namespace: ns}}
+		mine := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "sample-user", Namespace: ns}}
 		for _, s := range []*corev1.Secret{owned, mine} {
 			Expect(k8sClient.Create(ctx, s)).To(Succeed())
 			DeferCleanup(k8sClient.Delete, ctx, s)
@@ -210,7 +211,7 @@ var _ = Describe("Workspace Controller", func() {
 		Expect(workspace().Status.Phase).NotTo(Equal(corev1beta1.WorkspaceFailed))
 	})
 
-	It("makes the 3 objects of the pod contract", func() {
+	It("makes the objects of the pod contract", func() {
 		reconcileOnce()
 		ws := workspace()
 
@@ -227,7 +228,9 @@ var _ = Describe("Workspace Controller", func() {
 
 		sts := &appsv1.StatefulSet{}
 		get(sts, name)
-		for _, o := range []metav1.Object{s, cm, sts} {
+		sa := &corev1.ServiceAccount{}
+		get(sa, "workspace-"+name)
+		for _, o := range []metav1.Object{s, cm, sa, sts} {
 			Expect(metav1.IsControlledBy(o, ws)).To(BeTrue(), o.GetName())
 			Expect(o.GetLabels()).To(HaveKeyWithValue(WorkspaceLabel, name))
 		}
@@ -242,6 +245,8 @@ var _ = Describe("Workspace Controller", func() {
 		Expect(vct.Spec.Resources.Requests[corev1.ResourceStorage]).To(Equal(resource.MustParse("5Gi")))
 
 		pod := sts.Spec.Template.Spec
+		Expect(pod.ServiceAccountName).To(Equal(sa.Name))
+		Expect(sa.AutomountServiceAccountToken).To(HaveValue(BeFalse()))
 		Expect(pod.Containers).To(HaveLen(1))
 		c := pod.Containers[0]
 		Expect(c.Image).To(Equal(image))
