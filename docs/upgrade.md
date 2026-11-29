@@ -60,6 +60,8 @@ hack/migrate-storage.sh
 
 The gateway customer of a TenantQuota now has the ID `<namespace>/<label>`. The controller does not move the old customer records. After the upgrade, each TenantQuota gets a new customer, and its spend and request counts of the current period start at 0. Thus each tenant can use its full limit again in the period of the upgrade. If this is not acceptable, upgrade at the start of a period. Then delete each old customer (ID = the raw tenant label) with the gateway customer delete call. See [tenants.md](tenants.md#upgrade-from-v060).
 
+If you set `apps.claimCheck.tenantToken=false`, the app sets the customer ID of each model call. In v0.6.0, the app sent the raw tenant label. After the upgrade, the gateway does not count a call with the raw label for the TenantQuota, so the limits of the TenantQuota do not apply to it. Change the app to send `<namespace>/<label>` as the `user` field at the time of the upgrade. See [tenants.md](tenants.md).
+
 ## If the conversion webhook is not ready
 
 A CRD conversion has no failure policy. If the API server cannot call the webhook, it fails the request:
