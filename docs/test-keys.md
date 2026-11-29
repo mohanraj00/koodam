@@ -1,6 +1,6 @@
 # Test keys
 
-Release: v0.6.0.
+Release: v0.7.0.
 
 A TestKey is one short-lived gateway key for one Nookku test in a Workspace. The controller makes the key, puts it in the Workspace pod and revokes it.
 
@@ -28,7 +28,7 @@ All the spec fields but `models` are necessary. The API server refuses a change 
 |---|---|
 | `workspaceRef.name` | A DNS subdomain name. The Workspace is in the namespace of the TestKey. |
 | `workspaceRef.uid` | Not empty. It must equal the Workspace UID, so a new Workspace with the same name gets no key. |
-| `testID` | A letter or a digit, then letters, digits, `_` or `-`. |
+| `testRunID` | A letter or a digit, then letters, digits, `_` or `-`. |
 | `budget` | A quantity more than zero. It must not exceed `maxBudget`. |
 | `ttl` | A duration more than zero. It must not exceed `maxTTL`. |
 | `models` | Optional. A list of 1 to 16 models, each one only one time. Each model must be in the gateway of the Workspace (`gateway.model` or `gateway.models`). With no list, the key permits only the first model of the Workspace. |
@@ -50,7 +50,7 @@ The status never holds the key value.
 
 ## The alias
 
-The alias is `tk-<testID>-<uid>`. The controller cuts `testID` to 48 characters, and uses the first 8 characters of the TestKey UID. The gateway metadata has `koodam_test_id` and `koodam_testkey`.
+The alias is `tk-<testID>-<uid>`. The controller cuts `testRunID` to 48 characters, and uses the first 8 characters of the TestKey UID. The gateway metadata has `koodam_test_id` and `koodam_testkey`.
 
 ## The key slot
 

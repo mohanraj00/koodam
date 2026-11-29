@@ -1,6 +1,6 @@
 # Tenants
 
-Release: v0.6.0.
+Release: v0.7.0.
 
 A tenant is a client group of an App. The tenant label comes from the signed claim that the claim check of the App verifies ([apps.md](apps.md#the-signed-claim-check)). It does not come from a ServiceAccount. A `TenantQuota` gives one tenant label a quota for each period and a rate limit. Koodam uses the tenant label only for the quota, the rate limit and the spend group. The application isolates the data of its tenants.
 
@@ -16,7 +16,7 @@ A tenant is a client group of an App. The tenant label comes from the signed cla
 ## The TenantQuota spec
 
 ```yaml
-apiVersion: core.koodam.dev/v1alpha1
+apiVersion: core.koodam.dev/v1beta1
 kind: TenantQuota
 metadata:
   name: acme

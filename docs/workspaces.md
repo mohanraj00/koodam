@@ -1,6 +1,6 @@
 # Workspaces
 
-Release: v0.6.0.
+Release: v0.7.0.
 
 A Workspace is a long-lived pod for 1 developer. You connect to it with SSH, and you run the harnesses in `tmux`. A session stays after a disconnect.
 
@@ -25,7 +25,7 @@ The pod has no public port. `koodam tunnel` connects SSH to port 2222 through th
 
   ```sh
   kubectl apply -f - <<'EOF'
-  apiVersion: core.koodam.dev/v1alpha1
+  apiVersion: core.koodam.dev/v1beta1
   kind: Profile
   metadata:
     name: profile-sample
@@ -49,7 +49,7 @@ The pod has no public port. `koodam tunnel` connects SSH to port 2222 through th
 Write `workspace.yaml`:
 
 ```yaml
-apiVersion: core.koodam.dev/v1alpha1
+apiVersion: core.koodam.dev/v1beta1
 kind: Workspace
 metadata:
   name: main
@@ -109,7 +109,7 @@ spec:
 `spec.podTemplate` changes the pod that Koodam makes for a Workspace or an Agent. The controller starts from your template and puts the Koodam parts on top. The Agent has the same field.
 
 ```yaml
-apiVersion: core.koodam.dev/v1alpha1
+apiVersion: core.koodam.dev/v1beta1
 kind: Workspace
 metadata:
   name: dev

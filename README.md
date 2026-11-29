@@ -53,7 +53,7 @@ This runs one Agent on a local kind cluster, from a clean checkout. The bundled 
    ```sh
    kubectl create namespace dev-sample
    cat > agent.yaml <<'EOF'
-   apiVersion: core.koodam.dev/v1alpha1
+   apiVersion: core.koodam.dev/v1beta1
    kind: Agent
    metadata:
      name: hello

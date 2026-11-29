@@ -1,6 +1,6 @@
 # Profiles, the login, the globals and the memory
 
-Release: v0.6.0.
+Release: v0.7.0.
 
 A Profile binds namespaces. In a bound namespace, each Workspace gets 3 shared layers:
 
@@ -25,7 +25,7 @@ So a namespace owner cannot bind a namespace to a Profile with the label only.
 
    ```sh
    kubectl apply -f - <<'EOF'
-   apiVersion: core.koodam.dev/v1alpha1
+   apiVersion: core.koodam.dev/v1beta1
    kind: Profile
    metadata:
      name: profile-sample

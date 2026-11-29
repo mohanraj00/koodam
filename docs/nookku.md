@@ -1,6 +1,6 @@
 # Koodam with Nookku
 
-Release: v0.6.0.
+Release: v0.7.0.
 
 Nookku tests an app agent. It runs as a plugin of the harness (Claude Code or Codex). Koodam gives the harness a Workspace pod on Kubernetes. This page gives the design of the 2 tools together, and the contracts between them.
 
@@ -107,7 +107,7 @@ For an Agent run, the harness is the main process of the pod. Thus for an Agent,
 **Step 2. Add a volume for the tests.** Use `spec.podTemplate` ([workspaces.md](workspaces.md)):
 
 ```yaml
-apiVersion: core.koodam.dev/v1alpha1
+apiVersion: core.koodam.dev/v1beta1
 kind: Workspace
 metadata:
   name: dev

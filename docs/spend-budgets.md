@@ -1,6 +1,6 @@
 # Spend budgets
 
-Release: v0.6.0.
+Release: v0.7.0.
 
 A `SpendBudget` gives one namespace a spend limit for each period. It is for the Agent runs of the namespace. Each run keeps its own `spec.budget`, which the gateway applies to the key of the run.
 
@@ -13,7 +13,7 @@ A `SpendBudget` gives one namespace a spend limit for each period. It is for the
 ## The spec
 
 ```yaml
-apiVersion: core.koodam.dev/v1alpha1
+apiVersion: core.koodam.dev/v1beta1
 kind: SpendBudget
 metadata:
   name: default

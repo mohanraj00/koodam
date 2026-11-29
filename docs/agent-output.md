@@ -1,6 +1,6 @@
 # Run identity and durable output
 
-Release: v0.6.0.
+Release: v0.7.0.
 
 An external system, for example a workflow engine, can bind one Agent run to the file that the run wrote. The Agent status gives two values for this: the run identity and the digest of one output file.
 
@@ -43,7 +43,7 @@ Limits:
 An `emptyDir` volume goes with the pod. To keep the output, mount a PersistentVolumeClaim with `spec.podTemplate`:
 
 ```yaml
-apiVersion: core.koodam.dev/v1alpha1
+apiVersion: core.koodam.dev/v1beta1
 kind: Agent
 metadata:
   name: report-run

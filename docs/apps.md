@@ -1,8 +1,8 @@
 # Apps
 
-Release: v0.6.0.
+Release: v0.7.0.
 
-An `App` is an application that serves clients. Each `AppVersion` of the App is a Deployment and a Service, with its own gateway key. The API is `v1alpha1`, and the App parts are off by default.
+An `App` is an application that serves clients. Each `AppVersion` of the App is a Deployment and a Service, with its own gateway key. The API is `v1beta1`, and the App parts are off by default.
 
 ## Install
 
@@ -13,7 +13,7 @@ An endpoint of an App needs a Gateway API implementation in the cluster, with th
 ## An App with 2 versions
 
 ```yaml
-apiVersion: core.koodam.dev/v1alpha1
+apiVersion: core.koodam.dev/v1beta1
 kind: App
 metadata:
   name: shop
@@ -30,7 +30,7 @@ spec:
     - name: shop-v2
       weight: 20
 ---
-apiVersion: core.koodam.dev/v1alpha1
+apiVersion: core.koodam.dev/v1beta1
 kind: AppVersion
 metadata:
   name: shop-v1
@@ -124,7 +124,7 @@ spec:
 An AppVersion can have an evidence gate. A gated version gets traffic only after the controller accepts a sealed result of a Nookku gate run with the verdict `pass`. [evidence-gate.md](evidence-gate.md) has the design, the check and the threat model.
 
 ```yaml
-apiVersion: core.koodam.dev/v1alpha1
+apiVersion: core.koodam.dev/v1beta1
 kind: AppVersion
 metadata:
   name: shop-v2
