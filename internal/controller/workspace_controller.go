@@ -146,6 +146,10 @@ type WorkspaceReconciler struct {
 	renewed map[string]time.Time
 }
 
+// The serviceaccounts marker below permits get and create. The controller creates one ServiceAccount
+// for each Workspace, and it reads the ServiceAccount to check the owner. The ServiceAccount has no
+// grants, and its automatic token mount is off.
+
 // +kubebuilder:rbac:groups=core.koodam.dev,resources=workspaces,verbs=get;list;watch;update
 // +kubebuilder:rbac:groups=core.koodam.dev,resources=workspaces/status,verbs=update
 // +kubebuilder:rbac:groups=core.koodam.dev,resources=workspaces/finalizers,verbs=update

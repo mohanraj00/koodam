@@ -141,7 +141,9 @@ Koodam owns these fields:
 - On the pod, if the egress proxy is on: `dnsPolicy` and `dnsConfig`. The controller replaces your values without an error.
 
 The template cannot use `hostNetwork`, `hostPID`, `hostIPC`, `hostUsers: true`, `shareProcessNamespace` or a `hostPath` volume.
+
 The controller refuses a `serviceAccountToken` source in a projected volume for a Workspace, Agent or AppVersion.
+
 A Workspace pod uses a dedicated ServiceAccount with no grants. The pod and its ServiceAccount both disable automatic token mounts.
 
 The API server refuses the host fields and the pod fields that Koodam owns. The controller refuses the other conflicts with the reason `InvalidPodTemplate`. If you change the template of a Workspace, the controller updates the StatefulSet, and Kubernetes makes the pod again. The home PVC stays. If the new template is not valid, the pod of the previous spec stays.
