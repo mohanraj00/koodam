@@ -4,6 +4,10 @@ This file records the changes for each Koodam version. The newest version is fir
 
 ## Unreleased
 
+### Evidence gate
+
+- Pin Nookku 1.0.0 in `internal/evidence/nookku.pin`, with the plugin hashes of the tag `v1.0.0` in `images/nookku/plugin.sha256`, including the new files `hook-hashes.json` and `hooks/register.test.ts`. The seam test adds the gate case `outside_failure_retried` of 1.0.0, and `seam_case.py` writes the key `outside_failures`. The report parser does not accept the new verdict `inconclusive` (exit code 3), so the gate does not pass for it.
+
 ### Workspaces
 
 - The Workspace gives `~/.codex` mode 700 also on volumes that apply fsGroup ([#588](https://github.com/mohanraj00/koodam/issues/588)).
