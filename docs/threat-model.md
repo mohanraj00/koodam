@@ -71,9 +71,9 @@ A Workspace pod runs code that the user and the harnesses start. The pod is the 
 
 The controller makes the pod, so the pod can read a Secret that the user cannot read.
 
-- **Control.** The controller refuses a reference to a Secret with the prefix `kd-`, and to a Secret that a Koodam object owns. It refuses the template before it makes a key.
-- **Test.** `internal/controller/workspace_controller_test.go`: "refuses a reference to a Secret that Koodam owns, and accepts a user Secret". `internal/controller/agent_controller_test.go`: "fails an Agent with a spec.podTemplate that the merge refuses, and makes no key". `internal/controller/appversion_controller_test.go`: "makes no key for a template with a Secret name of a Workspace that does not exist". `internal/podtemplate`: `TestMergeRefuses`.
-- **Residual risk.** A reference to a Secret that does not exist is permitted. [workspaces.md](workspaces.md) gives this limit.
+- **Control.** The shared pod template check refuses, for Agent, Workspace and AppVersion: a Secret with the prefix `kd-` or `kt-`; the Secret names `koodam-login`, `*-gateway` and `*-ssh-host`, also if the Secret does not exist; a Secret that a Koodam object owns; and a `serviceAccountToken` source in a projected volume. It refuses the template before it makes a key. Each Workspace pod uses its own ServiceAccount `workspace-<name>`, with no grant and with automount off.
+- **Test.** `internal/controller/podtemplate_test.go`: `TestWorkloadTemplateRefusals` (each reserved name and a token projection, for each kind) and `TestWorkspaceServiceAccount`. `internal/controller/workspace_controller_test.go`: "refuses a reference to a Secret that Koodam owns, and accepts a user Secret". `internal/podtemplate`: `TestMergeRefuses`.
+- **Residual risk.** A reference to a different Secret that does not exist is permitted, because the user can make it later. [workspaces.md](workspaces.md) gives this limit.
 
 ## T6. A run gets more Kubernetes access than the operator permits
 
