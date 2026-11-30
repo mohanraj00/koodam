@@ -70,8 +70,8 @@ jobs:
     timeout-minutes: 60
     permissions:
       contents: read
-    # The kind pin. docs/kind-pin.md says how to update it.
-    env:
+    # The kind pin. docs/kind-pin.md says how to update it. The job test-upgrade uses the same pin.
+    env: &kind-pin
       KIND_VERSION: v0.33.0
       KIND_NODE_IMAGE: kindest/node:v1.37.0@sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5
     steps:
@@ -109,6 +109,53 @@ jobs:
         run: |
           go mod tidy
           make test-e2e
+  # The upgrade test from the last release (docs/upgrade.md). It pulls the chart and the images of
+  # that release from the public registry with no login. The job has no secret and no token.
+  test-upgrade:
+    name: Upgrade test on kind
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    # The kind pin of the job test-e2e. The alias keeps one pin in this file.
+    env: *kind-pin
+    steps:
+      # A PR from a fork fails here until the maintainer adds the label ok-to-test.
+      # This step fails and does not skip, because a skipped job counts as a pass in ci-ok.
+      - name: Check the label ok-to-test
+        if: >-
+          github.event_name == 'pull_request' &&
+          github.event.pull_request.head.repo.full_name != github.repository &&
+          !contains(github.event.pull_request.labels.*.name, 'ok-to-test')
+        run: |
+          echo "::error::A PR from a fork needs the label ok-to-test. After the maintainer adds it, push a commit or close and reopen the PR."
+          exit 1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Install the pinned version of kind
+        run: |
+          base="https://github.com/kubernetes-sigs/kind/releases/download/${KIND_VERSION}"
+          file="kind-linux-$(go env GOARCH)"
+          curl -fsSLO "${base}/${file}"
+          curl -fsSLO "${base}/${file}.sha256sum"
+          sha256sum --check "${file}.sha256sum"
+          chmod +x "${file}"
+          sudo mv "${file}" /usr/local/bin/kind
+      - name: Verify kind installation
+        run: kind version
+      - uses: azure/setup-helm@9bc31f4ebc9c6b171d7bfbaa5d006ae7abdb4310 # v5.0.1
+        with:
+          version: v4.2.3
+      - name: Run the upgrade test
+        run: |
+          go mod tidy
+          make test-upgrade
   # The seam test of the evidence gate. internal/evidence/nookku.pin has the pin of the Nookku release:
   # the version, the SHA-256 of the wheel and the commit of the tag. docs/evidence-gate.md has the design.
   # The job also has the seam test of the approval source, with the pin in internal/evidence/approval/entelos.pin.
@@ -258,7 +305,7 @@ jobs:
         run: test "$(docker image inspect -f '{{.Config.User}}' koodam-spend-api:ci)" = 65532:65532
   # The required check. Each project job is in needs. A skipped job passes. A failed or cancelled job fails.
   ci-ok:
-    needs: [changes, check, lint, test-e2e, seam, govulncheck, chart, spend-api-image]
+    needs: [changes, check, lint, test-e2e, test-upgrade, seam, govulncheck, chart, spend-api-image]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 2
