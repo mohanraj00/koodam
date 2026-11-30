@@ -2,6 +2,12 @@
 
 This file records the changes for each Koodam version. The newest version is first.
 
+## Unreleased
+
+### Workspaces
+
+- The Workspace gives `~/.codex` mode 700 also on volumes that apply fsGroup ([#588](https://github.com/mohanraj00/koodam/issues/588)).
+
 ## v0.7.0 (2026-11-30)
 
 The API is `v1beta1`, and [docs/compatibility.md](docs/compatibility.md) has the promise. `v1alpha1` is served and deprecated. The App parts are off by default. [Upgrade notes for v0.7.0](#upgrade-notes-for-v070) lists the changes that need a step before the upgrade, and [docs/upgrade.md](docs/upgrade.md) has the steps. [Known limits of v0.7.0](#known-limits-of-v070) lists the open limits.

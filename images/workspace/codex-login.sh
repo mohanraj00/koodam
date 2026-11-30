@@ -11,7 +11,7 @@ dir=$HOME/.codex
 [ -f "$src" ] && [ -r "$src" ] && [ -s "$src" ] || exit 0
 [ ! -L "$dir" ] || exit 0
 mkdir -p "$dir" || exit 0
-chmod 700 "$dir" || exit 0
+chmod 00700 "$dir" || exit 0
 [ ! -e "$dir/auth.json" ] && [ ! -L "$dir/auth.json" ] || exit 0
 tmp=$(mktemp "$dir/.login.XXXXXX") || exit 0
 trap 'rm -f "$tmp"' EXIT

@@ -62,4 +62,13 @@ rm "$HOME/.codex/auth.json"
 bash -x "$work/copy.sh" >"$work/out" 2>"$work/err"
 if grep -qF secret-update "$work/out" "$work/err"; then exit 1; fi
 cmp -s "$work/login/codex" "$HOME/.codex/auth.json"
+# A volume with fsGroup gives the home the setgid bit. The Codex folder must not keep it.
+mkdir "$work/fsgroup"
+chmod 2775 "$work/fsgroup"
+mode "$work/fsgroup" 2775
+HOME=$work/fsgroup run
+quiet
+cmp -s "$work/login/codex" "$work/fsgroup/.codex/auth.json"
+mode "$work/fsgroup/.codex" 700
+mode "$work/fsgroup/.codex/auth.json" 600
 printf 'Codex login checks passed\n'
