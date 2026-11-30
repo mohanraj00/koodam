@@ -14,9 +14,9 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-// Package v1alpha1 has the admission decision and its HTTP handler for the Agent ingress of #147.
+// Package v1beta1 has the admission decision and its HTTP handler for the Agent ingress of #147.
 // No manager, server or install path registers or starts the handler yet.
-package v1alpha1
+package v1beta1
 
 import (
 	"errors"
@@ -31,15 +31,16 @@ import (
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 
 	corev1alpha1 "github.com/mohanraj00/koodam/api/v1alpha1"
+	corev1beta1 "github.com/mohanraj00/koodam/api/v1beta1"
 	"github.com/mohanraj00/koodam/internal/agentingress"
 )
 
 // make manifests writes the output of this marker to a temporary directory and deletes it.
-// +kubebuilder:webhook:path=/validate-core-koodam-dev-v1alpha1-agent-ingress,mutating=false,failurePolicy=fail,sideEffects=None,groups=core.koodam.dev,resources=agents,verbs=create;update,versions=v1alpha1,name=agent-ingress.admission.koodam.dev,admissionReviewVersions=v1
+// +kubebuilder:webhook:path=/validate-core-koodam-dev-v1beta1-agent-ingress,mutating=false,failurePolicy=fail,sideEffects=None,groups=core.koodam.dev,resources=agents,verbs=create;update,versions=v1beta1,name=agent-ingress.admission.koodam.dev,admissionReviewVersions=v1
 
 // The response messages have fixed text. They never contain a value from the request.
 const (
-	MessageInvalidRequest = "The admission request is not a valid Agent v1alpha1 create or update request."
+	MessageInvalidRequest = "The admission request is not a valid Agent v1beta1 create or update request."
 	MessagePortRange      = "spec.ingressPort must be from 1 to 65535."
 	MessageReservedPort   = "When spec.ingressPort is set, no container or init container in spec.podTemplate " +
 		"can have a port with the name http."
@@ -47,18 +48,22 @@ const (
 
 var (
 	reviewKind    = admissionv1.SchemeGroupVersion.WithKind("AdmissionReview")
-	agentGVK      = corev1alpha1.SchemeGroupVersion.WithKind("Agent")
+	agentGVK      = corev1beta1.SchemeGroupVersion.WithKind("Agent")
 	agentKind     = metav1.GroupVersionKind(agentGVK)
-	agentResource = metav1.GroupVersionResource(corev1alpha1.SchemeGroupVersion.WithResource("agents"))
-	strictDecoder = newStrictDecoder()
+	agentResource = metav1.GroupVersionResource(corev1beta1.SchemeGroupVersion.WithResource("agents"))
+	// The API server converts a v1alpha1 write to v1beta1 before it calls the guard. Then the
+	// request kind and resource are the v1alpha1 values.
+	legacyKind     = metav1.GroupVersionKind(corev1alpha1.SchemeGroupVersion.WithKind("Agent"))
+	legacyResource = metav1.GroupVersionResource(corev1alpha1.SchemeGroupVersion.WithResource("agents"))
+	strictDecoder  = newStrictDecoder()
 )
 
-// newStrictDecoder knows only AdmissionReview v1 and the Koodam v1alpha1 kinds. It does not
+// newStrictDecoder knows only AdmissionReview v1 and the Koodam v1beta1 kinds. It does not
 // convert and does not apply defaults.
 func newStrictDecoder() runtime.Decoder {
 	scheme := runtime.NewScheme()
 	utilruntime.Must(admissionv1.AddToScheme(scheme))
-	utilruntime.Must(corev1alpha1.AddToScheme(scheme))
+	utilruntime.Must(corev1beta1.AddToScheme(scheme))
 	return json.NewSerializerWithOptions(json.DefaultMetaFactory, scheme, scheme,
 		json.SerializerOptions{Strict: true})
 }
@@ -66,9 +71,10 @@ func newStrictDecoder() runtime.Decoder {
 // Review decides one AdmissionReview v1 request body. The new AdmissionReview has only the request
 // UID, the decision and a fixed status: no patch, warnings, audit data or value from the body.
 //
-// Review permits only a CREATE or an UPDATE of core.koodam.dev/v1alpha1 agents with no
-// subresource and no conversion. It strictly decodes the new Agent and, on UPDATE, the old Agent.
-// Then it checks the new Agent with agentingress.Check. The CRD rules stay the authority for the
+// Review permits only a CREATE or an UPDATE of core.koodam.dev/v1beta1 agents with no
+// subresource. The original request is v1beta1, or v1alpha1 that the API server converted. It
+// strictly decodes the new Agent and, on UPDATE, the old Agent, as v1beta1. Then it checks the
+// new Agent with agentingress.CheckSpec. The CRD rules stay the authority for the
 // bounds and the immutability of spec.ingressPort.
 func Review(body []byte) *admissionv1.AdmissionReview {
 	uid, status := decide(body)
@@ -105,7 +111,7 @@ func decide(body []byte) (types.UID, *metav1.Status) {
 			return req.UID, invalidRequest()
 		}
 	}
-	err := agentingress.Check(agent.Spec)
+	err := agentingress.CheckSpec(agent.Spec)
 	switch {
 	case err == nil:
 		return req.UID, nil
@@ -117,19 +123,26 @@ func decide(body []byte) (types.UID, *metav1.Status) {
 }
 
 // supported is true only for the exact request kind, resource and operations of the guard.
-// An original request kind or resource must be absent or the same, so a converted request fails.
 func supported(r *admissionv1.AdmissionRequest) bool {
-	return r.Kind == agentKind && r.Resource == agentResource &&
-		(r.RequestKind == nil || *r.RequestKind == agentKind) &&
-		(r.RequestResource == nil || *r.RequestResource == agentResource) &&
+	return r.Kind == agentKind && r.Resource == agentResource && original(r) &&
 		r.SubResource == "" && r.RequestSubResource == "" &&
 		(r.Operation == admissionv1.Create || r.Operation == admissionv1.Update)
 }
 
-// decodeAgent strictly decodes a complete Agent v1alpha1.
-func decodeAgent(raw []byte) (*corev1alpha1.Agent, bool) {
+// original is true if the original request kind and resource are both absent, or are both of
+// v1beta1, or are both of v1alpha1. Any other pair fails.
+func original(r *admissionv1.AdmissionRequest) bool {
+	k, res := r.RequestKind, r.RequestResource
+	if k == nil || res == nil {
+		return k == nil && res == nil
+	}
+	return (*k == agentKind && *res == agentResource) || (*k == legacyKind && *res == legacyResource)
+}
+
+// decodeAgent strictly decodes a complete Agent v1beta1.
+func decodeAgent(raw []byte) (*corev1beta1.Agent, bool) {
 	obj, ok := decodeStrict(raw, agentGVK)
-	agent, _ := obj.(*corev1alpha1.Agent)
+	agent, _ := obj.(*corev1beta1.Agent)
 	return agent, ok && agent != nil
 }
 

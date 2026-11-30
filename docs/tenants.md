@@ -2,7 +2,7 @@
 
 Release: v0.7.0.
 
-A tenant is a client group of an App. The tenant label comes from the signed claim that the claim check of the App verifies ([apps.md](apps.md#the-signed-claim-check)). It does not come from a ServiceAccount. A `TenantQuota` gives one tenant label a quota for each period and a rate limit. Koodam uses the tenant label only for the quota, the rate limit and the spend group. The application isolates the data of its tenants.
+A tenant is a client group of an App. The tenant label comes from the signed claim that the claim check of the App verifies ([apps.md](apps.md#the-signed-claim-check)). A tenant label has scope within one namespace. A `TenantQuota` gives the label in its namespace a quota for each period and a rate limit. The label identifies the quota, the rate limit and the spend group. The application isolates the data of its tenants.
 
 ## What is active
 
@@ -20,6 +20,7 @@ apiVersion: core.koodam.dev/v1beta1
 kind: TenantQuota
 metadata:
   name: acme
+  namespace: shop
 spec:
   tenant: acme
   appRef:
@@ -44,7 +45,7 @@ spec:
 
 A `TenantQuota` with no limit only makes the tenant label a known tenant.
 
-The gateway has one customer for each tenant label of the install. Thus use one `TenantQuota` for each tenant label. A `TenantQuota` sets the gateway budget of its tenant label for the full install, so give the right to create one only to the operator of the install.
+Use one `TenantQuota` for each tenant label in a namespace. Two namespaces can use the same label with separate limits and usage counts.
 
 [config/samples/core_v1beta1_tenantquota.yaml](../config/samples/core_v1beta1_tenantquota.yaml) is an example.
 
@@ -93,7 +94,7 @@ With `apps.claimCheck.tenantClaim`, the controller writes one ConfigMap for each
 - A ConfigMap has a maximum of 1 MiB. This is space for some thousand tenants of one App.
 - The mark comes from the gateway count of the tenant, so the mark is only as correct as that count:
   - With the tenant token, the gateway counts a model call of an App pod only for the tenant of a token. An app can use the token of a tenant for a model call of a different request until the token ends. Thus an app can add to the count of a tenant that sent a request in that time, and to no other count.
-  - With `apps.claimCheck.tenantToken=false`, the code in the pod selects the tenant label of each model call. An app can then fill the quota of a tenant with the calls of a different tenant, and the claim check refuses the requests of the first tenant.
+  - With `apps.claimCheck.tenantToken=false`, the code in the pod selects the customer ID of each model call. An app can then fill the quota of a tenant with the calls of a different tenant, and the claim check refuses the requests of the first tenant.
   - The rate limit of the claim check does not use the gateway count. See "The tenant token" for the other limits.
 - Without a tenant claim, the claim check has no tenant label, and a pod gets no limits file.
 
@@ -118,7 +119,7 @@ tenants:
 
 ## The gateway customer
 
-The quota for each period is in the gateway. The gateway has one customer for each tenant label, with these values from the `TenantQuota`:
+The quota for each period is in the gateway. The gateway uses the customer ID `<namespace>/<label>` and gets these values from the `TenantQuota`:
 
 | Gateway value | Source |
 |---|---|
@@ -126,29 +127,35 @@ The quota for each period is in the gateway. The gateway has one customer for ea
 | The length of the period | `period`. A period of an hour starts at the full hour. A period of a day starts at 00:00 UTC. |
 | The model calls for each minute | `rateLimit.requestsPerSecond` times 60. With no value, the customer has no rate. |
 
-- The egress proxy sets the customer of each model call of an App pod from the tenant token of the call. Then the gateway counts the call for the customer. See "The tenant token".
-- With `apps.claimCheck.tenantToken=false`, the app sends the tenant label of the header `Koodam-Tenant` as the `user` field of each model call. The gateway then trusts the label that the code in the pod sends, and a call with no `user` field is not in the count of a tenant.
+- For each model call with a verified tenant token, the egress proxy sets the customer ID from the namespace of the App pod and the tenant label in the token. Then the gateway counts the call for the customer. See "The tenant token".
+- With `apps.claimCheck.tenantToken=false`, the app sends the customer ID as the `user` field of each model call. Use the App namespace and the label from `Koodam-Tenant` to form the ID. The gateway trusts the ID from the app and counts the call for that customer.
 - The gateway refuses a model call of a customer at its budget with the error type `budget_exceeded`. This is the refusal `TenantQuotaExceeded` of the gateway. It refuses a call above the rate with the status 429.
-- The spend is the count of the gateway for the current period. The requests are the successful model calls of the tenant label in the spend log, from the start of that period.
+- The spend is the count of the gateway for the current period. The request count comes from the successful model calls for the customer ID in the spend log since the start of the period.
 - The gateway stops the count of the spend log at a maximum (`SPEND_LOGS_PAGINATION_COUNT_CAP` in LiteLLM), and then it sets the flag `total_is_capped`. The client gives this flag with the count. A count with the flag is a minimum, not an exact count.
-- Koodam owns one LiteLLM budget for each tenant label, with the ID `kd-tenant-` and a hash of the label. It changes no other budget. A customer that the gateway already has keeps its spend when it gets this budget.
-- The tenant label is in the URL of 2 read calls to the gateway, so it can be in the access log of the gateway. The label is not a credential.
+- Each customer has one managed budget. Its ID starts with `kd-tenant-` and ends with a hash of the customer ID. A customer that already exists keeps its spend when it gets this budget.
+- The customer ID is in the URL of 2 read calls to the gateway, so it can appear in the gateway access log.
 
 ## The controller
 
 The TenantQuota controller runs with `apps.enabled`. For each `TenantQuota` it does these steps:
 
 1. It adds the finalizer `core.koodam.dev/tenantquota-customer`.
-2. It makes the gateway customer of the tenant label with the limits of the spec. After a change of the spec, it sets the limits again.
+2. It makes the gateway customer for the namespace and tenant label with the limits of the spec. After a change of the spec, it sets the limits again.
 3. Each 30 seconds, it reads the spend and the requests of the current period from the gateway and writes them to the status. The manager flag `--tenant-usage-interval` changes this time. The controller writes the status only if a value changed.
 4. It sets the condition `QuotaExceeded`. The status is `True` with the reason `TenantQuotaExceeded` when the requests or the spend are at the limit of the spec or above it. A new period of the gateway sets it back to `False` with the reason `WithinQuota`.
 5. If the gateway stopped the count of the requests at its maximum, and this count is below `spec.requests`, the status is `Unknown` with the reason `RequestCountCapped`. The `requests` of the status are then a minimum. A spend at its limit still gives `True`.
 
 - Each change of `QuotaExceeded` goes to the log of the manager, with the typed reason, the tenant label, the requests and the spend.
 - The condition `Ready` is `False` with the reason `GatewayError` while a gateway call fails. The message is fixed text. `QuotaExceeded` then keeps its last value.
-- If 2 or more `TenantQuota` objects of the install name one tenant label, only the oldest one has an effect. Each other one has `Ready=False` with the reason `DuplicateTenant`, and no use in its status. When the oldest one goes, the next one gets the label, and the customer keeps its spend.
+- If 2 or more `TenantQuota` objects in one namespace use the same label, only the oldest one has an effect. Each other one has `Ready=False` with the reason `DuplicateTenant` and no use in its status. When the oldest one goes, the next one in the namespace gets the label, and the customer keeps its spend.
 - A `TenantQuota` with the reserved label `koodam-no-tenant` has no effect. The API refuses a new one. For an object that is older than this rule, the controller sets `Ready=False` with the reason `ReservedTenant`. It makes no gateway call for the object, and a delete of the object does not delete the gateway customer. See "The tenant token".
-- A delete of the last `TenantQuota` of a tenant label deletes the gateway customer and its budget first, and then removes the finalizer. While the gateway does not answer, the `TenantQuota` stays.
+- When you delete the last `TenantQuota` for a label in a namespace, the controller deletes the gateway customer and its budget before it removes the finalizer. While the gateway does not answer, the `TenantQuota` stays.
+
+## Upgrade from v0.6.0
+
+The controller creates customers with the new namespace IDs and leaves the old records in the gateway. New customers start the current period with zero spend and zero requests.
+
+After the upgrade, use the gateway customer delete call with the old ID (the raw tenant label) to remove each old customer. If an old label contains a slash, compare it with the current customer IDs first. Do not delete an ID that is the same as a current customer ID. The gateway can keep the earlier use of that customer.
 
 ## The spend report
 
@@ -158,7 +165,7 @@ koodam usage --by tenant -n shop
 
 The command shows 1 line for each `TenantQuota` of the namespace that is `Ready`: the tenant label, the App, the requests and the spend of the current period, the mark `EXCEEDED` and the end of the period. It reads the status of the `TenantQuota` objects, so it shows only the tenants of that namespace. [cli.md](cli.md) has the columns.
 
-The gateway counts a tenant label for the full install. Thus the use of a tenant has its model calls through each App of the install, also for a `TenantQuota` with an `appRef`.
+The use of a tenant includes its model calls through each App in the namespace, also for a `TenantQuota` with an `appRef`.
 
 ## How exact the limits are
 
@@ -182,7 +189,7 @@ The code in an App pod is not trusted. Thus the gateway must not count a model c
 2. For each request with a tenant label, the claim check container signs a token with the label and an end time. The app container gets the token in the header `Koodam-Tenant-Token`. The token has a life of 10 minutes from the start of the request.
 3. The app sends the header `Koodam-Tenant-Token` with each model call.
 4. The egress proxy reads the public key from the status of the AppVersion of the pod. It examines the signature and the end time of the token.
-5. For a valid token, the proxy sets the header `x-litellm-customer-id` of the gateway call to the tenant label of the token. It removes the customer headers that the pod sent. The gateway reads this header before each field of the body, so a `user` field of the app has no effect on the count.
+5. For a valid token, the proxy sets the header `x-litellm-customer-id` to `<namespace>/<label>`. The proxy gets the namespace from the identified App pod and the label from the verified token. It removes the customer headers that the pod sent. The gateway reads this header before each field of the body, so a `user` field of the app has no effect on the count.
 
 If the token is not valid, the app gets the status `403` from the proxy. The header `Koodam-Reason` and the egress span have the typed reason:
 
@@ -225,7 +232,7 @@ The tenant token has these limits:
 
 | Condition and reason | Meaning |
 |---|---|
-| `Ready=False`, `DuplicateTenant` | A different `TenantQuota` has the same tenant. |
+| `Ready=False`, `DuplicateTenant` | An older `TenantQuota` in the same namespace has the same tenant label. |
 | `Ready=False`, `ReservedTenant` | The tenant is `koodam-no-tenant`. |
 | `Ready=False`, `GatewayError` | A call to the gateway failed. The controller tries again. |
 | `QuotaExceeded=True`, `TenantQuotaExceeded` | The tenant is at a limit of the current period. |

@@ -143,7 +143,7 @@ func TestGuardSource(t *testing.T) {
 			Rules: []admissionregistrationv1.RuleWithOperations{{
 				Operations: []admissionregistrationv1.OperationType{admissionregistrationv1.Create, admissionregistrationv1.Update},
 				Rule: admissionregistrationv1.Rule{
-					APIGroups: []string{"core.koodam.dev"}, APIVersions: []string{"v1alpha1"},
+					APIGroups: []string{"core.koodam.dev"}, APIVersions: []string{"v1beta1"},
 					Resources: []string{"agents"}, Scope: &scope,
 				},
 			}},

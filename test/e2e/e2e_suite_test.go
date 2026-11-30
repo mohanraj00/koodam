@@ -65,6 +65,13 @@ const (
 	fakeUpstream = "fake-upstream"
 	// pythonImage runs testdata/fake_responses.py.
 	pythonImage = "docker.io/library/python:3.13-alpine"
+	// cloudLabel is on the specs of the public cloud test. The external mode runs only these specs.
+	cloudLabel = "cloud"
+	// releaseChart is the default chart of the external mode.
+	releaseChart = "oci://ghcr.io/mohanraj00/charts/koodam"
+	// The release images of the external mode. E2E_IMAGE_TAG gives the tag.
+	releaseManagerRepo   = "ghcr.io/mohanraj00/koodam"
+	releaseWorkspaceRepo = "ghcr.io/mohanraj00/koodam-workspace"
 )
 
 var (
@@ -81,9 +88,20 @@ var (
 	gatewayURL  = "http://127.0.0.1:" + gatewayPort
 	portForward *exec.Cmd
 	httpClient  = &http.Client{Timeout: callTimeout}
+
+	// external is true if E2E_EXTERNAL is 1. Then the suite uses a cluster that exists, with the
+	// release chart and the release images. docs/cloud-test.md has the steps.
+	external = os.Getenv("E2E_EXTERNAL") == "1"
+	// chart is the chart that helm installs. bundledValues is the values-bundled.yaml of that chart.
+	chart         = "charts/koodam"
+	bundledValues = "charts/koodam/values-bundled.yaml"
+	// clusterChecked is true when the suite can change the cluster. In the external mode, the
+	// context guard sets it. AfterSuite changes the cluster only if it is true.
+	clusterChecked = !external
 )
 
-// TestE2E installs the chart with the bundled gateway on kind and runs the residual access tests.
+// TestE2E installs the chart with the bundled gateway and runs the e2e specs. The default mode
+// uses kind. The external mode (E2E_EXTERNAL=1) uses a cluster that exists.
 func TestE2E(t *testing.T) {
 	RegisterFailHandler(Fail)
 	_, _ = fmt.Fprintf(GinkgoWriter, "Starting koodam e2e test suite\n")
@@ -91,17 +109,22 @@ func TestE2E(t *testing.T) {
 }
 
 var _ = BeforeSuite(func() {
-	By("building the manager image")
-	_, err := utils.Run(exec.Command("make", "docker-build", "IMG="+managerImage))
-	Expect(err).NotTo(HaveOccurred(), "Failed to build the manager image")
+	var err error
+	if external {
+		useExternalCluster()
+	} else {
+		By("building the manager image")
+		_, err = utils.Run(exec.Command("make", "docker-build", "IMG="+managerImage))
+		Expect(err).NotTo(HaveOccurred(), "Failed to build the manager image")
 
-	By("loading the manager image on kind")
-	Expect(utils.LoadImageToKindClusterWithName(managerImage)).To(Succeed())
+		By("loading the manager image on kind")
+		Expect(utils.LoadImageToKindClusterWithName(managerImage)).To(Succeed())
 
-	By("building the workspace image and loading it on kind")
-	_, err = utils.Run(exec.Command("make", "docker-build-workspace", "WORKSPACE_IMG="+workspaceImage))
-	Expect(err).NotTo(HaveOccurred(), "Failed to build the workspace image")
-	Expect(utils.LoadImageToKindClusterWithName(workspaceImage)).To(Succeed())
+		By("building the workspace image and loading it on kind")
+		_, err = utils.Run(exec.Command("make", "docker-build-workspace", "WORKSPACE_IMG="+workspaceImage))
+		Expect(err).NotTo(HaveOccurred(), "Failed to build the workspace image")
+		Expect(utils.LoadImageToKindClusterWithName(workspaceImage)).To(Succeed())
+	}
 
 	restCfg, err = ctrl.GetConfig()
 	Expect(err).NotTo(HaveOccurred())
@@ -148,18 +171,66 @@ var _ = BeforeSuite(func() {
 	}, 2*time.Minute, time.Second).Should(Equal(http.StatusOK))
 })
 
+// useExternalCluster stops the suite if the current kube context is not E2E_CONTEXT, or if the
+// label filter is not "cloud". It makes no change to the cluster. Then it pulls the release chart
+// and selects the release images. It does not build an image and does not use kind.
+func useExternalCluster() {
+	By("checking the kube context of the external cluster")
+	want := os.Getenv("E2E_CONTEXT")
+	Expect(want).NotTo(BeEmpty(), "Set E2E_CONTEXT to the kube context of the test cluster.")
+	out, err := utils.Run(exec.Command("kubectl", "config", "current-context"))
+	Expect(err).NotTo(HaveOccurred())
+	Expect(strings.TrimSpace(out)).To(Equal(want),
+		"The current kube context is not E2E_CONTEXT. The suite made no change to the cluster.")
+	// The other specs need kind, or images that the suite builds.
+	Expect(GinkgoLabelFilter()).To(Equal(cloudLabel),
+		"The external mode runs only the cloud specs. Add -ginkgo.label-filter=cloud.")
+
+	version := os.Getenv("E2E_CHART_VERSION")
+	Expect(version).NotTo(BeEmpty(), "Set E2E_CHART_VERSION to the release chart version.")
+	tag := os.Getenv("E2E_IMAGE_TAG")
+	if tag == "" {
+		tag = version
+	}
+	ref := os.Getenv("E2E_CHART")
+	if ref == "" {
+		ref = releaseChart
+	}
+	managerImage = releaseManagerRepo + ":" + tag
+	workspaceImage = releaseWorkspaceRepo + ":" + tag
+
+	By("pulling the release chart " + ref + " " + version)
+	dir, err := os.MkdirTemp("", "koodam-e2e-chart-")
+	Expect(err).NotTo(HaveOccurred())
+	DeferCleanup(os.RemoveAll, dir)
+	_, err = utils.Run(exec.Command("helm", "pull", ref, "--version", version, "--untar", "--untardir", dir))
+	Expect(err).NotTo(HaveOccurred(), "Failed to pull the release chart")
+	chart = filepath.Join(dir, "koodam")
+	bundledValues = filepath.Join(chart, "values-bundled.yaml")
+	clusterChecked = true
+}
+
 // installChart installs or upgrades the chart with the values of the suite and the extra helm
 // arguments. With no extra argument, it gives the chart of the suite again.
 func installChart(extra ...string) {
 	i := strings.LastIndex(managerImage, ":")
-	args := append([]string{"upgrade", "--install", release, "charts/koodam",
-		"-n", systemNS, "-f", "charts/koodam/values-bundled.yaml",
+	j := strings.LastIndex(workspaceImage, ":")
+	args := []string{"upgrade", "--install", release, chart,
+		"-n", systemNS, "-f", bundledValues,
 		"-f", "test/e2e/testdata/values-e2e.yaml",
 		"--set", "image.repository=" + managerImage[:i], "--set", "image.tag=" + managerImage[i+1:],
 		"--set", "metrics.enabled=true", "--set", "jobTTLSeconds=" + strconv.Itoa(jobTTL),
-		// The App parts are in the one install of the suite. They need no site input.
-		"--set", "apps.enabled=true",
-		"--wait", "--timeout", "10m"}, extra...)
+		"--wait", "--timeout", "10m"}
+	if external {
+		// The release chart gives the default Workspace image. Keep it on the same release.
+		args = append(args, "--set", "workspace.image.repository="+workspaceImage[:j],
+			"--set", "workspace.image.tag="+workspaceImage[j+1:])
+	} else {
+		// The App parts are in the one install of the suite. They need no site input. No cloud
+		// spec uses them.
+		args = append(args, "--set", "apps.enabled=true")
+	}
+	args = append(args, extra...)
 	out, err := utils.Run(exec.Command("helm", args...))
 	Expect(err).NotTo(HaveOccurred(), "Failed to install the chart: "+out)
 }
@@ -211,6 +282,10 @@ func forward(svc, ports string) *exec.Cmd {
 var _ = AfterSuite(func() {
 	if portForward != nil && portForward.Process != nil {
 		_ = portForward.Process.Kill()
+	}
+	if !clusterChecked {
+		By("not uninstalling the chart, because the context guard did not pass")
+		return
 	}
 	By("uninstalling the chart")
 	_, _ = utils.Run(exec.Command("helm", "uninstall", release, "-n", systemNS))

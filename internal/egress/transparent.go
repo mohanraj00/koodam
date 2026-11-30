@@ -141,14 +141,15 @@ func (p *Proxy) transparentTLS(ctx context.Context, client net.Conn) {
 		return
 	}
 	sp.Host = host
+	if reason := p.hostRefusal(sp.Namespace, host, port); reason != "" {
+		sp.Result, sp.Reason = ResultDenied, reason
+		return
+	}
 	upstream, err := p.dial(ctx, host, port)
 	if err != nil {
 		sp.Result, sp.Reason = ResultError, reasonUpstream
-		switch {
-		case errors.Is(err, errDenied):
+		if errors.Is(err, errDenied) {
 			sp.Result, sp.Reason = ResultDenied, reasonAddress
-		case errors.Is(err, errOutOfZone):
-			sp.Result, sp.Reason = ResultDenied, ReasonOutOfZone
 		}
 		return
 	}

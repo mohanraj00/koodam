@@ -62,8 +62,9 @@ func main() {
 	}
 }
 
-// syncCaches fills the pod index, the quarantines and, if they are on, the tenant keys. It returns
-// when each cache is in sync. The quarantines need get, list and watch on holds and profiles.
+// syncCaches fills the pod index, the quarantines, the Profile host rules and, if they are on,
+// the tenant keys. It returns when each cache is in sync. The quarantines need get, list and
+// watch on holds and profiles.
 func syncCaches(ctx context.Context, cfg *rest.Config, cs kubernetes.Interface, p *egress.Proxy,
 	pods *egress.PodIndex, namespaces []string, tenantTokens bool) error {
 	if err := pods.Watch(ctx, cs, 0, namespaces...); err != nil {
@@ -81,6 +82,7 @@ func syncCaches(ctx context.Context, cfg *rest.Config, cs kubernetes.Interface, 
 		return err
 	}
 	p.Quarantine = q.Admit
+	p.AllowsHost = q.AllowsHost
 	if tenantTokens {
 		// The keys are in sync before the first call. With no key, the proxy refuses a model call
 		// of an App pod.
@@ -123,19 +125,21 @@ func run() error {
 	flag.Parse()
 
 	var dns *egress.Resolver
+	proxyIP, _ := netip.ParseAddr(*answerIP)
 	if *answerIP != "" {
-		ip, err := netip.ParseAddr(*answerIP)
-		if err != nil || !ip.Is4() {
+		if !proxyIP.Is4() {
 			return errors.New("--answer-ip must be an IPv4 address")
 		}
-		dns = &egress.Resolver{Answer: ip, ClusterDNS: *clusterDNS, ClusterDomain: *clusterDomain}
+		dns = &egress.Resolver{Answer: proxyIP, ClusterDNS: *clusterDNS, ClusterDomain: *clusterDomain}
 	}
 
+	apiIP, _ := netip.ParseAddr(os.Getenv("KUBERNETES_SERVICE_HOST"))
 	p := &egress.Proxy{
 		Sink:         egress.NewJSONSink(os.Stdout),
 		HTTPPorts:    list(*httpPorts),
 		ConnectPorts: list(*connectPorts),
 		Idle:         *idle,
+		Permit:       permitPublic(apiIP, proxyIP),
 	}
 	if err := setZone(p, *zone, *hostZones); err != nil {
 		return err
@@ -278,6 +282,16 @@ func firstError(errs <-chan error) error {
 		return err
 	default:
 		return nil
+	}
+}
+
+// permitPublic refuses the API service and proxy addresses, including if they are public.
+func permitPublic(apiIP, proxyIP netip.Addr) func(netip.Addr) bool {
+	apiIP = apiIP.Unmap().WithZone("")
+	proxyIP = proxyIP.Unmap().WithZone("")
+	return func(addr netip.Addr) bool {
+		addr = addr.Unmap().WithZone("")
+		return egress.IsPublic(addr) && addr != apiIP && addr != proxyIP
 	}
 }
 

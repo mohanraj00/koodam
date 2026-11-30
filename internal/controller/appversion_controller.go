@@ -39,6 +39,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/apimachinery/pkg/util/validation"
+	"k8s.io/apimachinery/pkg/util/validation/field"
 	"k8s.io/client-go/tools/events"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -49,7 +50,6 @@ import (
 
 	corev1beta1 "github.com/mohanraj00/koodam/api/v1beta1"
 	"github.com/mohanraj00/koodam/internal/gateway"
-	"github.com/mohanraj00/koodam/internal/podtemplate"
 )
 
 const (
@@ -263,16 +263,6 @@ func invalidAppVersion(av *corev1beta1.AppVersion) string {
 	}
 	if !inCeiling(av.Spec.Template.Rules) {
 		return "A rule is not in the agent-ceiling ClusterRole."
-	}
-	// The owner check of the shared merge accepts a Secret that does not exist, and the login
-	// Secret has no owner. A Workspace or the CLI can make these Secrets after the Deployment of
-	// this version, so the App refuses these names always.
-	for _, ref := range podtemplate.SecretRefs(&av.Spec.Template.PodTemplate.Spec, nil) {
-		if ref.Name == loginSecret || strings.HasSuffix(ref.Name, gatewaySecretSuffix) ||
-			strings.HasSuffix(ref.Name, hostKeySecretSuffix) {
-			return "The Secret name " + loginSecret + " and a name that ends with -gateway or -ssh-host are " +
-				"reserved for a Workspace."
-		}
 	}
 	c := appContainer(&av.Spec.Template.PodTemplate.Spec)
 	if c == nil || len(c.Ports) == 0 {
@@ -898,7 +888,8 @@ func (r *AppVersionReconciler) deployment(ctx context.Context, av *corev1beta1.A
 	u := appContainer(&t.Spec)
 	ports, ready, live, start := u.Ports, u.ReadinessProbe, u.LivenessProbe, u.StartupProbe
 	u.Ports, u.ReadinessProbe, u.LivenessProbe, u.StartupProbe = nil, nil, nil, nil
-	tmpl, err := withPodTemplate(ctx, r.APIReader, av.Namespace, base, t, corev1beta1.AppContainerName)
+	tmpl, err := withPodTemplate(ctx, r.APIReader, av.Namespace, base, t, corev1beta1.AppContainerName,
+		field.NewPath("spec", "template", "podTemplate"))
 	if err != nil {
 		return nil, err
 	}

@@ -1,5 +1,6 @@
 // The browser validator of a fill and of a contract. It gives the same errors as tools/catalog.py for each
-// case in tests/vectors/fills.json and tests/vectors/contracts.json. A fill with an error is refused.
+// case in conformance/v1/catalog/fills.json and conformance/v1/catalog/contracts.json. A fill with an error is
+// refused.
 // The validator never changes the fill or the contract.
 import CONTRACT_SCHEMA from '../../catalog/schema/contract.schema.json' with { type: 'json' };
 import FILL_SCHEMA from '../../catalog/schema/fill.schema.json' with { type: 'json' };
@@ -390,6 +391,17 @@ const PAGE_TEXT_FIELDS = new Map([
   ['empty-state', ['title', 'text']], ['skeleton', ['label']], ['badge', ['text']], ['avatar', ['name']],
 ]);
 
+// The problem of a fill version for a contract version, or null. A contract of major version 0 needs the exact
+// version. From major version 1, the fill needs the same major version and a minor version that is not larger.
+// Thus a fill stays valid after a contract gets a new optional field. The patch number does not count.
+export function versionProblem(fillVersion, contractVersion) {
+  const [major, minor] = contractVersion.split('.').map(Number);
+  if (major === 0) return fillVersion === contractVersion ? null : `must be ${contractVersion}`;
+  const [fillMajor, fillMinor] = fillVersion.split('.').map(Number);
+  if (fillMajor === major && fillMinor <= minor) return null;
+  return `must have the major version ${major} and a minor version of ${minor} maximum`;
+}
+
 // catalog maps a component name to its contract. CI validates each contract with tools/catalog.py.
 export function fillErrors(fill, catalog, path = '', depth = 0) {
   const prefix = path ? path + '.' : '';
@@ -398,7 +410,8 @@ export function fillErrors(fill, catalog, path = '', depth = 0) {
   if (schema.length) return schema;
   const contract = own(catalog, fill.component) ? catalog[fill.component] : undefined;
   if (contract === undefined) return [`${prefix}component: no contract has the name ${fill.component}`];
-  if (fill.version !== contract.version) return [`${prefix}version: must be ${contract.version}`];
+  const version = versionProblem(fill.version, contract.version);
+  if (version) return [`${prefix}version: ${version}`];
   const data = fill.data;
   const errors = dataErrors(data, contract.data, prefix + 'data.', catalog, depth);
   if (!errors.length && fill.component === 'range-field' && contract.data.value?.type === 'number-or-pair'

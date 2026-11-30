@@ -76,17 +76,31 @@ pre {
   background: var(--mu-color-surface); border: 1px solid var(--mu-color-border-subtle); border-radius: var(--mu-radius-2);
 }
 
-/* A plain table of the page. The kit table is mu-table. */
+/* A plain table of the page. The kit table is mu-table. A cell does not break its text, so a wide table keeps its
+   columns and scrolls in a data-mu-scroll box. */
 table { border-collapse: collapse; }
-th, td { padding: var(--mu-space-2) var(--mu-space-3); text-align: start; border-block-end: 1px solid var(--mu-color-border-subtle); }
+th, td {
+  padding: var(--mu-space-2) var(--mu-space-3); text-align: start; border-block-end: 1px solid var(--mu-color-border-subtle);
+  overflow-wrap: normal;
+}
+
+/* A box for wide content, for example a plain table. The box scrolls to the side, so the page does not. The table
+   in the box keeps its table display and thus its table semantics. */
+[data-mu-scroll] { max-inline-size: 100%; min-inline-size: 0; overflow-x: auto; }
+
+/* A long token with no break point, for example a digest, breaks at the edge of the text block. Headings and code
+   blocks keep their words: a heading wraps only at spaces, and a pre block scrolls. */
+p, li, dt, dd, blockquote, figcaption, caption { overflow-wrap: anywhere; }
 
 /* The plain controls of the page. A kit element styles its own controls. */
 button, input, select, textarea { font: inherit; color: inherit; }
 button, select {
-  min-height: 2.75rem; min-width: 2.75rem; padding: 0 var(--mu-space-3); cursor: pointer;
-  background: var(--mu-color-surface); border: 1px solid var(--mu-color-border); border-radius: var(--mu-radius-2);
+  min-height: var(--mu-size-control); min-width: var(--mu-size-control); padding: 0 var(--mu-space-3); cursor: pointer;
+  background: var(--mu-color-surface); border: 1px solid var(--mu-color-border); border-radius: var(--mu-radius-1);
   transition: border-color var(--mu-motion-fast) var(--mu-easing-standard);
 }
+/* With a coarse pointer (a touch screen), a plain control has the touch size. */
+@media (pointer: coarse) { button, select { min-height: var(--mu-size-control-touch); min-width: var(--mu-size-control-touch); } }
 button:hover:where(:not(:disabled)), select:hover:where(:not(:disabled)) {
   background: var(--mu-color-hover); color: var(--mu-color-on-hover); border-color: var(--mu-color-on-hover);
 }

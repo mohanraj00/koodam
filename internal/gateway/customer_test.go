@@ -32,7 +32,7 @@ import (
 )
 
 const (
-	testTenant   = "team a/b"
+	testTenant   = "team-a/group a/b&c+%"
 	otherBudget  = "operator-budget"
 	pathBudgetUp = "/budget/update"
 	// The LiteLLM field names that the fake uses more than one time.
@@ -41,6 +41,18 @@ const (
 	fieldMax      = "max_budget"
 	fieldDuration = "budget_duration"
 )
+
+func TestTenantCustomerID(t *testing.T) {
+	for _, tc := range []struct{ namespace, tenant, want string }{
+		{"a", "b-c", "a/b-c"},
+		{"a-b", "c", "a-b/c"},
+		{"a", "b/c", "a/b/c"},
+	} {
+		if id := TenantCustomerID(tc.namespace, tc.tenant); id != tc.want {
+			t.Errorf("TenantCustomerID(%q, %q) = %q, want %q", tc.namespace, tc.tenant, id, tc.want)
+		}
+	}
+}
 
 // customerFake is a small LiteLLM with budgets and customers, as v1.104.2 answers.
 type customerFake struct {
@@ -162,11 +174,15 @@ func (f *customerFake) count(path string) int {
 	return n
 }
 
-func customerClient(t *testing.T, f *customerFake) *LiteLLM {
-	t.Helper()
-	srv := httptest.NewServer(f)
-	t.Cleanup(srv.Close)
-	l := NewLiteLLM(srv.URL, "master")
+func (f *customerFake) RoundTrip(r *http.Request) (*http.Response, error) {
+	w := httptest.NewRecorder()
+	f.ServeHTTP(w, r)
+	return w.Result(), nil
+}
+
+func customerClient(f *customerFake) *LiteLLM {
+	l := NewLiteLLM("https://gateway.example", "master")
+	l.HTTP.Transport = f
 	l.Retries = 0
 	return l
 }
@@ -174,7 +190,7 @@ func customerClient(t *testing.T, f *customerFake) *LiteLLM {
 func TestSetCustomer(t *testing.T) {
 	ctx := context.Background()
 	f := newCustomerFake()
-	l := customerClient(t, f)
+	l := customerClient(f)
 	spec := CustomerSpec{ID: testTenant, Budget: 2.5, Period: 24 * time.Hour, RequestsPerMinute: 300}
 	id := customerBudgetID(testTenant)
 	if strings.ContainsAny(id, " /") || !strings.HasPrefix(id, "kd-tenant-") || id == customerBudgetID("other") {
@@ -230,7 +246,7 @@ func TestSetCustomerExisting(t *testing.T) {
 		f := newCustomerFake()
 		f.budgets[otherBudget] = map[string]any{fieldBudgetID: otherBudget, fieldMax: 9.0}
 		f.customers[testTenant] = row
-		if err := customerClient(t, f).SetCustomer(ctx, spec); err != nil {
+		if err := customerClient(f).SetCustomer(ctx, spec); err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
 		if row[fieldBudgetID] != customerBudgetID(testTenant) || row[fieldSpend] != 0.75 ||
@@ -241,7 +257,7 @@ func TestSetCustomerExisting(t *testing.T) {
 	// A second writer makes the budget or the customer at the same time.
 	f := newCustomerFake()
 	f.raceBudget, f.raceCustomer = true, true
-	if err := customerClient(t, f).SetCustomer(ctx, spec); err != nil {
+	if err := customerClient(f).SetCustomer(ctx, spec); err != nil {
 		t.Fatal(err)
 	}
 	b := f.budgets[customerBudgetID(testTenant)]
@@ -253,7 +269,7 @@ func TestSetCustomerExisting(t *testing.T) {
 func TestCustomerUsage(t *testing.T) {
 	ctx := context.Background()
 	f := newCustomerFake()
-	l := customerClient(t, f)
+	l := customerClient(f)
 	if _, err := l.CustomerUsage(ctx, testTenant); !errors.Is(err, ErrCustomerNotFound) {
 		t.Fatalf("missing customer: %v", err)
 	}
@@ -302,7 +318,7 @@ func TestCustomerUsage(t *testing.T) {
 func TestDeleteCustomer(t *testing.T) {
 	ctx := context.Background()
 	f := newCustomerFake()
-	l := customerClient(t, f)
+	l := customerClient(f)
 	if err := l.SetCustomer(ctx, CustomerSpec{ID: testTenant, Period: time.Hour}); err != nil {
 		t.Fatal(err)
 	}
@@ -355,7 +371,7 @@ func TestBudgetDuration(t *testing.T) {
 // label before a call to the gateway.
 func TestSetCustomerRefusesTheReservedLabel(t *testing.T) {
 	f := newCustomerFake()
-	err := customerClient(t, f).SetCustomer(context.Background(),
+	err := customerClient(f).SetCustomer(context.Background(),
 		CustomerSpec{ID: tenanttoken.NoTenant, Budget: 1, Period: time.Hour})
 	if !errors.Is(err, ErrReservedCustomer) || len(f.calls) != 0 {
 		t.Fatalf("error %v, %d gateway calls", err, len(f.calls))

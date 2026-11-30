@@ -63,7 +63,7 @@ export class MuChart extends MuElement {
     .series-6 { stroke-dasharray: 12 4 4 4; }
     [part="point"]:focus { outline: 2px solid var(--mu-color-focus); outline-offset: 3px; }
     button { font: inherit; color: inherit; background: var(--mu-color-surface); border: 1px solid var(--mu-color-border);
-      padding: var(--mu-space-2); min-height: 2.75rem; cursor: pointer; }
+      padding: var(--mu-space-2); min-height: var(--mu-size-control); cursor: pointer; }
     .muted { color: var(--mu-color-text-muted); font: var(--mu-type-caption); }
     @media (forced-colors: active) {
       figure, button { color: CanvasText; background: Canvas; border-color: CanvasText; }
@@ -184,9 +184,9 @@ export class MuChart extends MuElement {
     if (!(table instanceof MuTable)) throw new TypeError('chart: define mu-table before the chart');
     table.id = 'chart-table';
     table.actor = this.actor;
-    table.fill = { component: 'table', version: '0.1.0', slots: this.fill.slots, data: {
+    table.fill = { component: 'table', version: '1.0.0', slots: this.fill.slots, data: {
       label: data.title, columns: [data.x_label, ...series.map((item) => item.label)],
-      rows: data.categories.map((category, index) => ({ component: 'table-row', version: '0.1.0',
+      rows: data.categories.map((category, index) => ({ component: 'table-row', version: '1.0.0',
         data: { cells: [category, ...series.map((item) => `${item.values[index]} ${data.units}`)] } })),
     } };
     table.hidden = true;

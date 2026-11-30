@@ -142,6 +142,10 @@ Koodam owns these fields:
 
 The template cannot use `hostNetwork`, `hostPID`, `hostIPC`, `hostUsers: true`, `shareProcessNamespace` or a `hostPath` volume.
 
+The controller refuses a `serviceAccountToken` source in a projected volume for a Workspace, Agent or AppVersion.
+
+A Workspace pod uses a dedicated ServiceAccount with no grants. The pod and its ServiceAccount both disable automatic token mounts.
+
 The API server refuses the host fields and the pod fields that Koodam owns. The controller refuses the other conflicts with the reason `InvalidPodTemplate`. If you change the template of a Workspace, the controller updates the StatefulSet, and Kubernetes makes the pod again. The home PVC stays. If the new template is not valid, the pod of the previous spec stays.
 
 ## Traced egress
@@ -224,14 +228,15 @@ A complete Workspace run under gVisor is not checked yet. The Codex bubblewrap s
 
 ## Secrets in the pod template
 
-`spec.podTemplate` can refer to a Secret in the namespace of the Workspace or the Agent. The controller makes the pod, so the pod can read the Secret, also if your own account cannot read it. The controller refuses these references:
+The pod template of a Workspace, Agent or AppVersion can refer to a Secret in the same namespace. The controller makes the pod, so the pod can read a Secret even if your account cannot read it. The following Secret names are reserved even if the Secret does not exist.
 
-- a Secret with a name that starts with `kd-`. These Secrets hold the gateway keys of the Agent runs.
-- a Secret that a Koodam object owns, for example `<workspace>-gateway` and `<workspace>-ssh-host` of a different Workspace.
+- `koodam-login`
+- names that end with `-gateway` or `-ssh-host`
+- names that start with `kd-` or `kt-`
 
-The Workspace gets `Ready=False` and the Agent gets `Provisioned=False`, with the reason `InvalidPodTemplate`.
+The controller also refuses a reference to an existing Secret that an object in the `core.koodam.dev` API group owns. The Workspace gets `Ready=False`. The Agent and AppVersion get `Provisioned=False`. The reason is `InvalidPodTemplate`.
 
-**Limit.** The controller checks the owner of a Secret only when the Secret exists. A reference to a Secret that does not exist is permitted, because you can make your Secret later. Thus a template can refer to the name of a Secret that Koodam makes later for a new Workspace in the same namespace. The pod then gets the data of that Secret. If more than one person uses a namespace, do not give a Workspace a name that a different template refers to. Use one namespace for each person.
+The controller checks the owner only when the Secret exists. The template can refer to a Secret that you make later if the name follows these rules.
 
 ## Connect with SSH
 

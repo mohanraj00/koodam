@@ -37,6 +37,7 @@ import (
 
 	corev1beta1 "github.com/mohanraj00/koodam/api/v1beta1"
 	"github.com/mohanraj00/koodam/internal/appclaim"
+	"github.com/mohanraj00/koodam/internal/gateway"
 )
 
 const (
@@ -98,8 +99,7 @@ func TestTenantLimitsOfVersion(t *testing.T) {
 		limitsQuota("b", limitsNS, limitsTenantB, func(q *corev1beta1.TenantQuota) {
 			q.Spec.AppRef = &corev1beta1.AppReference{Name: limitsApp}
 		}),
-		// These have no effect on this version: a different App, a different namespace, a quota in
-		// delete, and a tenant label that an older quota of a different namespace has.
+		// Quotas for a different App or namespace and quotas in delete have no effect on this version.
 		limitsQuota("c", limitsNS, "other-app", func(q *corev1beta1.TenantQuota) {
 			q.Spec.AppRef = &corev1beta1.AppReference{Name: "search"}
 		}),
@@ -109,7 +109,11 @@ func TestTenantLimitsOfVersion(t *testing.T) {
 			limitsRate("1", nil)(q)
 			q.CreationTimestamp = metav1.Now()
 		}),
-		limitsQuota("g", "tenants-z", "taken", func(q *corev1beta1.TenantQuota) { q.CreationTimestamp = older }),
+		limitsQuota("g", "tenants-z", "taken", func(q *corev1beta1.TenantQuota) {
+			limitsRate("8", nil)(q)
+			q.CreationTimestamp = older
+			q.Status.Conditions = []metav1.Condition{{Type: corev1beta1.TenantQuotaExceeded, Status: metav1.ConditionTrue}}
+		}),
 		limitsQuota("h", limitsNS, "taken", func(q *corev1beta1.TenantQuota) { q.CreationTimestamp = metav1.Now() }),
 	}
 	claim := AppClaimCheck{Issuer: limitsIssuer, TenantClaim: limitsClaimKey,
@@ -119,6 +123,7 @@ func TestTenantLimitsOfVersion(t *testing.T) {
 		Tenants: map[string]appclaim.TenantLimit{
 			limitsTenantA: {Rate: 2, Burst: 3, Exceeded: true},
 			limitsTenantB: {},
+			"taken":       {Rate: 0.5, Burst: 1},
 		}}
 	a, _ := json.Marshal(got)
 	b, _ := json.Marshal(want)
@@ -127,13 +132,18 @@ func TestTenantLimitsOfVersion(t *testing.T) {
 	}
 	// The owner of each tenant label is the same when the list is read one time.
 	owners := tenantOwners(quotas)
-	for i := range quotas {
-		if label := quotas[i].Spec.Tenant; owners[label] != tenantOwner(quotas, label) {
-			t.Errorf("tenantOwners gives a different owner for the tenant label %q.", label)
+	for _, q := range quotas {
+		id := gateway.TenantCustomerID(q.Namespace, q.Spec.Tenant)
+		if owners[id] != tenantOwner(quotas, q.Namespace, q.Spec.Tenant) {
+			t.Errorf("tenantOwners gives a different owner for customer %q.", id)
 		}
 	}
-	if owners["taken"] == nil || owners["taken"].Name != "g" || owners["in-delete"] != nil {
-		t.Errorf("The owner of a label is not correct: %v, %v.", owners["taken"], owners["in-delete"])
+	if owners["tenants-a/taken"] != &quotas[5] || owners["tenants-z/taken"] != &quotas[6] || owners["tenants-a/in-delete"] != nil {
+		t.Errorf("The owners of the customer IDs are incorrect.")
+	}
+	av.Namespace = "tenants-z"
+	if got := claim.limits(av, 2, quotas).Tenants["taken"]; got != (appclaim.TenantLimit{Rate: 4, Burst: 4, Exceeded: true}) {
+		t.Errorf("The limit of the tenant in %s is %+v.", av.Namespace, got)
 	}
 	// The check container accepts the file.
 	if _, err := appclaim.ParseTenantLimits(a); err != nil {
@@ -210,9 +220,11 @@ func TestTenantRateIsForAllTheVersionsOfTheApp(t *testing.T) {
 	}
 	v5 := version("v5", limitsApp, 9)
 	v5.Status.Conditions = revoked(metav1.ConditionTrue)
+	outside := version("outside", limitsApp, 1)
+	outside.Namespace = "tenants-z"
 	quota := limitsQuota("a", limitsNS, limitsTenantA, limitsRate("10", new(int32(20))))
 	c := fake.NewClientBuilder().WithScheme(ingWorld(t).Scheme()).
-		WithObjects(app, v1, v2, v3, v4, v5, other, alone, &quota).Build()
+		WithObjects(app, v1, v2, v3, v4, v5, other, alone, outside, &quota).Build()
 	claim := AppClaimCheck{Issuer: limitsIssuer, TenantClaim: limitsClaimKey}
 	pod := func(av *corev1beta1.AppVersion) appclaim.TenantLimit {
 		t.Helper()
@@ -263,7 +275,7 @@ func TestTenantRateIsForAllTheVersionsOfTheApp(t *testing.T) {
 	if got := names(r.appVersions(t.Context(), v2)); !slices.Equal(got, siblings) {
 		t.Errorf("A change of a version gives the versions %v.", got)
 	}
-	if got := names(r.allVersions(t.Context(), nil)); len(got) != 7 {
+	if got := names(r.quotaVersions(t.Context(), &quota)); !slices.Equal(got, []string{"alone", "o1", "v1", "v2", "v3", "v4", "v5"}) {
 		t.Errorf("A change of a TenantQuota gives the versions %v.", got)
 	}
 	// Only the end of a revoke is such a change of the status.
@@ -352,12 +364,11 @@ var _ = Describe("Tenant limits file", func() {
 		_, err := r.Reconcile(ctx, req)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(file(av).Tenants).To(BeEmpty())
-		Expect(r.allVersions(ctx, nil)).To(ContainElement(req))
-
 		q := &corev1beta1.TenantQuota{ObjectMeta: metav1.ObjectMeta{Name: "tl-q", Namespace: ns},
 			Spec: corev1beta1.TenantQuotaSpec{Tenant: "tl-" + ns}}
 		limitsRate("2", nil)(q)
 		Expect(k8sClient.Create(ctx, q)).To(Succeed())
+		Expect(r.quotaVersions(ctx, q)).To(ContainElement(req))
 		_, err = r.Reconcile(ctx, req)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(file(av).Tenants).To(Equal(map[string]appclaim.TenantLimit{q.Spec.Tenant: {Rate: 2, Burst: 2}}))

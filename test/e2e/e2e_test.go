@@ -120,7 +120,7 @@ var _ = Describe("Residual access", Ordered, func() {
 
 	AfterEach(dumpOnFailure)
 
-	It("runs the sample Agent to Succeeded and leaves no access", func() {
+	It("runs the sample Agent to Succeeded and leaves no access", Label(cloudLabel), func() {
 		a := sampleAgent("normal", callsScript(3, 15))
 		r := start(a)
 
@@ -166,7 +166,7 @@ var _ = Describe("Residual access", Ordered, func() {
 		expectSucceeded(a)
 	})
 
-	It("stops a budget run with an overspend of not more than the largest call", func() {
+	It("stops a budget run with an overspend of not more than the largest call", Label(cloudLabel), func() {
 		a := sampleAgent("budget", budgetScript)
 		a.Spec.Budget = resource.MustParse("0.0001")
 		r := start(a)
