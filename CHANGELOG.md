@@ -8,6 +8,10 @@ This file records the changes for each Koodam version. The newest version is fir
 
 - Pin Nookku 1.0.0 in `internal/evidence/nookku.pin`, with the plugin hashes of the tag `v1.0.0` in `images/nookku/plugin.sha256`, including the new files `hook-hashes.json` and `hooks/register.test.ts`. The seam test adds the gate case `outside_failure_retried` of 1.0.0, and `seam_case.py` writes the key `outside_failures`. The report parser does not accept the new verdict `inconclusive` (exit code 3), so the gate does not pass for it.
 
+### Workspaces
+
+- The Workspace gives `~/.codex` mode 700 also on volumes that apply fsGroup ([#588](https://github.com/mohanraj00/koodam/issues/588)).
+
 ## v0.7.0 (2026-11-30)
 
 The API is `v1beta1`, and [docs/compatibility.md](docs/compatibility.md) has the promise. `v1alpha1` is served and deprecated. The App parts are off by default. [Upgrade notes for v0.7.0](#upgrade-notes-for-v070) lists the changes that need a step before the upgrade, and [docs/upgrade.md](docs/upgrade.md) has the steps. [Known limits of v0.7.0](#known-limits-of-v070) lists the open limits.
