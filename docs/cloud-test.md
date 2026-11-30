@@ -70,7 +70,7 @@ The suite reaches the gateway with `kubectl port-forward`. It makes no LoadBalan
 
 ## Results
 
-- [2026-11-30, Civo, v0.7.0](results/cloud-test-civo-2026-11-30.md)
+- [2026-11-30, Civo, v0.7.0](results/cloud-test-civo-2026-11-30.md). Run 1 used v0.7.0 as released: 2 specs passed, check 2 failed because `~/.codex` had mode `2700` (#588), and check 3 was skipped. Run 2 used a local test change that was not committed. In run 2, checks 2 and 3 passed.
 
 ## Results template
 
