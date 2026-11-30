@@ -24,7 +24,9 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"os/exec"
@@ -71,22 +73,32 @@ var _ = Describe("Workspaces", Ordered, Label("workspace"), func() {
 		marker string
 	)
 
-	// ssh runs command in the Workspace with the host entry of koodam ssh setup. It returns
-	// stdout. OpenSSH expands ~ with the passwd home, not HOME, so the options give the paths.
-	ssh := func(command string) (string, error) {
+	// sshFrom runs command in the Workspace with the files in dev/.ssh: the host entry of koodam
+	// ssh setup, the known hosts and the client key. dev is the HOME of 1 developer. It returns
+	// stdout and stderr. OpenSSH expands ~ with the passwd home, not HOME, so the options give the
+	// paths. The ssh agent gives no key.
+	sshFrom := func(dev, command string) (string, string, error) {
 		c, cancel := context.WithTimeout(ctx, time.Minute)
 		defer cancel()
-		dir := filepath.Join(home, ".ssh")
+		dir := filepath.Join(dev, ".ssh")
 		cmd := exec.CommandContext(c, "ssh", "-F", filepath.Join(dir, "config.d", "koodam"),
 			"-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "-o", "ConnectTimeout=30",
+			"-o", "IdentityAgent=none",
 			"-o", "UserKnownHostsFile="+filepath.Join(dir, "koodam_known_hosts"),
 			"-o", "IdentityFile="+filepath.Join(dir, "koodam_ed25519"),
 			"koodam-"+wsName+"."+wsNS, command)
-		var out bytes.Buffer
-		cmd.Env, cmd.Stdout, cmd.Stderr, cmd.WaitDelay = env, &out, GinkgoWriter, 5*time.Second
+		var out, errOut bytes.Buffer
+		// For a duplicate key in Env, exec uses the last value.
+		cmd.Env, cmd.Stdout, cmd.Stderr = append(env[:len(env):len(env)], "HOME="+dev), &out, io.MultiWriter(GinkgoWriter, &errOut)
+		cmd.WaitDelay = 5 * time.Second
 		_, _ = fmt.Fprintf(GinkgoWriter, "ssh: %q\n", command)
 		err := cmd.Run()
-		return out.String(), err
+		return out.String(), errOut.String(), err
+	}
+	// ssh runs command in the Workspace as the first developer. It returns stdout.
+	ssh := func(command string) (string, error) {
+		out, _, err := sshFrom(home, command)
+		return out, err
 	}
 
 	BeforeAll(func() {
@@ -153,7 +165,7 @@ var _ = Describe("Workspaces", Ordered, Label("workspace"), func() {
 
 	AfterEach(func() { dumpWorkspaces() })
 
-	It("keeps the tmux session after an SSH disconnect", func() {
+	It("keeps the tmux session after an SSH disconnect", Label(cloudLabel), func() {
 		By("making the Workspace with the SSH public key")
 		Expect(k8s.Create(ctx, ws)).To(Succeed())
 		waitPhase(ws, corev1beta1.WorkspaceRunning)
@@ -197,6 +209,55 @@ var _ = Describe("Workspaces", Ordered, Label("workspace"), func() {
 			// The echo output is a line with only the marker. The command line has more text.
 			g.Expect(lines).To(ContainElement(marker))
 		}, 2*time.Minute, 2*time.Second).Should(Succeed(), "The tmux session e2e does not have the output.")
+	})
+
+	// The second developer has the host entry and the host keys of the Workspace, but a key that
+	// is not in spec.sshPublicKeys. The spec does not run koodam ssh setup for that developer,
+	// because setup adds the key to the Workspace. It uses the Workspace of the spec above.
+	It("refuses the SSH key of a second developer and still accepts the first developer", Label(cloudLabel), func() {
+		waitPhase(ws, corev1beta1.WorkspaceRunning)
+		entry, err := os.ReadFile(filepath.Join(home, ".ssh", "config.d", "koodam"))
+		Expect(err).NotTo(HaveOccurred(), "koodam ssh setup did not run for the first developer.")
+		known, err := os.ReadFile(filepath.Join(home, ".ssh", "koodam_known_hosts"))
+		Expect(err).NotTo(HaveOccurred())
+
+		By("making a second HOME with a second SSH key and the same host entry")
+		second, err := os.MkdirTemp("", "koodam-e2e-home2-")
+		Expect(err).NotTo(HaveOccurred())
+		DeferCleanup(os.RemoveAll, second)
+		dir := filepath.Join(second, ".ssh")
+		Expect(os.MkdirAll(filepath.Join(dir, "config.d"), 0o700)).To(Succeed())
+		key := filepath.Join(dir, "koodam_ed25519")
+		_, err = utils.Run(exec.Command("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "koodam-e2e-second", "-f", key))
+		Expect(err).NotTo(HaveOccurred())
+		// The entry names the key with ~, and OpenSSH reads each IdentityFile. Thus the copy
+		// names only the second key.
+		const idLine = "IdentityFile ~/.ssh/koodam_ed25519"
+		Expect(string(entry)).To(ContainSubstring(idLine))
+		Expect(os.WriteFile(filepath.Join(dir, "config.d", "koodam"),
+			[]byte(strings.ReplaceAll(string(entry), idLine, "IdentityFile "+key)), 0o600)).To(Succeed())
+		Expect(os.WriteFile(filepath.Join(dir, "koodam_known_hosts"), known, 0o600)).To(Succeed())
+
+		By("connecting through koodam tunnel with the second key")
+		// sshd sends this refusal only after the version exchange, the key exchange and the
+		// host key check. Thus the tunnel was open, and the key check refused the key. A network
+		// failure has the same exit code, so the spec tries again until it sees the refusal.
+		Eventually(func(g Gomega) {
+			_, stderr, err := sshFrom(second, "true")
+			if err == nil {
+				StopTrying("The Workspace accepted the key of the second developer.").Now()
+			}
+			var exit *exec.ExitError
+			g.Expect(errors.As(err, &exit)).To(BeTrue(), "ssh did not run: %v", err)
+			g.Expect(exit.ExitCode()).To(Equal(255))
+			g.Expect(stderr).To(ContainSubstring("Permission denied (publickey)"))
+		}, 2*time.Minute, 5*time.Second).Should(Succeed(), "sshd did not refuse the key of the second developer.")
+
+		By("connecting again with the key of the first developer")
+		_, err = ssh("true")
+		Expect(err).NotTo(HaveOccurred(), "The first developer cannot connect after the refusal.")
+		Expect(k8s.Get(ctx, client.ObjectKeyFromObject(ws), ws)).To(Succeed())
+		Expect(ws.Spec.SSHPublicKeys).To(HaveLen(1), "The Workspace has a second key.")
 	})
 
 	It("blocks the key at a suspend, stops the pod and keeps the PVC", func() {
