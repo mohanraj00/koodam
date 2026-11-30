@@ -381,3 +381,27 @@ func TestValidateAcceptsOtherSecrets(t *testing.T) {
 		t.Fatalf("Validate refused other Secrets: %v", errs)
 	}
 }
+
+func claimVolume(name, claim string) corev1.Volume {
+	return corev1.Volume{Name: name, VolumeSource: corev1.VolumeSource{
+		PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: claim}}}
+}
+
+func TestValidateRefusesHomeClaims(t *testing.T) {
+	u := &User{Spec: corev1.PodSpec{Volumes: []corev1.Volume{
+		claimVolume("a", "home-other-ws-0"), claimVolume("b", "team-data"), claimVolume("c", "home-0")}}}
+	errs := Validate(base(), u, main, root)
+	if len(errs) != 2 || errs[0].Type != field.ErrorTypeForbidden ||
+		errs[0].Field != "spec.podTemplate.spec.volumes[0].persistentVolumeClaim.claimName" ||
+		errs[1].Field != "spec.podTemplate.spec.volumes[2].persistentVolumeClaim.claimName" {
+		t.Fatalf("Validate = %v", errs)
+	}
+}
+
+func TestValidateAcceptsOtherClaims(t *testing.T) {
+	u := &User{Spec: corev1.PodSpec{Volumes: []corev1.Volume{
+		claimVolume("a", "team-data"), claimVolume("b", "home-cache"), claimVolume("c", "cache-0")}}}
+	if errs := Validate(base(), u, main, root); len(errs) != 0 {
+		t.Fatalf("Validate refused other claims: %v", errs)
+	}
+}

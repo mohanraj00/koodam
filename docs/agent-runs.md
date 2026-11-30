@@ -102,7 +102,7 @@ Read the conditions with `kubectl describe agent NAME`.
 | Condition and reason | Meaning |
 |---|---|
 | `Provisioned=False`, `Invalid` | The spec failed a check of the controller, for example a rule that is not in the `agent-ceiling` ClusterRole, or a name of more than 60 characters. The phase is `Failed`. |
-| `Provisioned=False`, `InvalidPodTemplate` | The pod template has a field that Koodam owns, or a Secret of Koodam. |
+| `Provisioned=False`, `InvalidPodTemplate` | The pod template has a field that Koodam owns, or a Secret or claim of Koodam. |
 | `Provisioned=False`, `CostGroupNotAllowed` | The Profile does not permit the cost group label of the Agent. |
 | `Provisioned=False`, `PeriodBudgetExceeded` | The `SpendBudget` of the namespace has no room. The run stays `Pending`. |
 | `Revoked`, `JobComplete`, `JobFailed`, `Stopped` or `AgentDeleted` | Why the run ended and the revoke started. |

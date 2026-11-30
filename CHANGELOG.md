@@ -11,6 +11,7 @@ This file records the changes for each Koodam version. The newest version is fir
 ### Workspaces
 
 - The Workspace gives `~/.codex` mode 700 also on volumes that apply fsGroup ([#588](https://github.com/mohanraj00/koodam/issues/588)).
+- The pod template check refuses a claim name of the form `home-<name>-0`, and an existing PersistentVolumeClaim that a Koodam object owns or labels, for example the home claim of a different Workspace. The controller role adds the verb `get` on `persistentvolumeclaims` ([#564](https://github.com/mohanraj00/koodam/issues/564)).
 
 ## v0.7.0 (2026-11-30)
 

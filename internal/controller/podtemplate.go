@@ -61,6 +61,12 @@ const (
 	metaUID       = "uid"
 )
 
+// managedByLabel and managedByKoodam mark an object that Koodam manages.
+const (
+	managedByLabel  = "app.kubernetes.io/managed-by"
+	managedByKoodam = "koodam"
+)
+
 // invalidTemplateError is a spec.podTemplate that the merge refuses. A retry cannot fix it. The
 // message has the field paths and the names only, never a value of env.
 type invalidTemplateError struct{ errs field.ErrorList }
@@ -111,9 +117,15 @@ func withPodTemplate(ctx context.Context, rd client.Reader, ns string, base core
 	out, errs := podtemplate.Merge(base, u, main, path)
 	if len(errs) == 0 {
 		var err error
-		if errs, err = ownedSecrets(ctx, rd, ns, podtemplate.SecretRefs(&t.Spec, path.Child("spec"))); err != nil {
+		spec := path.Child("spec")
+		if errs, err = ownedSecrets(ctx, rd, ns, podtemplate.SecretRefs(&t.Spec, spec)); err != nil {
 			return base, err
 		}
+		claims, err := ownedClaims(ctx, rd, ns, podtemplate.ClaimRefs(&t.Spec, spec))
+		if err != nil {
+			return base, err
+		}
+		errs = append(errs, claims...)
 	}
 	if len(errs) > 0 {
 		return base, &invalidTemplateError{errs: errs}
@@ -128,6 +140,26 @@ func withPodTemplate(ctx context.Context, rd client.Reader, ns string, base core
 // does not exist is permitted, because the user can make it later.
 func ownedSecrets(ctx context.Context, rd client.Reader, ns string, refs []podtemplate.SecretRef) (
 	field.ErrorList, error) {
+	return koodamRefs(ctx, rd, ns, "Secret", refs, func(m *metav1.PartialObjectMetadata) bool {
+		return koodamOwned(m.OwnerReferences)
+	})
+}
+
+// ownedClaims refuses each reference to a PersistentVolumeClaim that a Koodam object owns or
+// labels, for example the home claim of a different Workspace. The StatefulSet makes the home
+// claim, so it has no Koodam owner, but it has the Workspace label. It reads only the metadata. A
+// claim that does not exist is permitted here. Validate refuses the reserved home claim names.
+func ownedClaims(ctx context.Context, rd client.Reader, ns string, refs []podtemplate.ClaimRef) (
+	field.ErrorList, error) {
+	return koodamRefs(ctx, rd, ns, "PersistentVolumeClaim", refs, func(m *metav1.PartialObjectMetadata) bool {
+		return koodamOwned(m.OwnerReferences) || koodamLabeled(m.Labels)
+	})
+}
+
+// koodamRefs refuses each reference to an object of the core kind that koodam reports as a Koodam
+// object. It reads only the metadata, once for each name. A missing object is permitted.
+func koodamRefs(ctx context.Context, rd client.Reader, ns, kind string, refs []podtemplate.SecretRef,
+	koodam func(*metav1.PartialObjectMetadata) bool) (field.ErrorList, error) {
 	var errs field.ErrorList
 	owned := map[string]bool{}
 	for _, ref := range refs {
@@ -138,19 +170,29 @@ func ownedSecrets(ctx context.Context, rd client.Reader, ns string, refs []podte
 		isOwned, seen := owned[ref.Name]
 		if !seen {
 			m := &metav1.PartialObjectMetadata{}
-			m.SetGroupVersionKind(corev1.SchemeGroupVersion.WithKind("Secret"))
+			m.SetGroupVersionKind(corev1.SchemeGroupVersion.WithKind(kind))
 			err := rd.Get(ctx, types.NamespacedName{Namespace: ns, Name: ref.Name}, m)
 			if err != nil && !apierrors.IsNotFound(err) {
 				return nil, err
 			}
-			isOwned = err == nil && koodamOwned(m.OwnerReferences)
+			isOwned = err == nil && koodam(m)
 			owned[ref.Name] = isOwned
 		}
 		if isOwned {
-			errs = append(errs, field.Forbidden(ref.Path, "Koodam owns this Secret."))
+			errs = append(errs, field.Forbidden(ref.Path, "Koodam owns this "+kind+"."))
 		}
 	}
 	return errs, nil
+}
+
+// koodamLabeled reports whether labels has a key in the Koodam domain or the Koodam managed-by value.
+func koodamLabeled(labels map[string]string) bool {
+	for k, v := range labels {
+		if strings.HasPrefix(k, podtemplate.ReservedPrefix) || (k == managedByLabel && v == managedByKoodam) {
+			return true
+		}
+	}
+	return false
 }
 
 // koodamOwned reports whether one of refs is a Koodam object.

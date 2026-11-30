@@ -148,7 +148,9 @@ type WorkspaceReconciler struct {
 
 // The serviceaccounts marker below permits get and create. The controller creates one ServiceAccount
 // for each Workspace, and it reads the ServiceAccount to check the owner. The ServiceAccount has no
-// grants, and its automatic token mount is off.
+// grants, and its automatic token mount is off. The persistentvolumeclaims marker permits get
+// and patch. The pod template check reads the metadata of each claim, and a quarantine patches
+// the home claim.
 
 // +kubebuilder:rbac:groups=core.koodam.dev,resources=workspaces,verbs=get;list;watch;update
 // +kubebuilder:rbac:groups=core.koodam.dev,resources=workspaces/status,verbs=update
@@ -157,7 +159,7 @@ type WorkspaceReconciler struct {
 // +kubebuilder:rbac:groups="",resources=configmaps,verbs=get;list;watch;create;update
 // +kubebuilder:rbac:groups="",resources=secrets,verbs=get;create;delete
 // +kubebuilder:rbac:groups="",resources=serviceaccounts,verbs=get;create
-// +kubebuilder:rbac:groups="",resources=persistentvolumeclaims,verbs=patch
+// +kubebuilder:rbac:groups="",resources=persistentvolumeclaims,verbs=get;patch
 
 // Reconcile makes the objects of the Workspace and writes its status.
 func (r *WorkspaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {

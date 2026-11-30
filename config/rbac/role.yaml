@@ -27,6 +27,7 @@ rules:
   resources:
   - persistentvolumeclaims
   verbs:
+  - get
   - patch
 - apiGroups:
   - ""

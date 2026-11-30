@@ -192,6 +192,53 @@ func TestOwnedSecrets(t *testing.T) {
 	}
 }
 
+func TestOwnedClaims(t *testing.T) {
+	const space = "claims"
+	ws := &corev1beta1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "ws-d", Namespace: space}}
+	// The StatefulSet makes the home claim. It has the Workspace label and no Koodam owner.
+	homeClaim := &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Name: homeClaimName(ws), Namespace: space,
+		Labels: map[string]string{WorkspaceLabel: ws.Name}}}
+	owned := &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Name: "run-cache", Namespace: space,
+		OwnerReferences: []metav1.OwnerReference{{APIVersion: corev1beta1.GroupVersion.String(),
+			Kind: "Agent", Name: "a", UID: "a-uid"}}}}
+	managed := &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Name: "slot", Namespace: space,
+		Labels: map[string]string{managedByLabel: managedByKoodam}}}
+	mine := &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Name: "team-data", Namespace: space,
+		Labels: map[string]string{"owner": "a", "notkoodam.dev/x": "y"}}}
+	rd := fake.NewClientBuilder().WithObjects(homeClaim, owned, managed, mine).Build()
+	p := field.NewPath("spec")
+	refs := []podtemplate.ClaimRef{
+		{Name: "", Path: p.Index(0)},
+		{Name: mine.Name, Path: p.Index(1)},
+		{Name: "later-claim", Path: p.Index(2)},
+		{Name: homeClaim.Name, Path: p.Index(3)},
+		{Name: owned.Name, Path: p.Index(4)},
+		{Name: managed.Name, Path: p.Index(5)},
+	}
+	errs, err := ownedClaims(t.Context(), rd, space, refs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(errs) != 3 || errs[0].Field != "spec[3]" || errs[1].Field != "spec[4]" || errs[2].Field != "spec[5]" {
+		t.Fatalf("errors = %v", errs)
+	}
+}
+
+func TestWithPodTemplateRefusesHomeClaim(t *testing.T) {
+	ws := &corev1beta1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "ws-d", Namespace: "claims"}}
+	rd := fake.NewClientBuilder().Build()
+	base := corev1.PodTemplateSpec{Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: workspaceContainer}}}}
+	for _, claim := range []string{homeClaimName(ws), "team-data"} {
+		tmpl := &corev1beta1.PodTemplate{Spec: corev1.PodSpec{Volumes: []corev1.Volume{{Name: "user-claim",
+			VolumeSource: corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{
+				ClaimName: claim}}}}}}
+		_, err := withPodTemplate(t.Context(), rd, ws.Namespace, base, tmpl, workspaceContainer, podTemplatePath)
+		if refused := isInvalidTemplate(err); refused != (claim == homeClaimName(ws)) {
+			t.Errorf("claim %s: err = %v", claim, err)
+		}
+	}
+}
+
 func TestSuspendedWorkspaceServiceAccount(t *testing.T) {
 	g := NewWithT(t)
 	ws := &corev1beta1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "paused-ws", Namespace: "sample", UID: "paused-uid"},
