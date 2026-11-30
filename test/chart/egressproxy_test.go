@@ -190,8 +190,15 @@ func TestEgressProxyNetworkPolicy(t *testing.T) {
 		t.Fatalf("got %d NetworkPolicies, want the proxy policy only", len(nps))
 	}
 	ing := nps[0].Spec.Ingress
-	if len(ing) != 2 || len(ing[1].From) != 0 || len(ing[1].Ports) != 1 || ing[1].Ports[0].Port.IntValue() != 8081 {
-		t.Fatalf("got the ingress rules %+v, want the pod ports and the probe port", ing)
+	if len(ing) != 3 || len(ing[1].From) != 0 || len(ing[1].Ports) != 1 || ing[1].Ports[0].Port.IntValue() != 8081 {
+		t.Fatalf("got the ingress rules %+v, want the pod ports, the probe port and the totals port", ing)
+	}
+	// Only the controller pods of the release namespace get the totals port.
+	totals := ing[2]
+	if len(totals.Ports) != 1 || totals.Ports[0].Port.IntValue() != 8082 || len(totals.From) != 1 ||
+		totals.From[0].NamespaceSelector != nil || totals.From[0].PodSelector == nil ||
+		totals.From[0].PodSelector.MatchLabels["control-plane"] != "controller-manager" {
+		t.Fatalf("got the totals rule %+v, want the controller pods on port 8082 only", totals)
 	}
 	podPorts := make([]string, 0, len(ing[0].Ports))
 	for _, np := range ing[0].Ports {
@@ -301,6 +308,78 @@ func TestEgressProxyReadsHolds(t *testing.T) {
 		if len(crbs) != 1 || crbs[0].RoleRef.Name != proxyName+"-holds" || len(crbs[0].Subjects) != 1 ||
 			crbs[0].Subjects[0].Name != proxyName || crbs[0].Subjects[0].Namespace != releaseNS {
 			t.Fatalf("%v: got the Hold ClusterRoleBindings %+v", set, crbs)
+		}
+	}
+}
+
+// TestEgressProxyTotals checks the private totals port of the proxy, its token review, and the
+// projected token of the controller for the proxy audience.
+func TestEgressProxyTotals(t *testing.T) {
+	out := render(t, proxyValues)
+	deps := decode[appsv1.Deployment](t, out, "Deployment", proxyName)
+	if len(deps) != 1 {
+		t.Fatalf("got %d proxy Deployments, want 1", len(deps))
+	}
+	c := deps[0].Spec.Template.Spec.Containers[0]
+	for _, want := range []string{"--totals-listen=:8082", "--totals-audience=koodam-egress-proxy",
+		"--totals-user=system:serviceaccount:koodam-system:koodam-controller-manager"} {
+		if !slices.Contains(c.Args, want) {
+			t.Errorf("the proxy args %q have no %q", c.Args, want)
+		}
+	}
+	isTotals := func(p corev1.ContainerPort) bool { return p.Name == "totals" && p.ContainerPort == 8082 }
+	if !slices.ContainsFunc(c.Ports, isTotals) {
+		t.Errorf("the proxy container has no totals port: %+v", c.Ports)
+	}
+	// The pods use the Service. It must not have the totals port.
+	for _, sp := range decode[corev1.Service](t, out, "Service", proxyName)[0].Spec.Ports {
+		if sp.Port == 8082 || sp.TargetPort.String() == "totals" {
+			t.Fatalf("the proxy Service has the totals port: %+v", sp)
+		}
+	}
+	crs := decode[rbacv1.ClusterRole](t, out, "ClusterRole", proxyName+"-tokenreview")
+	want := []rbacv1.PolicyRule{{APIGroups: []string{"authentication.k8s.io"}, Resources: []string{"tokenreviews"},
+		Verbs: []string{"create"}}}
+	if len(crs) != 1 || !reflect.DeepEqual(crs[0].Rules, want) {
+		t.Fatalf("got the token review ClusterRoles %+v, want 1 with %+v", crs, want)
+	}
+	crbs := decode[rbacv1.ClusterRoleBinding](t, out, "ClusterRoleBinding", proxyName+"-tokenreview")
+	if len(crbs) != 1 || crbs[0].RoleRef.Name != proxyName+"-tokenreview" || len(crbs[0].Subjects) != 1 ||
+		crbs[0].Subjects[0].Name != proxyName || crbs[0].Subjects[0].Namespace != releaseNS {
+		t.Fatalf("got the token review ClusterRoleBindings %+v", crbs)
+	}
+
+	const manager = "koodam-controller-manager"
+	for values, on := range map[string]bool{"": false, proxyValues: true} {
+		deps := decode[appsv1.Deployment](t, render(t, values), "Deployment", manager)
+		if len(deps) != 1 {
+			t.Fatalf("got %d controller Deployments, want 1", len(deps))
+		}
+		pod := deps[0].Spec.Template.Spec
+		args := pod.Containers[0].Args
+		for _, f := range []string{"--egress-proxy-totals-port=8082",
+			"--egress-proxy-token-file=/var/run/secrets/koodam/egress-proxy/token"} {
+			if slices.Contains(args, f) != on {
+				t.Errorf("with the proxy %v, the controller args %q: %s is wrong", on, args, f)
+			}
+		}
+		i := slices.IndexFunc(pod.Volumes, func(v corev1.Volume) bool { return v.Name == "egress-proxy-token" })
+		if (i >= 0) != on {
+			t.Fatalf("with the proxy %v, the controller token volume is wrong: %+v", on, pod.Volumes)
+		}
+		if !on {
+			continue
+		}
+		v := pod.Volumes[i].Projected
+		if v == nil || len(v.Sources) != 1 || v.Sources[0].ServiceAccountToken == nil ||
+			v.Sources[0].ServiceAccountToken.Audience != "koodam-egress-proxy" ||
+			v.Sources[0].ServiceAccountToken.Path != "token" {
+			t.Fatalf("the controller token volume is not a token for the proxy audience: %+v", pod.Volumes[i])
+		}
+		if !slices.ContainsFunc(pod.Containers[0].VolumeMounts, func(m corev1.VolumeMount) bool {
+			return m.Name == "egress-proxy-token" && m.MountPath == "/var/run/secrets/koodam/egress-proxy" && m.ReadOnly
+		}) {
+			t.Fatalf("the controller does not mount the token: %+v", pod.Containers[0].VolumeMounts)
 		}
 	}
 }

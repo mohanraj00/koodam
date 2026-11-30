@@ -113,6 +113,9 @@ spec:
         - --egress-proxy-ip={{ .Values.egressProxy.clusterIP }}
         - --egress-proxy-port={{ int64 .Values.egressProxy.port }}
         - --cluster-domain={{ .Values.egressProxy.dns.clusterDomain }}
+        # The controller reads the egress bytes of a run from each proxy pod at the revoke.
+        - --egress-proxy-totals-port={{ int64 .Values.egressProxy.totalsPort }}
+        - --egress-proxy-token-file=/var/run/secrets/koodam/egress-proxy/token
         {{- end }}
         {{- if .Values.apps.enabled }}
         - --apps-enabled
@@ -201,12 +204,28 @@ spec:
         - name: gateway
           mountPath: /etc/koodam/gateway
           readOnly: true
+        {{- if .Values.egressProxy.enabled }}
+        - name: egress-proxy-token
+          mountPath: /var/run/secrets/koodam/egress-proxy
+          readOnly: true
+        {{- end }}
         {{- if $claim }}
         - name: app-claim
           mountPath: /etc/koodam/app-claim
           readOnly: true
         {{- end }}
       volumes:
+      {{- if .Values.egressProxy.enabled }}
+      # A token of the controller ServiceAccount for the proxy audience only. The API server does not
+      # accept it, so a proxy cannot use it for a different call.
+      - name: egress-proxy-token
+        projected:
+          sources:
+          - serviceAccountToken:
+              audience: koodam-egress-proxy
+              expirationSeconds: 3600
+              path: token
+      {{- end }}
       {{- if $claim }}
       # The JWKS of the issuer of the App claim check. It has public keys only.
       - name: app-claim

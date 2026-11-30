@@ -16,7 +16,8 @@ limitations under the License.
 
 // Command egress-proxy is the egress proxy and the DNS server of the Agent and Workspace pods.
 // It writes one JSON line for each span to stdout. It finds the pod of a call from the source IP,
-// so it needs get, list and watch on pods. It reads no credential.
+// so it needs get, list and watch on pods. It reads no credential. With --totals-listen, it serves
+// the egress byte totals of the runs to one user, and it needs create on tokenreviews.
 package main
 
 import (
@@ -122,7 +123,16 @@ func run() error {
 	zone := flag.String("zone", "", "the zone of the install, in each span. Empty: the install has no zone")
 	hostZones := flag.String("host-zones", "",
 		"the declared zone of egress hosts, as host=zone pairs separated by commas. A host can start with *.")
+	totalsListen := flag.String("totals-listen", "",
+		"the private address of the egress byte totals of the runs. If it is empty, the totals server is off")
+	totalsUser := flag.String("totals-user", "",
+		"the only user that can read the totals, for example system:serviceaccount:<namespace>:<name>")
+	totalsAudience := flag.String("totals-audience", egress.TotalsAudience,
+		"the audience that the token of a totals request must have")
 	flag.Parse()
+	if *totalsListen != "" && (*totalsUser == "" || *totalsAudience == "") {
+		return errors.New("--totals-listen needs --totals-user and --totals-audience")
+	}
 
 	var dns *egress.Resolver
 	proxyIP, _ := netip.ParseAddr(*answerIP)
@@ -140,6 +150,7 @@ func run() error {
 		ConnectPorts: list(*connectPorts),
 		Idle:         *idle,
 		Permit:       permitPublic(apiIP, proxyIP),
+		Meter:        egress.NewRunMeter(),
 	}
 	if err := setZone(p, *zone, *hostZones); err != nil {
 		return err
@@ -212,6 +223,23 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	var totals *http.Server
+	if *totalsListen != "" {
+		reviewer := egress.TokenReviewer{Reviews: cs.AuthenticationV1().TokenReviews(), Audience: *totalsAudience,
+			User: *totalsUser}
+		totals = &http.Server{Addr: *totalsListen, Handler: p.Meter.Handler(reviewer.Authorize),
+			ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 90 * time.Second}
+		totalsLn, err := net.Listen("tcp", *totalsListen)
+		if err != nil {
+			return err
+		}
+		go func() {
+			if err := totals.Serve(netutil.LimitListener(totalsLn, 16)); !errors.Is(err, http.ErrServerClosed) {
+				serveErr <- fmt.Errorf("the totals server: %w", err)
+				stop()
+			}
+		}()
+	}
 	srv := &http.Server{Handler: p, ReadHeaderTimeout: 30 * time.Second, IdleTimeout: 90 * time.Second}
 	transparent := &http.Server{Handler: p.Transparent(), ReadHeaderTimeout: 30 * time.Second,
 		IdleTimeout: 90 * time.Second}
@@ -230,6 +258,9 @@ func run() error {
 		ready.Store(false)
 		shutdown(srv)
 		shutdown(transparent)
+		if totals != nil {
+			shutdown(totals)
+		}
 		shutdown(probes)
 	}()
 	if err := srv.Serve(limit(ln)); !errors.Is(err, http.ErrServerClosed) {

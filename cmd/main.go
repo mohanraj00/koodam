@@ -366,6 +366,28 @@ func checkEgress(e controller.EgressProxy) error {
 	return nil
 }
 
+// egressTotalsReader checks the egress proxy flags with checkEgress. Then it returns the reader of the
+// run totals of the egress proxy, or nil if the port is 0. The totals need the proxy IP, the namespace
+// and the labels of the proxy pods, and a token file.
+func egressTotalsReader(rd client.Reader, e controller.EgressProxy, port int, tokenFile string) (
+	controller.EgressTotals, error) {
+	if err := checkEgress(e); err != nil {
+		return nil, err
+	}
+	if port == 0 {
+		return nil, nil
+	}
+	if port < 1 || port > 65535 {
+		return nil, fmt.Errorf("--egress-proxy-totals-port=%d is out of range", port)
+	}
+	if e.IP == "" || e.Namespace == "" || len(e.PodLabels) == 0 || tokenFile == "" {
+		return nil, errors.New("--egress-proxy-totals-port needs --egress-proxy-ip, --egress-proxy-namespace, " +
+			"--egress-proxy-pod-labels and --egress-proxy-token-file")
+	}
+	return controller.ProxyTotals{Reader: rd, Namespace: e.Namespace, PodLabels: e.PodLabels, Port: port,
+		TokenFile: tokenFile}, nil
+}
+
 // digestImage matches an image reference with a sha256 digest. The digest pins the Nookku files.
 var digestImage = regexp.MustCompile(`^[^@\s]+@sha256:[0-9a-f]{64}$`)
 
@@ -401,6 +423,8 @@ func main() {
 	var keyGrace, tenantUsageInterval time.Duration
 	var egress controller.EgressProxy
 	var egressPodLabels, appIngressNamespaces, appAPIServerEgress, claimJWKSFile string
+	var egressTotalsPort int
+	var egressTokenFile string
 	var claim controller.AppClaimCheck
 	var jobTTLSeconds, tenantDefaultBurst int
 	var tenantDefaultRate, zone, watchNamespaces string
@@ -442,6 +466,11 @@ func main() {
 			"NetworkPolicy that permits egress to these pods.")
 	flag.StringVar(&egressPodLabels, "egress-proxy-pod-labels", "",
 		"The labels of the egress proxy pods, as key=value pairs with a comma between them.")
+	flag.IntVar(&egressTotalsPort, "egress-proxy-totals-port", 0,
+		"The private totals port of the egress proxy pods. The controller reads the egress bytes of a run "+
+			"there at the revoke, for a SpendBudget with egressBytes. 0 is off.")
+	flag.StringVar(&egressTokenFile, "egress-proxy-token-file", "",
+		"The file with the projected ServiceAccount token of the controller for the egress proxy audience.")
 	flag.StringVar(&appIngressNamespaces, "app-ingress-namespaces", "",
 		"The namespaces whose pods can send traffic to the App pods, with a comma between them. Use the "+
 			"namespace of the Gateway data plane. If it is empty, the NetworkPolicy of an AppVersion permits no ingress.")
@@ -647,7 +676,8 @@ func main() {
 		setupLog.Error(err, "The App claim check flags or the tenant flags are not valid")
 		os.Exit(1)
 	}
-	if err := checkEgress(egress); err != nil {
+	egressTotals, err := egressTotalsReader(mgr.GetAPIReader(), egress, egressTotalsPort, egressTokenFile)
+	if err != nil {
 		setupLog.Error(err, "The egress proxy flags are not valid")
 		os.Exit(1)
 	}
@@ -664,6 +694,7 @@ func main() {
 		Gateway:        revokeFailures.Gateway(gw, "Agent"),
 		GatewayURL:     strings.TrimRight(agentGatewayURL, "/"),
 		Egress:         egress,
+		EgressTotals:   egressTotals,
 		Grace:          keyGrace,
 		InstallerImage: installerImage,
 		PresetImages:   map[string]string{controller.NookkuImageFlag: nookkuImage},

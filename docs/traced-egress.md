@@ -25,6 +25,8 @@ The proxy also accepts an explicit proxy call (`HTTPS_PROXY` and CONNECT) on its
 | 443 | TLS. The proxy reads the SNI and does not decrypt the call. |
 | 80 | Plain HTTP. |
 
+Each proxy pod also has a private totals port (`egressProxy.totalsPort`, 8082). The Service does not have it. Only the controller reads the egress bytes of a run from it. See [Egress bytes](spend-budgets.md#egress-bytes).
+
 The proxy identifies the source pod from the source IP address, with a watch on the pods. It does not use a header from the pod for the identity. Each Agent and Workspace status has the condition `TracedEgress`. It is `True` with the reason `Proxy` if the pods use the proxy, and `False` with the reason `NoProxy` if they do not.
 
 ## Host refusals

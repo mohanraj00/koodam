@@ -63,6 +63,15 @@ type PeriodLimits struct {
 	// +required
 	// +kubebuilder:validation:XValidation:rule="quantity(string(self)).isGreaterThan(quantity('0'))",message="spend must be more than zero"
 	Spend resource.Quantity `json:"spend"`
+	// EgressBytes is the maximum of egress bytes in one period. The egress proxy counts the bytes
+	// in the two directions of each egress connection of a run. The model calls to the gateway do
+	// not count. A run starts only if the egress bytes of the period are less than the limit. The
+	// run gets the remaining bytes of the period as its cap. The proxy refuses each new connection
+	// of a run at its cap, and the open connections continue. If it is absent, there is no egress
+	// limit. The limit needs the egress proxy.
+	// +optional
+	// +kubebuilder:validation:XValidation:rule="quantity(string(self)).isGreaterThan(quantity('0'))",message="egressBytes must be more than zero"
+	EgressBytes *resource.Quantity `json:"egressBytes,omitempty"`
 }
 
 // SpendBudgetSpec is the period budget of the Agent runs of one namespace. Only an admin writes
@@ -112,6 +121,12 @@ type SpendBudgetStatus struct {
 	// period, as a decimal number.
 	// +optional
 	Reserved string `json:"reserved,omitempty"`
+	// EgressBytes is the count of the egress bytes of the runs that started in the current period
+	// and ended. The controller reads the count of each run from the egress proxy when it revokes
+	// the run. Only a SpendBudget with spec.egressBytes counts the egress bytes.
+	// +optional
+	// +kubebuilder:validation:Minimum=0
+	EgressBytes int64 `json:"egressBytes,omitempty"`
 	// Reservations are the active runs that the ledger holds. A run that cannot get a place in
 	// this list waits.
 	// +listType=map
