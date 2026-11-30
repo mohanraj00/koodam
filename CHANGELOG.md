@@ -2,11 +2,76 @@
 
 This file records the changes for each Koodam version. The newest version is first.
 
-## Unreleased
+## v0.7.0 (2026-11-30)
+
+The API is `v1beta1`, and [docs/compatibility.md](docs/compatibility.md) has the promise. `v1alpha1` is served and deprecated. The App parts are off by default. [Upgrade notes for v0.7.0](#upgrade-notes-for-v070) lists the changes that need a step before the upgrade, and [docs/upgrade.md](docs/upgrade.md) has the steps. [Known limits of v0.7.0](#known-limits-of-v070) lists the open limits.
+
+### Upgrade notes for v0.7.0
+
+- **The v1beta1 API.** The API server serves `core.koodam.dev/v1alpha1` and `v1beta1`, and stores `v1beta1`. Your `v1alpha1` manifests and clients continue to work, and each `v1alpha1` request gets a deprecation warning. The 7 core CRDs are now chart templates, so `helm upgrade` changes them. The chart also installs the conversion webhook, in the Deployment `<release>-conversion` with 2 replicas. Do the 3 steps of [docs/upgrade.md](docs/upgrade.md): adopt the CRDs, upgrade the chart, and move the stored objects to `v1beta1` with `hack/migrate-storage.sh`. 2 fields have a different form in `v1beta1`: `TestKey.spec.testID` has the name `spec.testRunID`, and `plugins` of a harness is a set of at most 8 preset names ([#511](https://github.com/mohanraj00/koodam/issues/511), [#300](https://github.com/mohanraj00/koodam/issues/300)).
+- **Breaking: the customer ID of a tenant.** The gateway customer ID of a TenantQuota is now `<namespace>/<label>`. After the upgrade, each TenantQuota gets a new gateway customer, and its spend and request counts of the current period start at 0. Delete the old customers with the raw label in the gateway (see [docs/tenants.md](docs/tenants.md#upgrade-from-v060)). Before the upgrade, check the raw labels that contain a slash ([#579](https://github.com/mohanraj00/koodam/issues/579)). With `apps.claimCheck.tenantToken=false`, the app must send `<namespace>/<label>` as the customer ID. The raw label is no longer counted for a TenantQuota. The default (`tenantToken=true`) does not change, because the proxy sets the ID. [docs/upgrade.md](docs/upgrade.md#gateway-customers-of-tenantquota) has the step ([#553](https://github.com/mohanraj00/koodam/issues/553)).
+- **Workspace restart.** Each Workspace pod uses its own ServiceAccount `workspace-<name>`, with no grant and no token mount. After the upgrade, each running Workspace pod starts again one time. The home PVC stays. A pod template that refers to `koodam-login`, `*-gateway` or `*-ssh-host`, or that projects a ServiceAccount token, is now refused for each kind. Find such templates before the upgrade ([docs/upgrade.md](docs/upgrade.md#workspace-pods-start-again), [#556](https://github.com/mohanraj00/koodam/issues/556), [#557](https://github.com/mohanraj00/koodam/issues/557)).
 
 ### Agents
 
-- The operations page uses the mugham UI kit v1.0.0. The embedded kit has 127 files from the release asset, and `mugham.pin.json` pins each one. The 3 new files are the service status strip, its contract and the service action handler, which the kit entry points import. The page makes each fill with the `fill` helper or `createKit`, so each fill gets the contract version `1.0.0` of the kit. Kit controls are 32 CSS pixels with a mouse and 44 CSS pixels on a touch screen, and each table column takes the width of its text.
+- Add the Go types of the `v1beta1` API. They are a copy of the `v1alpha1` types, with the field `TestKey.spec.testRunID` and a set of preset names for the `plugins` of a harness ([#515](https://github.com/mohanraj00/koodam/pull/515)).
+- Convert each of the 10 kinds between `v1alpha1` and `v1beta1`. A preset name that `v1alpha1` cannot hold goes into the annotation `core.koodam.dev/conversion-data` and comes back at the next conversion ([#516](https://github.com/mohanraj00/koodam/pull/516)).
+- Add the binary `/conversion` to the manager image. It serves the conversion webhook, with a body limit of 64 MiB and 4 fixed failure reasons that show no object data ([#530](https://github.com/mohanraj00/koodam/pull/530)).
+- Serve and store `v1beta1`, with `v1alpha1` served and deprecated. Only the Agent, the Workspace and the TestKey use the webhook. The other 7 kinds have the same schema in the 2 versions, so a Hold, an ApprovalRecord and a SpendBudget do not depend on the webhook ([#531](https://github.com/mohanraj00/koodam/pull/531)).
+- Raise the memory limit of the conversion webhook from 512Mi to 1Gi, and set the Go memory limit from it ([#546](https://github.com/mohanraj00/koodam/pull/546)).
+- The controllers, the CLI, the spend API and the examples use `v1beta1`. The CLI still accepts a `v1alpha1` Agent manifest as input ([#544](https://github.com/mohanraj00/koodam/pull/544)).
+- The Agent ingress admission guard matches `v1beta1` Agents. It stays dormant, and no install path applies it ([#570](https://github.com/mohanraj00/koodam/pull/570)).
+- Add the upgrade test from the v0.6.0 release. `make test-upgrade` installs v0.6.0 on kind, makes one `v1alpha1` object of each kind, upgrades to the new tree with the steps of `docs/upgrade.md`, and checks the objects in the 2 versions ([#534](https://github.com/mohanraj00/koodam/pull/534)).
+- CI runs the upgrade test in the job "Upgrade test on kind" for each code PR. A new test shows that a stopped conversion webhook fails closed: a read, an update and a create of a `v1alpha1` Agent fail, and the stored `v1beta1` Agent stays the same ([#586](https://github.com/mohanraj00/koodam/pull/586)).
+- Add the [compatibility statement](docs/compatibility.md) of the beta API: the API versions, the removal steps of `v1alpha1`, the promise of `v1beta1` and the other surfaces ([#578](https://github.com/mohanraj00/koodam/pull/578)).
+- Use `v1beta1` in the docs and in the sample manifests. The 8 sample files of `config/samples` have the names `core_v1beta1_*.yaml` ([#551](https://github.com/mohanraj00/koodam/pull/551)).
+- The README is short and has a quickstart on kind with the mock model, with no model key. Each public operation has its own page, with the typed errors ([#521](https://github.com/mohanraj00/koodam/pull/521)).
+- A Profile has the optional field `spec.egress.allowHosts`. If the field is set, the egress proxy refuses each host that is not in the list for the pods of the bound namespaces, with the span reason `EgressHostNotAllowed`. An entry is an exact host or a `*.` suffix, with an optional port, and a list has at most 64 entries. An empty list refuses each host. If the field is absent, egress does not change. The proxy now also refuses the Kubernetes API service address and its own answer address ([#520](https://github.com/mohanraj00/koodam/issues/520), [#552](https://github.com/mohanraj00/koodam/pull/552)).
+- The Agent controller returns a fixed-text error for a gateway error, so the text of a gateway answer does not go to the manager log ([#392](https://github.com/mohanraj00/koodam/issues/392)).
+- The spend API refuses a log window that is larger than the read limit with the status 422 and a typed problem. Before, it could return a partial first line ([#487](https://github.com/mohanraj00/koodam/issues/487)).
+- The spend API limits the open watches of each caller to 10. A watch checks the token and the access again every 1 min, and ends with the reason `accessEnded` or `accessCheckFailed` ([#490](https://github.com/mohanraj00/koodam/issues/490)).
+- While the live watch is open, the operations page reads the log again every 30 s after a log error ([#505](https://github.com/mohanraj00/koodam/issues/505)).
+- The operations page uses the mugham UI kit v1.0.0. The embedded kit has 127 files from the release asset, and `mugham.pin.json` pins each one. The 3 new files are the service status strip, its contract and the service action handler, which the kit entry points import. The page makes each fill with the `fill` helper or `createKit`, so each fill gets the contract version `1.0.0` of the kit. Kit controls are 32 CSS pixels with a mouse and 44 CSS pixels on a touch screen, and each table column takes the width of its text ([#582](https://github.com/mohanraj00/koodam/pull/582)).
+- The e2e suite has an external cluster mode (`E2E_EXTERNAL=1`) for the public cloud test. It pulls the release chart and refuses to run if the kube context is not `E2E_CONTEXT`. [docs/cloud-test.md](docs/cloud-test.md) has the steps ([#583](https://github.com/mohanraj00/koodam/pull/583)).
+- Add the security record of the v0.7.0 release candidate in `docs/security/`. It has 17 findings: 1 P1, 5 P2 and 11 P3. No P0 or P1 finding is open ([#584](https://github.com/mohanraj00/koodam/pull/584)).
+
+### Approvals
+
+- An approval expiry is final only for a valid human decision. A signed decision with a kind or a disposition that is not valid now gets `NotVerified`, and the run waits ([#503](https://github.com/mohanraj00/koodam/issues/503)).
+- An accept that was decided after the end of `waitSeconds` gets `ApprovalTimeout`, also if the manager was down at the deadline ([#502](https://github.com/mohanraj00/koodam/issues/502)).
+- The approval check does not apply again to a run whose Job exists, so a late check cannot stop a run that started ([#495](https://github.com/mohanraj00/koodam/issues/495)).
+- The approval seam uses the Entelos tag `v1.0.0`. The signed record check accepts the kind `suspension` ([#543](https://github.com/mohanraj00/koodam/pull/543)).
+
+### Incident controls
+
+- A quarantine now keeps its pods at an eviction and at a change of their spec. The controller makes a PodDisruptionBudget for the pods, and the quarantine policy of the chart protects the budget and the spec of a quarantined pod. The manager role gets `get`, `create`, `patch` and `delete` on `poddisruptionbudgets` ([#459](https://github.com/mohanraj00/koodam/issues/459)).
+- A stop now also deletes the Job of an Agent and the Deployment of an AppVersion that lost their owner reference. The controller deletes them after it blocks the key ([#479](https://github.com/mohanraj00/koodam/issues/479)).
+
+### Workspaces
+
+- Each Workspace pod uses its own ServiceAccount `workspace-<name>`, with no grant and no token mount. The Workspace owns the ServiceAccount. The shared pod template check refuses the Secrets `koodam-login`, `*-gateway` and `*-ssh-host` and a projected ServiceAccount token, for Agent, Workspace and AppVersion. See the upgrade notes ([#556](https://github.com/mohanraj00/koodam/issues/556), [#557](https://github.com/mohanraj00/koodam/issues/557)).
+
+### Apps
+
+- The gateway customer ID of a TenantQuota is now `<namespace>/<label>`. The oldest TenantQuota of a label wins only in its own namespace, so two namespaces with the same label each get their own limits and no `DuplicateTenant`. See the upgrade notes ([#553](https://github.com/mohanraj00/koodam/issues/553)).
+- The manager refuses an `ipBlock` peer of `--app-api-server-egress` that is a loopback, link-local, unspecified, multicast or cloud metadata address. A cluster that has such a rule now fails at the manager start ([#501](https://github.com/mohanraj00/koodam/issues/501)).
+
+### Nookku preset
+
+- `harness.plugins` is a list of preset names, and a fixed table in the controller gives the behavior of each preset. The table has one entry, `nookku`, with the behavior of v0.6.0. An unknown name gives a fixed message that does not show the name ([#544](https://github.com/mohanraj00/koodam/pull/544)).
+
+### Known limits of v0.7.0
+
+- An old gateway record with the new customer ID keeps its old limits until the next change of the TenantQuota. A v0.6.0 raw label that contains a slash, for example `shop/acme`, can have the same ID as a new customer. Before the upgrade, check the raw labels that contain a slash. If a collision exists after the upgrade, change the spec of that TenantQuota, and the controller applies the spec limits ([#579](https://github.com/mohanraj00/koodam/issues/579)).
+- The use of the current period of a TenantQuota starts at 0 when its customer ID changes ([#580](https://github.com/mohanraj00/koodam/issues/580)).
+- Koodam reads version 1 of the gate result of Nookku, and the agreement on its contract is open ([#548](https://github.com/mohanraj00/koodam/issues/548)).
+- With the signed claim check on, the gate pod has no claim, so each gate message gets a refusal and the gate gives `Evidence=False/Failed` ([#354](https://github.com/mohanraj00/koodam/issues/354)).
+- Each pod of an App has its own token bucket, so a tenant can get one request from each pod at one time ([#428](https://github.com/mohanraj00/koodam/issues/428)). The request limit of a tenant comes from a read of the gateway count at an interval, so a tenant can go past it until each pod has the quota mark ([#429](https://github.com/mohanraj00/koodam/issues/429)).
+- The zone placement policy refuses a list of placements. A cluster with nodes of 2 zones also needs a control of the cluster ([#433](https://github.com/mohanraj00/koodam/issues/433)).
+- A Workspace with no `spec.gateway` that is deleted before the reconcile of its quarantine can lose its pod ([#470](https://github.com/mohanraj00/koodam/issues/470)).
+- An object that got the label `koodam.dev/quarantine` before the install of the quarantine policy keeps the label, and no user can remove it or delete the object ([#483](https://github.com/mohanraj00/koodam/issues/483)). Only the chart installs the quarantine policies. An install with kustomize does not have them.
+- The controller checks an approval record offline, so it cannot see a later reject or a suspension at the issuer ([#364](https://github.com/mohanraj00/koodam/issues/364)).
+- The chart does not deploy `spend-api`. Run its image in your own Deployment.
 
 ## v0.6.0 (2026-11-27)
 

@@ -11,7 +11,7 @@ You need a Kubernetes cluster, `kubectl`, `helm` and `openssl`.
 1. Set `VERSION` to the release tag, without the `v`:
 
    ```sh
-   VERSION=0.6.0
+   VERSION=0.7.0
    ```
 
 2. Make the namespace of the controller:
