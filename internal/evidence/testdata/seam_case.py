@@ -32,7 +32,7 @@ def sealed_test(folder: Path, given: dict) -> bytes:
     """A sealed test folder with the records of a case. It gives back the bytes of the script.
 
     A script message can have the key during, and findings.json can have second_messages
-    (Nookku 0.6.0).
+    (Nookku 0.6.0) and outside_failures (Nookku 1.0.0).
     """
     folder.mkdir(parents=True)
     during = given.get("during") or [None] * len(given["messages"])
@@ -47,8 +47,9 @@ def sealed_test(folder: Path, given: dict) -> bytes:
     manifest["verdict"] = {"limits": given["limits"], "unread": []}
     (folder / "manifest.json").write_text(json.dumps(manifest))
     findings = {"counts": given["counts"]}
-    if "second_messages" in given:
-        findings["second_messages"] = given["second_messages"]
+    for key in ("second_messages", "outside_failures"):
+        if key in given:
+            findings[key] = given[key]
     (folder / "findings.json").write_text(json.dumps(findings))
     verdict.build(folder)
     (folder / "audit.json").write_text(json.dumps(given["audit"]))
