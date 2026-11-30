@@ -2,6 +2,12 @@
 
 This file records the changes for each Koodam version. The newest version is first.
 
+## Unreleased
+
+### Agents
+
+- The operations page uses the mugham UI kit v1.0.0. The embedded kit has 127 files from the release asset, and `mugham.pin.json` pins each one. The 3 new files are the service status strip, its contract and the service action handler, which the kit entry points import. The page makes each fill with the `fill` helper or `createKit`, so each fill gets the contract version `1.0.0` of the kit. Kit controls are 32 CSS pixels with a mouse and 44 CSS pixels on a touch screen, and each table column takes the width of its text.
+
 ## v0.6.0 (2026-11-27)
 
 The API is `v1alpha1` and can change between tags. The App parts are off by default. [Upgrade notes for v0.6.0](#upgrade-notes-for-v060) lists the changes that need a step before the upgrade. [Known limits of v0.6.0](#known-limits-of-v060) lists the open limits.

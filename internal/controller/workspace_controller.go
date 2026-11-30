@@ -50,6 +50,7 @@ import (
 
 	corev1beta1 "github.com/mohanraj00/koodam/api/v1beta1"
 	"github.com/mohanraj00/koodam/internal/gateway"
+	"github.com/mohanraj00/koodam/internal/podtemplate"
 )
 
 const (
@@ -67,7 +68,7 @@ const (
 	// workspaceTestGatewayDir has the files of the active TestKey: key, alias, base-url, model.
 	workspaceTestGatewayDir = "/etc/koodam/test-gateway"
 	globalsConfigMap        = "koodam-globals"
-	loginSecret             = "koodam-login"
+	loginSecret             = podtemplate.LoginSecret
 	workspaceUser           = int64(1000)
 	workspacePort           = int32(2222)
 
@@ -105,12 +106,13 @@ func validKeys(keys []string) (valid []string, skipped []int) {
 }
 
 // WorkspaceReconciler makes the host key Secret, the authorized_keys ConfigMap, the gateway key
-// Secret and the StatefulSet of a Workspace. The owner references delete them when the Workspace
-// is deleted. The finalizer keeps the Workspace until the gateway key is blocked.
+// Secret, the ServiceAccount and the StatefulSet of a Workspace. The owner references delete
+// these objects when the Workspace is deleted. The finalizer keeps the Workspace until the
+// gateway key is blocked.
 type WorkspaceReconciler struct {
 	client.Client
 	Scheme *runtime.Scheme
-	// APIReader reads the host key Secret. The controller has no list or watch on Secrets.
+	// APIReader reads Secrets and ServiceAccounts. The controller has no list or watch on them.
 	APIReader client.Reader
 	// Image is the workspace image if spec.image is empty.
 	Image string
@@ -144,12 +146,17 @@ type WorkspaceReconciler struct {
 	renewed map[string]time.Time
 }
 
+// The serviceaccounts marker below permits get and create. The controller creates one ServiceAccount
+// for each Workspace, and it reads the ServiceAccount to check the owner. The ServiceAccount has no
+// grants, and its automatic token mount is off.
+
 // +kubebuilder:rbac:groups=core.koodam.dev,resources=workspaces,verbs=get;list;watch;update
 // +kubebuilder:rbac:groups=core.koodam.dev,resources=workspaces/status,verbs=update
 // +kubebuilder:rbac:groups=core.koodam.dev,resources=workspaces/finalizers,verbs=update
 // +kubebuilder:rbac:groups=apps,resources=statefulsets,verbs=get;list;watch;create;update
 // +kubebuilder:rbac:groups="",resources=configmaps,verbs=get;list;watch;create;update
 // +kubebuilder:rbac:groups="",resources=secrets,verbs=get;create;delete
+// +kubebuilder:rbac:groups="",resources=serviceaccounts,verbs=get;create
 // +kubebuilder:rbac:groups="",resources=persistentvolumeclaims,verbs=patch
 
 // Reconcile makes the objects of the Workspace and writes its status.
@@ -234,7 +241,7 @@ func (r *WorkspaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	return res, keyErr
 }
 
-// apply makes or updates the 3 objects of the Workspace. It returns the phase, and the reason
+// apply makes or updates the objects of the Workspace. It returns the phase, and the reason
 // and the message of the Ready condition. It returns an error only if a retry can fix it. If
 // user (the bound Profile) is empty, apply makes no object and stops the pod.
 func (r *WorkspaceReconciler) apply(ctx context.Context, ws *corev1beta1.Workspace, user string) (
@@ -273,6 +280,12 @@ func (r *WorkspaceReconciler) apply(ctx context.Context, ws *corev1beta1.Workspa
 	if err == nil {
 		ws.Status.HostKey = pub
 		err = r.applyConfigMap(ctx, ws)
+	}
+	// A suspend must stop the pod also if a different object has the ServiceAccount name, so a
+	// suspended Workspace does not make or check its ServiceAccount. The StatefulSet then has 0
+	// replicas, and a resume makes the ServiceAccount before the StatefulSet changes.
+	if err == nil && !ws.Spec.Suspend {
+		err = r.applyServiceAccount(ctx, ws)
 	}
 	var sts *appsv1.StatefulSet
 	if err == nil {
@@ -323,6 +336,27 @@ func workspaceMeta(ws *corev1beta1.Workspace, name string) metav1.ObjectMeta {
 
 func hostKeySecretName(ws *corev1beta1.Workspace) string { return ws.Name + hostKeySecretSuffix }
 func sshConfigMapName(ws *corev1beta1.Workspace) string  { return ws.Name + "-ssh" }
+func workspaceServiceAccountName(ws *corev1beta1.Workspace) string {
+	return "workspace-" + ws.Name
+}
+
+func (r *WorkspaceReconciler) applyServiceAccount(ctx context.Context, ws *corev1beta1.Workspace) error {
+	name := workspaceServiceAccountName(ws)
+	sa := &corev1.ServiceAccount{}
+	err := r.APIReader.Get(ctx, types.NamespacedName{Namespace: ws.Namespace, Name: name}, sa)
+	if apierrors.IsNotFound(err) {
+		return r.createOwned(ctx, ws, &corev1.ServiceAccount{
+			ObjectMeta: workspaceMeta(ws, name), AutomountServiceAccountToken: new(false),
+		})
+	}
+	if err != nil {
+		return err
+	}
+	if !metav1.IsControlledBy(sa, ws) {
+		return errNotOwned
+	}
+	return nil
+}
 
 // hostKey makes the host key Secret one time only. It returns the public host key. The private
 // key goes only to the Secret: never to a log, an event, the status or an error.
@@ -669,6 +703,7 @@ func (r *WorkspaceReconciler) statefulSet(ws *corev1beta1.Workspace, user string
 			corev1.VolumeMount{Name: tk, MountPath: workspaceTestGatewayDir, ReadOnly: true})
 	}
 	tmpl := corev1.PodTemplateSpec{ObjectMeta: metav1.ObjectMeta{Labels: labels}, Spec: corev1.PodSpec{
+		ServiceAccountName:           workspaceServiceAccountName(ws),
 		AutomountServiceAccountToken: new(false),
 		EnableServiceLinks:           new(false),
 		SecurityContext: &corev1.PodSecurityContext{

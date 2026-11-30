@@ -100,6 +100,7 @@ This runs one Agent on a local kind cluster, from a clean checkout. The bundled 
 | [The CLI](docs/cli.md) | Each `koodam` command |
 | [Spend API](docs/spend-api.md) | The runs, the spend and the budgets over HTTP |
 | [Operations page](docs/operations-page.md) | The read-only page of the spend API |
+| [Compatibility](docs/compatibility.md) | The API versions, the promise of `v1beta1` and the other surfaces |
 
 Background: [architecture](docs/architecture.md), [gateway](docs/gateway.md), [traced egress](docs/traced-egress.md), [threat model](docs/threat-model.md) and [metrics](docs/metrics.md). [CHANGELOG.md](CHANGELOG.md) has the changes and the known limits of each release. [SECURITY.md](SECURITY.md) tells how to report a problem.
 

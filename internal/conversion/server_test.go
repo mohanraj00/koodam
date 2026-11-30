@@ -378,7 +378,8 @@ func TestIdleTimeLimit(t *testing.T) {
 func TestServerCapsTheConversionRequests(t *testing.T) {
 	l := testLimits()
 	l.bodyBudget = minReservation
-	_, address, reported := serveWith(t, l)
+	s, address, reported := serveWith(t, l)
+	budget := convertLimiter(t, s)
 	review, err := json.Marshal(reviewOf(beta, newObject(alpha, "TestKey", object{oldID: run})))
 	if err != nil {
 		t.Fatal(err)
@@ -387,17 +388,12 @@ func TestServerCapsTheConversionRequests(t *testing.T) {
 
 	first := dial(t, address)
 	first.send(tenByteRequest)
-	// The server reads the header of the first request before the second request starts.
+	// The second request starts only when the first request holds the full budget. Thus the
+	// result does not depend on the speed of the runner.
+	waitForBudget(t, budget, minReservation)
 	second := dial(t, address)
-	var code int
-	var header http.Header
-	for range 100 {
-		second.send(post)
-		if code, header, err = second.response(); err != nil || code != http.StatusOK {
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+	second.send(post)
+	code, header, err := second.response()
 	if err != nil || code != http.StatusTooManyRequests || header.Get(retryAfter) != "1" {
 		t.Fatalf("the second request got the code %d, the header %q and the error %v", code, header.Get(retryAfter), err)
 	}
@@ -411,6 +407,9 @@ func TestServerCapsTheConversionRequests(t *testing.T) {
 	if code, _, err := first.response(); err != nil || code != http.StatusBadRequest {
 		t.Errorf("the first request got the code %d and the error %v", code, err)
 	}
+	// The limiter releases the budget after the handler writes the response. Thus the client can
+	// read the response before the release.
+	waitForBudget(t, budget, 0)
 	third := dial(t, address)
 	third.send(post)
 	if code, _, err := third.response(); err != nil || code != http.StatusOK {
@@ -418,6 +417,35 @@ func TestServerCapsTheConversionRequests(t *testing.T) {
 	}
 	if got := reported.all(); len(got) < 2 || got[0] != ReasonBusy || got[len(got)-1] != ReasonRequest {
 		t.Errorf("got the reports %v", got)
+	}
+}
+
+// convertLimiter returns the limiter of the conversion path of s.
+func convertLimiter(t *testing.T, s *server) *limiter {
+	t.Helper()
+	h, _ := s.mux.Handler(httptest.NewRequest(http.MethodPost, ConvertPath, nil))
+	l, ok := h.(*limiter)
+	if !ok {
+		t.Fatalf("the conversion path has the handler %T, not a limiter", h)
+	}
+	return l
+}
+
+// waitForBudget waits until the requests in progress hold want bytes of the budget of l.
+func waitForBudget(t *testing.T, l *limiter, want int64) {
+	t.Helper()
+	deadline := time.Now().Add(wait)
+	for {
+		l.mu.Lock()
+		used := l.used
+		l.mu.Unlock()
+		if used == want {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the requests in progress hold %d bytes of the budget, not %d", used, want)
+		}
+		time.Sleep(time.Millisecond)
 	}
 }
 

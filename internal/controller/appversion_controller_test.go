@@ -342,7 +342,9 @@ var _ = Describe("AppVersion controller", func() {
 			Expect(k8sClient.Update(ctx, av)).To(Succeed())
 			_, err := reconcileName(s)
 			Expect(err).NotTo(HaveOccurred())
-			Expect(cond(s, condProvisioned).Reason).To(Equal(reasonInvalid), secret)
+			c := cond(s, condProvisioned)
+			Expect(c.Reason).To(Equal(reasonInvalidPodTemplate), secret)
+			Expect(c.Message).To(ContainSubstring("are reserved for a Workspace"))
 			Expect(gone(&corev1.Secret{}, s)).To(BeTrue())
 		}
 		Expect(gw.order).To(BeEmpty())

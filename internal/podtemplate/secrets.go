@@ -33,6 +33,14 @@ const ReservedSecretPrefix = "kd-"
 // A pod template cannot refer to these Secrets.
 const TestKeySecretPrefix = "kt-"
 
+// These are the names of the Secrets that Koodam makes for a Workspace or for the CLI login. A
+// pod template cannot refer to these names, also if the Secret does not exist yet.
+const (
+	LoginSecret         = "koodam-login"
+	GatewaySecretSuffix = "-gateway"
+	HostKeySecretSuffix = "-ssh-host"
+)
+
 // SecretRef is a reference to a Secret in a pod spec, with the path of its name field.
 type SecretRef struct {
 	Name string
@@ -77,11 +85,16 @@ func SecretRefs(s *corev1.PodSpec, path *field.Path) []SecretRef {
 	return refs
 }
 
-// reservedSecrets refuses each reference to a Secret with ReservedSecretPrefix or
-// TestKeySecretPrefix.
+// reservedSecrets refuses references to reserved Secret names, even if the Secret does not exist.
 func reservedSecrets(s *corev1.PodSpec, path *field.Path) field.ErrorList {
 	var errs field.ErrorList
 	for _, ref := range SecretRefs(s, path) {
+		if ref.Name == LoginSecret || strings.HasSuffix(ref.Name, GatewaySecretSuffix) ||
+			strings.HasSuffix(ref.Name, HostKeySecretSuffix) {
+			errs = append(errs, field.Forbidden(ref.Path, "The Secret name "+LoginSecret+" and the names that end with "+
+				GatewaySecretSuffix+" or "+HostKeySecretSuffix+" are reserved for a Workspace."))
+			continue
+		}
 		for _, prefix := range []string{ReservedSecretPrefix, TestKeySecretPrefix} {
 			if strings.HasPrefix(ref.Name, prefix) {
 				errs = append(errs, field.Forbidden(ref.Path,
