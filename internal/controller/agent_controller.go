@@ -440,7 +440,7 @@ func (r *AgentReconciler) provision(ctx context.Context, a *corev1beta1.Agent) e
 		job = runJob(a, r.InstallerImage, r.PresetImages, r.GatewayURL)
 		var err error
 		if job.Spec.Template, err = withPodTemplate(ctx, r.APIReader, a.Namespace, job.Spec.Template,
-			a.Spec.PodTemplate, agentContainer); err != nil {
+			a.Spec.PodTemplate, agentContainer, podTemplatePath); err != nil {
 			if !isInvalidTemplate(err) {
 				return err
 			}

@@ -40,6 +40,8 @@ const (
 	agentContainer     = "agent"
 )
 
+var podTemplatePath = field.NewPath("spec", "podTemplate")
+
 // These are condition reasons that more than one controller writes.
 const (
 	// reasonInvalidPodTemplate is the reason for a spec.podTemplate that Koodam refuses.
@@ -89,7 +91,7 @@ func (r *WorkspaceReconciler) mergedStatefulSet(ctx context.Context, ws *corev1b
 	*appsv1.StatefulSet, error) {
 	sts := r.statefulSet(ws, user)
 	tmpl, err := withPodTemplate(ctx, r.APIReader, ws.Namespace, sts.Spec.Template, ws.Spec.PodTemplate,
-		workspaceContainer)
+		workspaceContainer, podTemplatePath)
 	if err != nil {
 		return nil, err
 	}
@@ -98,15 +100,13 @@ func (r *WorkspaceReconciler) mergedStatefulSet(ctx context.Context, ws *corev1b
 	return sts, nil
 }
 
-// withPodTemplate merges spec.podTemplate t into the Koodam template base. main is the name of
-// the main container. If t is nil, it returns base. It refuses a reference to a Secret in
-// namespace ns that a Koodam object owns.
+// withPodTemplate merges the user template t into base. It checks only t for Secret references.
+// If t is nil, it returns base. path is the field path of t, and main is the main container name.
 func withPodTemplate(ctx context.Context, rd client.Reader, ns string, base corev1.PodTemplateSpec,
-	t *corev1beta1.PodTemplate, main string) (corev1.PodTemplateSpec, error) {
+	t *corev1beta1.PodTemplate, main string, path *field.Path) (corev1.PodTemplateSpec, error) {
 	if t == nil {
 		return base, nil
 	}
-	path := field.NewPath("spec", "podTemplate")
 	u := &podtemplate.User{Labels: t.Metadata.Labels, Annotations: t.Metadata.Annotations, Spec: t.Spec}
 	out, errs := podtemplate.Merge(base, u, main, path)
 	if len(errs) == 0 {

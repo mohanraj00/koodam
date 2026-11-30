@@ -185,6 +185,14 @@ func Validate(base corev1.PodTemplateSpec, user *User, main string, path *field.
 		if v.HostPath != nil {
 			errs = append(errs, field.Forbidden(p.Child("hostPath"), "The pod template cannot mount a host path."))
 		}
+		if v.Projected != nil {
+			for j, src := range v.Projected.Sources {
+				if src.ServiceAccountToken != nil {
+					errs = append(errs, field.Forbidden(p.Child("projected", "sources").Index(j).Child("serviceAccountToken"),
+						"The pod template cannot project a ServiceAccount token."))
+				}
+			}
+		}
 	}
 	errs = append(errs, reservedSecrets(u, spec)...)
 	return errs
