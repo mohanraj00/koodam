@@ -68,6 +68,10 @@ If the context check fails, the suite also does not uninstall the chart at the e
 
 The suite reaches the gateway with `kubectl port-forward`. It makes no LoadBalancer Service and no Ingress. At the end, it uninstalls the chart. The CRDs and the namespaces `koodam-system` and `koodam-e2e` stay until you delete the cluster.
 
+## Results
+
+- [2026-11-30, Civo, v0.7.0](results/cloud-test-civo-2026-11-30.md)
+
 ## Results template
 
 Copy this template to the results file of the test. Do not write a cloud credential, an account ID, a gateway key or a token in the results file.
