@@ -334,9 +334,11 @@ func TestQuarantinesHoldBeforeProfile(t *testing.T) {
 
 // Watch reads the Holds and the Profiles from the API server.
 func TestQuarantinesWatch(t *testing.T) {
+	p := profile(qProfile, "bound")
+	setAllowHosts(t, p, []string{"api.example.test"})
 	client := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(),
 		map[schema.GroupVersionResource]string{Holds: "HoldList", Profiles: "ProfileList"},
-		hold(qHold, holdQuarantine, targetAgent, ns, qAgent, ""), profile(qProfile, "bound"))
+		hold(qHold, holdQuarantine, targetAgent, ns, qAgent, ""), p)
 	q := NewQuarantines()
 	ctx := t.Context()
 	if err := q.Watch(ctx, client, 0); err != nil {
@@ -345,6 +347,9 @@ func TestQuarantinesWatch(t *testing.T) {
 	// The caches are in sync when Watch returns.
 	if _, ok := q.Admit(&Span{Namespace: ns, Agent: qAgent}, func() {}); ok {
 		t.Fatal("the Hold before the watch is not active")
+	}
+	if q.AllowsHost("bound", otherHost, "443") {
+		t.Fatal("the Profile host list before the watch is not active")
 	}
 	holds := client.Resource(Holds)
 	if _, err := holds.Create(ctx, hold("q-profile-hold", holdQuarantine, targetProfile, "", qProfile, ""),
@@ -361,6 +366,21 @@ func TestQuarantinesWatch(t *testing.T) {
 		t.Fatal(err)
 	}
 	eventually(t, "the delete", func() bool { _, ok := q.Admit(&Span{Namespace: "bound"}, func() {}); return ok })
+	profiles := client.Resource(Profiles)
+	p = p.DeepCopy()
+	p.SetResourceVersion("2")
+	setAllowHosts(t, p, []string{otherHost})
+	if _, err := profiles.Update(ctx, p, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the Profile update", func() bool {
+		return q.AllowsHost("bound", otherHost, "443") &&
+			!q.AllowsHost("bound", "api.example.test", "443")
+	})
+	if err := profiles.Delete(ctx, qProfile, metav1.DeleteOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the Profile delete", func() bool { return q.AllowsHost("bound", "api.example.test", "443") })
 }
 
 // withQuarantine gives the proxy pods with the identity of qAgent and the quarantine of q.

@@ -100,7 +100,7 @@ The proxy can bind each `llm` call of an App pod to a tenant. Then it accepts su
 
 - The proxy flag `--tenant-tokens` sets this. The proxy then reads the public key of the token from the status of the AppVersion of the pod. The key does not come from the pod. [tenants.md](tenants.md#the-tenant-token) has the full flow.
 - The proxy examines the signature and the end time of the token. If the token is not valid, the pod gets `403` with the typed reason in the header `Koodam-Reason`.
-- For a valid token, the proxy sets the header `x-litellm-customer-id` of the gateway call to the tenant label of the token. It removes the headers `x-litellm-customer-id` and `x-litellm-end-user-id` that the pod sent. The gateway reads these headers before each field of the body, so it counts the call for the tenant of the token.
+- For a valid token, the proxy sets the header `x-litellm-customer-id` of the gateway call to `<namespace>/<label>`, from the namespace of the App pod and the tenant label of the token. It removes the headers `x-litellm-customer-id` and `x-litellm-end-user-id` that the pod sent. The gateway reads these headers before each field of the body, so it counts the call for the tenant of the token.
 - The gateway does not get the token, and no span has the token or the tenant label.
 - A tenant label in the header must have only visible ASCII characters, with no space at its start or end.
 - A pod that is not an App pod has no tenant. With `--tenant-tokens`, the proxy sets the customer header of its `llm` calls to the reserved customer `koodam-no-tenant`.

@@ -56,6 +56,22 @@ type ProfileSpec struct {
 	// NoKeySet.
 	// +optional
 	Approval *ProfileApproval `json:"approval,omitempty"`
+
+	// Egress sets the host rules for the egress proxy in the bound namespaces.
+	// +optional
+	Egress *ProfileEgress `json:"egress,omitempty"`
+}
+
+// ProfileEgress sets the host rules for calls through the egress proxy.
+type ProfileEgress struct {
+	// AllowHosts permits exact hosts and subdomains of a name that starts with "*.".
+	// A port limits an entry to that port. An empty list permits no host. If the list
+	// is absent, the proxy applies its usual rules.
+	// The pattern checks DNS labels, IPv6 groups and the port range from 1 to 65535.
+	// +optional
+	// +kubebuilder:validation:MaxItems=64
+	// +kubebuilder:validation:items:Pattern=`^(?:(?:(?:\*\.)?(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)*[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.?|\[(?:(?:[A-Fa-f0-9]{1,4}:){7}[A-Fa-f0-9]{1,4}|::(?:[A-Fa-f0-9]{1,4}(?::[A-Fa-f0-9]{1,4}){0,6})?|[A-Fa-f0-9]{1,4}::(?:[A-Fa-f0-9]{1,4}(?::[A-Fa-f0-9]{1,4}){0,5})?|(?:[A-Fa-f0-9]{1,4}:){1}[A-Fa-f0-9]{1,4}::(?:[A-Fa-f0-9]{1,4}(?::[A-Fa-f0-9]{1,4}){0,4})?|(?:[A-Fa-f0-9]{1,4}:){2}[A-Fa-f0-9]{1,4}::(?:[A-Fa-f0-9]{1,4}(?::[A-Fa-f0-9]{1,4}){0,3})?|(?:[A-Fa-f0-9]{1,4}:){3}[A-Fa-f0-9]{1,4}::(?:[A-Fa-f0-9]{1,4}(?::[A-Fa-f0-9]{1,4}){0,2})?|(?:[A-Fa-f0-9]{1,4}:){4}[A-Fa-f0-9]{1,4}::(?:[A-Fa-f0-9]{1,4}(?::[A-Fa-f0-9]{1,4}){0,1})?|(?:[A-Fa-f0-9]{1,4}:){5}[A-Fa-f0-9]{1,4}::(?:[A-Fa-f0-9]{1,4})?|(?:[A-Fa-f0-9]{1,4}:){6}[A-Fa-f0-9]{1,4}::|(?:(?:[A-Fa-f0-9]{1,4}:){6}|::(?:[A-Fa-f0-9]{1,4}:){0,5}|[A-Fa-f0-9]{1,4}::(?:[A-Fa-f0-9]{1,4}:){0,4}|(?:[A-Fa-f0-9]{1,4}:){1}[A-Fa-f0-9]{1,4}::(?:[A-Fa-f0-9]{1,4}:){0,3}|(?:[A-Fa-f0-9]{1,4}:){2}[A-Fa-f0-9]{1,4}::(?:[A-Fa-f0-9]{1,4}:){0,2}|(?:[A-Fa-f0-9]{1,4}:){3}[A-Fa-f0-9]{1,4}::(?:[A-Fa-f0-9]{1,4}:)?|(?:[A-Fa-f0-9]{1,4}:){4}[A-Fa-f0-9]{1,4}::)(?:(?:[1-9]?[0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-5])\.){3}(?:[1-9]?[0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-5]))\])(?::(?:[1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5]))?|(?:(?:[A-Fa-f0-9]{1,4}:){7}[A-Fa-f0-9]{1,4}|::(?:[A-Fa-f0-9]{1,4}(?::[A-Fa-f0-9]{1,4}){0,6})?|[A-Fa-f0-9]{1,4}::(?:[A-Fa-f0-9]{1,4}(?::[A-Fa-f0-9]{1,4}){0,5})?|(?:[A-Fa-f0-9]{1,4}:){1}[A-Fa-f0-9]{1,4}::(?:[A-Fa-f0-9]{1,4}(?::[A-Fa-f0-9]{1,4}){0,4})?|(?:[A-Fa-f0-9]{1,4}:){2}[A-Fa-f0-9]{1,4}::(?:[A-Fa-f0-9]{1,4}(?::[A-Fa-f0-9]{1,4}){0,3})?|(?:[A-Fa-f0-9]{1,4}:){3}[A-Fa-f0-9]{1,4}::(?:[A-Fa-f0-9]{1,4}(?::[A-Fa-f0-9]{1,4}){0,2})?|(?:[A-Fa-f0-9]{1,4}:){4}[A-Fa-f0-9]{1,4}::(?:[A-Fa-f0-9]{1,4}(?::[A-Fa-f0-9]{1,4}){0,1})?|(?:[A-Fa-f0-9]{1,4}:){5}[A-Fa-f0-9]{1,4}::(?:[A-Fa-f0-9]{1,4})?|(?:[A-Fa-f0-9]{1,4}:){6}[A-Fa-f0-9]{1,4}::|(?:(?:[A-Fa-f0-9]{1,4}:){6}|::(?:[A-Fa-f0-9]{1,4}:){0,5}|[A-Fa-f0-9]{1,4}::(?:[A-Fa-f0-9]{1,4}:){0,4}|(?:[A-Fa-f0-9]{1,4}:){1}[A-Fa-f0-9]{1,4}::(?:[A-Fa-f0-9]{1,4}:){0,3}|(?:[A-Fa-f0-9]{1,4}:){2}[A-Fa-f0-9]{1,4}::(?:[A-Fa-f0-9]{1,4}:){0,2}|(?:[A-Fa-f0-9]{1,4}:){3}[A-Fa-f0-9]{1,4}::(?:[A-Fa-f0-9]{1,4}:)?|(?:[A-Fa-f0-9]{1,4}:){4}[A-Fa-f0-9]{1,4}::)(?:(?:[1-9]?[0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-5])\.){3}(?:[1-9]?[0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-5])))$`
+	AllowHosts []string `json:"allowHosts,omitzero"`
 }
 
 // ProfileApproval is the key set, the purpose and the maximum age of a signed approval record. Only

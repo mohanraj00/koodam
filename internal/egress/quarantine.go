@@ -98,11 +98,10 @@ type call struct {
 	cut  bool
 }
 
-// Quarantines has the active Quarantine Holds and the bound namespaces of each Profile. It refuses
-// each call of a pod that a quarantine matches, and it ends the open calls of a pod when its
-// quarantine starts. The Holds and the Profile status come from the API server. Only an admin
-// writes a Hold, and only the controller writes the Profile status. No data of a pod changes
-// them. Its methods are safe for concurrent use.
+// Quarantines has the active Quarantine Holds, the host rules and the bound namespaces of each
+// Profile. It refuses each call that a quarantine matches and ends open calls when a quarantine
+// starts. Only an admin writes the Holds and the host rules. Only the controller writes the
+// Profile status. Its methods are safe for concurrent use.
 type Quarantines struct {
 	// Sink receives a control span when a quarantine starts and when it ends. It can be nil.
 	Sink Sink
@@ -110,18 +109,20 @@ type Quarantines struct {
 	Now func() time.Time
 
 	// changeMu keeps Hold and Profile changes and their spans in order.
-	// Admit uses only mu. Each handler releases mu before it writes spans.
+	// Admit and AllowsHost use only mu. Each handler releases mu before it writes spans.
 	changeMu sync.Mutex
 
-	mu     sync.Mutex
-	active map[string]quarantine
-	bound  map[string][]string
-	calls  map[*call]struct{}
+	mu         sync.Mutex
+	active     map[string]quarantine
+	bound      map[string][]string
+	allowHosts map[string][]hostRule
+	calls      map[*call]struct{}
 }
 
 // NewQuarantines returns an index with no quarantine.
 func NewQuarantines() *Quarantines {
-	return &Quarantines{active: map[string]quarantine{}, bound: map[string][]string{}, calls: map[*call]struct{}{}}
+	return &Quarantines{active: map[string]quarantine{}, bound: map[string][]string{},
+		allowHosts: map[string][]hostRule{}, calls: map[*call]struct{}{}}
 }
 
 // Admit is the Quarantine function of a Proxy. If a quarantine matches the pod of the span, it
@@ -196,12 +197,13 @@ func (q *Quarantines) end(hold, user, reason string) {
 	}
 }
 
-// setProfile reads the bound namespaces of a Profile from its status. For each active quarantine
+// setProfile reads the host rules and the bound namespaces of a Profile. For each active quarantine
 // of the Profile, it writes the start span of each namespace that the index did not know. Thus a
 // Hold that the index reads before its Profile gets its start spans.
 func (q *Quarantines) setProfile(u *unstructured.Unstructured) {
 	name := u.GetName()
 	bound, _, _ := unstructured.NestedStringSlice(u.Object, "status", "boundNamespaces")
+	hosts, found, err := unstructured.NestedStringSlice(u.Object, "spec", "egress", "allowHosts")
 	q.changeMu.Lock()
 	defer q.changeMu.Unlock()
 
@@ -213,6 +215,11 @@ func (q *Quarantines) setProfile(u *unstructured.Unstructured) {
 		}
 	}
 	q.bound[name] = bound
+	if found || err != nil {
+		q.allowHosts[name] = hostRules(hosts)
+	} else {
+		delete(q.allowHosts, name)
+	}
 	var holds []quarantine
 	for _, h := range q.active {
 		if h.kind == targetProfile && h.name == name {
@@ -238,6 +245,7 @@ func (q *Quarantines) removeProfile(name string) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	delete(q.bound, name)
+	delete(q.allowHosts, name)
 }
 
 // cutLocked marks each open call that a quarantine matches, and gives the stop functions. The

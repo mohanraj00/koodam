@@ -44,6 +44,7 @@ import (
 
 	corev1beta1 "github.com/mohanraj00/koodam/api/v1beta1"
 	"github.com/mohanraj00/koodam/internal/appclaim"
+	"github.com/mohanraj00/koodam/internal/gateway"
 	"github.com/mohanraj00/koodam/test/utils"
 )
 
@@ -116,11 +117,12 @@ func (z *zoneInstall) app(tenant, zone string) (int, string) {
 	return status, reason
 }
 
-// chat sends one model call to the gateway of the install for the tenant. It gives back the
-// status and the body.
+// chat sends one model call to the gateway of the install for the tenant. The gateway customer
+// is the namespaced customer ID of the tenant in the App namespace of the install. It gives back
+// the status and the body.
 func (z *zoneInstall) chat(model, tenant string) (int, string) {
 	GinkgoHelper()
-	payload, err := json.Marshal(map[string]any{"model": model, "user": tenant, "max_tokens": 5,
+	payload, err := json.Marshal(map[string]any{"model": model, "user": gateway.TenantCustomerID(z.appsNS, tenant), "max_tokens": 5,
 		"messages": []map[string]string{{"role": "user", "content": "hello"}}})
 	Expect(err).NotTo(HaveOccurred())
 	status, _, body := answer(func() *http.Request {

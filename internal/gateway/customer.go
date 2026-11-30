@@ -32,10 +32,15 @@ import (
 	"github.com/mohanraj00/koodam/internal/tenanttoken"
 )
 
-// CustomerSpec is the gateway customer of one tenant label. The gateway counts each model call
-// that has the tenant label in its user field for this customer.
+// TenantCustomerID returns the gateway customer ID for a tenant in a namespace.
+// A namespace cannot contain a slash, so the first slash ends the namespace.
+func TenantCustomerID(namespace, tenant string) string {
+	return namespace + "/" + tenant
+}
+
+// CustomerSpec gives the limits for one gateway customer.
 type CustomerSpec struct {
-	// ID is the tenant label.
+	// ID is the opaque customer ID.
 	ID string
 	// Budget is the maximum spend of the customer in one period. 0 gives no spend limit.
 	Budget float64
@@ -66,7 +71,7 @@ var ErrCustomerNotFound = errors.New("gateway: customer not found")
 // with no tenant.
 var ErrReservedCustomer = errors.New("gateway: the customer ID is the reserved label of the calls with no tenant")
 
-// Customers is a model gateway with a customer for each tenant label.
+// Customers is a model gateway that uses opaque customer IDs.
 type Customers interface {
 	// SetCustomer makes the customer with its limits. If the customer exists, it sets the limits.
 	SetCustomer(ctx context.Context, spec CustomerSpec) error
@@ -77,8 +82,8 @@ type Customers interface {
 	DeleteCustomer(ctx context.Context, id string) error
 }
 
-// customerBudgetID is the ID of the LiteLLM budget that Koodam owns for a tenant label. The ID
-// has a hash, because a tenant label can have characters that are not safe in an ID.
+// customerBudgetID returns the ID of the budget for a customer. The hash lets the customer ID
+// contain characters that the budget ID cannot use.
 func customerBudgetID(id string) string {
 	h := sha256.Sum256([]byte(id))
 	return "kd-tenant-" + hex.EncodeToString(h[:16])
@@ -180,8 +185,8 @@ func isCustomerNotFound(data []byte) bool {
 	return body.Error.Type == "not_found" && (body.Error.Param == "end_user_id" || body.Error.Param == "user_ids")
 }
 
-// SetCustomer implements Customers. Koodam owns one LiteLLM budget for each tenant label, and
-// it changes no other budget. The customer keeps its spend when it gets this budget.
+// SetCustomer implements Customers. It sets the budget for the customer ID. The customer keeps
+// its spend when it gets this budget.
 func (l *LiteLLM) SetCustomer(ctx context.Context, s CustomerSpec) error {
 	if s.ID == "" || s.Period < time.Second || s.Budget < 0 || math.IsNaN(s.Budget) || math.IsInf(s.Budget, 0) ||
 		s.RequestsPerMinute < 0 {
@@ -221,7 +226,7 @@ func (l *LiteLLM) SetCustomer(ctx context.Context, s CustomerSpec) error {
 	switch {
 	case errors.Is(err, ErrCustomerNotFound):
 		err = l.do(ctx, http.MethodPost, "/customer/new", link, "", nil)
-		// The gateway makes a customer with no budget at the first model call of a tenant label.
+		// The first model call for a customer can make it with no budget.
 		if isStatus(err, http.StatusBadRequest) {
 			err = l.do(ctx, http.MethodPost, "/customer/update", link, "", nil)
 		}

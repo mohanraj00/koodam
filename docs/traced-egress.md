@@ -27,6 +27,14 @@ The proxy also accepts an explicit proxy call (`HTTPS_PROXY` and CONNECT) on its
 
 The proxy identifies the source pod from the source IP address, with a watch on the pods. It does not use a header from the pod for the identity. Each Agent and Workspace status has the condition `TracedEgress`. It is `True` with the reason `Proxy` if the pods use the proxy, and `False` with the reason `NoProxy` if they do not.
 
+## Host refusals
+
+If a bound Profile has an [egress host list](profiles.md#egress-host-list), the proxy checks the requested host and port before it sends the call. A Profile update or delete applies to the calls that start after the proxy receives the change.
+
+For HTTP and CONNECT, the proxy returns 403 with the text `egress denied: EgressHostNotAllowed`. For transparent TLS, the proxy closes the connection. The span has the result `denied` and the reason `EgressHostNotAllowed`.
+
+The zone and address rules also apply to hosts in the list. The proxy checks the resolved addresses on each new connection. The `/llm/` route uses its configured gateway.
+
 ## Turn it on
 
 1. Use a CNI that enforces NetworkPolicy, for example Calico, Cilium or the kindnet of kind.

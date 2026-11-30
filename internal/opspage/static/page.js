@@ -10,7 +10,7 @@ const RUN_COLUMNS = ['Namespace', 'Name', 'Phase', 'Models', 'Budget', 'Spend', 
 const BUDGET_COLUMNS = ['Namespace', 'Period', 'Period end', 'Limit', 'Spend', 'Reserved', 'Remaining', 'Waiting runs',
   'Exceeded'];
 const CONDITION_COLUMNS = ['Object', 'Type', 'Status', 'Reason', 'Message', 'Last change'];
-// The kit table of v0.7.0 gives each column the same width, so the pod table joins some fields into one cell.
+// The pod table joins some fields into one cell, so that the table stays narrow.
 const POD_COLUMNS = ['Pod', 'Pod phase', 'Pod start', 'Container', 'Ready', 'Restarts', 'State'];
 // The log tail has the last LOG_LINES lines of the run.
 const LOG_LINES = 200;

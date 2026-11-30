@@ -345,7 +345,7 @@ func TestIsPublic(t *testing.T) {
 	for s, want := range map[string]bool{
 		"93.184.215.14": true, "2606:2800:21f:cb07:6820:80da:af6b:8b2c": true,
 		"10.0.0.1": false, "172.16.0.1": false, "192.168.1.1": false, loopback: false,
-		"169.254.169.254": false, "100.64.0.1": false, "0.0.0.0": false, "0.0.0.1": false, "224.0.0.1": false,
+		metadataIP: false, "100.64.0.1": false, "0.0.0.0": false, "0.0.0.1": false, "224.0.0.1": false,
 		"::1": false, "fd00::1": false, "fe80::1": false, "::ffff:10.0.0.1": false,
 	} {
 		if got := IsPublic(netip.MustParseAddr(s)); got != want {

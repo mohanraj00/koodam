@@ -93,19 +93,48 @@ func modelCall(t *testing.T, pu *url.URL, header map[string]string) *http.Respon
 	return resp
 }
 
+type modelTransport func(*http.Request) (*http.Response, error)
+
+func (f modelTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
 func TestTenantTokenBindsTheModelCall(t *testing.T) {
+	const label, customer = "group/acme", "team-a/group/acme"
 	key := tokenKey(t, 1)
-	pu, sink, calls := tenantProxy(t, true, map[string]ed25519.PrivateKey{tenantNS + "/" + appV1: key})
-	token := tenanttoken.Sign(key, testTenant, time.Now().Add(time.Minute))
+	sink := make(chanSink, 2)
+	p := &Proxy{Gateway: &url.URL{Scheme: "https", Host: "gateway.example"}, Sink: sink,
+		Identify: func(_ *http.Request, sp *Span) error {
+			sp.Namespace, sp.App, sp.AppVersion = tenantNS, appName, appV1
+			return nil
+		},
+		TenantKey: func(namespace, version string) (ed25519.PublicKey, bool) {
+			pub, _ := key.Public().(ed25519.PublicKey)
+			return pub, namespace == tenantNS && version == appV1
+		}}
+	p.init()
+	var calls []http.Header
+	p.toGateway = modelTransport(func(r *http.Request) (*http.Response, error) {
+		calls = append(calls, r.Header.Clone())
+		return httptest.NewRecorder().Result(), nil
+	})
+	call := func(headers map[string]string) int {
+		req := httptest.NewRequest(http.MethodPost, llmMessages, strings.NewReader(`{"user":"`+victim+`"}`))
+		for k, v := range headers {
+			req.Header.Set(k, v)
+		}
+		w := httptest.NewRecorder()
+		p.ServeHTTP(w, req)
+		return w.Code
+	}
+	token := tenanttoken.Sign(key, label, time.Now().Add(time.Minute))
 	// The pod sends the token of one tenant and the customer headers of a different tenant.
-	resp := modelCall(t, pu, map[string]string{tenanttoken.Header: token,
+	status := call(map[string]string{tenanttoken.Header: token,
 		"x-litellm-customer-id": victim, "X-LiteLLM-End-User-Id": victim})
 	sp := sink.next(t)
-	if resp.StatusCode != http.StatusOK || sp.Result != ResultOK || len(*calls) != 1 {
-		t.Fatalf("status %d, span %+v, %d gateway calls", resp.StatusCode, sp, len(*calls))
+	if status != http.StatusOK || sp.Result != ResultOK || len(calls) != 1 {
+		t.Fatalf("status %d, span %+v, %d gateway calls", status, sp, len(calls))
 	}
-	got := (*calls)[0]
-	if v := got.Values(customerHeaders[0]); len(v) != 1 || v[0] != testTenant {
+	got := calls[0]
+	if v := got.Values(customerHeaders[0]); len(v) != 1 || v[0] != customer {
 		t.Errorf("The customer header of the gateway call is %q.", v)
 	}
 	if got.Get(customerHeaders[1]) != "" || got.Get(tenanttoken.Header) != "" {
@@ -113,17 +142,17 @@ func TestTenantTokenBindsTheModelCall(t *testing.T) {
 	}
 	// A Connection header that names the customer header and the token header cannot remove the
 	// header of the proxy, and it cannot remove the token before the proxy reads it.
-	resp = modelCall(t, pu, map[string]string{tenanttoken.Header: token, customerHeaders[1]: victim,
+	status = call(map[string]string{tenanttoken.Header: token, customerHeaders[1]: victim,
 		"Connection": customerHeaders[0] + ", " + tenanttoken.Header})
-	if got = (*calls)[len(*calls)-1]; resp.StatusCode != http.StatusOK || sink.next(t).Result != ResultOK ||
-		len(*calls) != 2 || got.Get(customerHeaders[0]) != testTenant || got.Get(customerHeaders[1]) != "" ||
+	if got = calls[len(calls)-1]; status != http.StatusOK || sink.next(t).Result != ResultOK ||
+		len(calls) != 2 || got.Get(customerHeaders[0]) != customer || got.Get(customerHeaders[1]) != "" ||
 		got.Get(tenanttoken.Header) != "" {
-		t.Errorf("With a Connection header: status %d, gateway call %v", resp.StatusCode, got)
+		t.Errorf("With a Connection header: status %d, gateway call %v", status, got)
 	}
 	var out bytes.Buffer
 	NewJSONSink(&out).Write(sp)
 	if strings.Contains(out.String(), token) || strings.Contains(out.String(), strings.Split(token, ".")[2]) ||
-		strings.Contains(out.String(), testTenant) {
+		strings.Contains(out.String(), label) {
 		t.Errorf("The span has the token or the tenant label: %s", out.String())
 	}
 }
