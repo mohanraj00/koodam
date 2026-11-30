@@ -61,6 +61,8 @@ To upgrade from v0.6.0 (`v1alpha1` only) to v0.7.0, follow [upgrade.md](upgrade.
 
 `make test-upgrade` runs the upgrade test from the last release on kind ([#534](https://github.com/mohanraj00/koodam/pull/534)). The test installs the v0.6.0 release, makes one `v1alpha1` object of each kind, and upgrades to the new tree with the steps of upgrade.md. `make check` runs the envtest checks of the test objects in the 2 versions.
 
+CI runs `make test-upgrade` in the job "Upgrade test on kind" for each code PR ([#586](https://github.com/mohanraj00/koodam/pull/586)).
+
 There is no downgrade procedure to a release before v0.7.0. [upgrade.md](upgrade.md#downgrade) tells why.
 
 ## The other surfaces

@@ -62,6 +62,12 @@ The gateway customer of a TenantQuota now has the ID `<namespace>/<label>`. The 
 
 If you set `apps.claimCheck.tenantToken=false`, the app sets the customer ID of each model call. In v0.6.0, the app sent the raw tenant label. After the upgrade, the gateway does not count a call with the raw label for the TenantQuota, so the limits of the TenantQuota do not apply to it. Change the app to send `<namespace>/<label>` as the `user` field at the time of the upgrade. See [tenants.md](tenants.md).
 
+## Workspace pods start again
+
+The Workspace controller sets a new ServiceAccount `workspace-<name>` in each Workspace StatefulSet. Thus each running Workspace pod starts again one time after the upgrade. The home PVC stays, so the files in the home folder stay. Close the open SSH sessions before the upgrade.
+
+The controller now refuses a pod template that refers to the Secret `koodam-login`, to a Secret name that ends with `-gateway` or `-ssh-host`, or that projects a ServiceAccount token. Before the upgrade, find such templates and change them. A Workspace with such a template keeps its last valid StatefulSet, and its status shows the reason `InvalidPodTemplate`.
+
 ## If the conversion webhook is not ready
 
 A CRD conversion has no failure policy. If the API server cannot call the webhook, it fails the request:
