@@ -1,6 +1,6 @@
 # Install a release
 
-Release: v0.6.0.
+Release: v0.7.0.
 
 This page installs the release chart and the release `koodam` CLI on your cluster. The [README quickstart](../README.md#quickstart) does the same on kind from a clean checkout, and builds the CLI from the source.
 

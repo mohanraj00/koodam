@@ -1,6 +1,6 @@
 # Koodam with Nookku
 
-Release: v0.6.0.
+Release: v0.7.0.
 
 Nookku tests an app agent. It runs as a plugin of the harness (Claude Code or Codex). Koodam gives the harness a Workspace pod on Kubernetes. This page gives the design of the 2 tools together, and the contracts between them.
 
@@ -107,7 +107,7 @@ For an Agent run, the harness is the main process of the pod. Thus for an Agent,
 **Step 2. Add a volume for the tests.** Use `spec.podTemplate` ([workspaces.md](workspaces.md)):
 
 ```yaml
-apiVersion: core.koodam.dev/v1alpha1
+apiVersion: core.koodam.dev/v1beta1
 kind: Workspace
 metadata:
   name: dev
@@ -156,7 +156,7 @@ This traffic goes direct, so it has no span. The Nookku HTTP tap records it.
 - A Workspace with a gateway key gets the alias `ws-<namespace>-<name>-<hash>`, in `status.keyAlias`.
 - A Workspace with a subscription login has no gateway key.
 - LiteLLM keeps the spend logs for each key alias. Koodam never writes the key value to a status, an event or a log. A span holds no header, no query string and no `http` path. The pod chooses only the host and the SNI ([egress-spans.md](egress-spans.md), #170).
-- A TestKey gives 1 key for each Nookku test, with the alias `tk-<testID>-<uid>`. Match the spend logs to a test by the alias. [test-keys.md](test-keys.md) has the API. Before v0.4, match by the time window and the key alias.
+- A TestKey gives 1 key for each Nookku test, with the alias `tk-<id>-<uid>`. Match the spend logs to a test by the alias. [test-keys.md](test-keys.md) has the API. Before v0.4, match by the time window and the key alias.
 
 ## Contract 6: the test key and the test folder
 

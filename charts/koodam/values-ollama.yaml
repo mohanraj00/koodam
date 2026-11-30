@@ -1,5 +1,5 @@
 # An example for an existing LiteLLM that serves a local Ollama model, as in the stage 2 spike.
-# The sample Agent (config/samples/core_v1alpha1_agent.yaml) uses the model alias "local-agent".
+# The sample Agent (config/samples/core_v1beta1_agent.yaml) uses the model alias "local-agent".
 # The LiteLLM config must have this alias. For example:
 #
 #   model_list:

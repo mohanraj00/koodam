@@ -1,6 +1,6 @@
 # Holds
 
-Release: v0.6.0.
+Release: v0.7.0.
 
 A `Hold` is an incident control on a workload. It has 2 actions:
 
@@ -14,7 +14,7 @@ A quarantine needs the [egress proxy](traced-egress.md). Without it, the Hold sh
 A Hold is cluster-scoped. Only a cluster admin writes it, so the owner of a workload cannot clear it.
 
 ```yaml
-apiVersion: core.koodam.dev/v1alpha1
+apiVersion: core.koodam.dev/v1beta1
 kind: Hold
 metadata:
   name: team-a-run-1

@@ -1,13 +1,13 @@
 # Agents
 
-Release: v0.6.0.
+Release: v0.7.0.
 
 An `Agent` is one agent run as a Kubernetes Job. The controller gives the run its credentials, and takes them back when the run ends.
 
 ## Example
 
 ```yaml
-apiVersion: core.koodam.dev/v1alpha1
+apiVersion: core.koodam.dev/v1beta1
 kind: Agent
 metadata:
   name: fix-tests

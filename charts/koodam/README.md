@@ -47,7 +47,7 @@ This chart installs the Koodam controller, the CRDs and the conversion webhook o
 6. Apply the sample Agent and examine its status:
 
    ```sh
-   kubectl apply -f config/samples/core_v1alpha1_agent.yaml
+   kubectl apply -f config/samples/core_v1beta1_agent.yaml
    kubectl get agent fix-tests -o jsonpath='{.status.phase}'
    ```
 

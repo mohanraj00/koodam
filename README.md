@@ -18,7 +18,7 @@ I run coding agents every day. On a laptop, each run needs a model key, a login 
 
 Koodam is for developers and platform teams that already run Kubernetes. A platform team controls the resources with RBAC, NetworkPolicy and GitOps. [CONSTITUTION.md](CONSTITUTION.md) has the purpose and the rules.
 
-The current release is v0.6.0. The API is `v1alpha1` and can change between tags. Status: pre-alpha.
+The current release is v0.6.0. The API is `v1alpha1` and can change between tags. [docs/compatibility.md](docs/compatibility.md) has the rules. Status: pre-alpha.
 
 ## Quickstart
 
@@ -53,7 +53,7 @@ This runs one Agent on a local kind cluster, from a clean checkout. The bundled 
    ```sh
    kubectl create namespace dev-sample
    cat > agent.yaml <<'EOF'
-   apiVersion: core.koodam.dev/v1alpha1
+   apiVersion: core.koodam.dev/v1beta1
    kind: Agent
    metadata:
      name: hello

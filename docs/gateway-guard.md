@@ -1,6 +1,6 @@
 # The gateway guard for instructions in untrusted content
 
-Release: v0.6.0.
+Release: v0.7.0.
 
 An agent reads text from documents, web pages and tools. This text can hold instructions for the model. The gateway guard is an optional hook of the bundled gateway. It examines this text in each model request and records, marks or blocks a match. This page is the design and the log line contract (v1) for the programs that read the decisions, for example Nookku.
 
@@ -99,7 +99,7 @@ The gateway writes 1 JSON line to its stdout for each new block that the guard e
 | `bytes` | number | yes | The length of the block in bytes, before the `maxBytes` limit. It is `0` for `error`. |
 | `truncated` | boolean | yes | `true` if the block is longer than `maxBytes`. The guard examined only the first `maxBytes` bytes. |
 | `namespace` | string | no | The namespace from the key metadata. |
-| `keyAlias` | string | no | The alias of the gateway key, for example `kd-<uid>`, `ws-...` or `tk-<testID>-<uid>`. It is not a credential. |
+| `keyAlias` | string | no | The alias of the gateway key, for example `kd-<uid>`, `ws-...` or `tk-<id>-<uid>`. It is not a credential. |
 | `model` | string | no | The model name of the request. |
 | `reason` | string | no | Only for `error`. The fixed code `hook-error`, not a message from the request. |
 

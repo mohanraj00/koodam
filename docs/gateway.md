@@ -1,6 +1,6 @@
 # The gateway model
 
-Release: v0.6.0.
+Release: v0.7.0.
 
 Koodam has 2 ways to run an agent:
 
@@ -106,7 +106,7 @@ Each item of `extraEnvFromSecrets` needs `name`, `secretName` and `secretKey`. T
 Set the model, the budget and the deadline in the Agent:
 
 ```yaml
-apiVersion: core.koodam.dev/v1alpha1
+apiVersion: core.koodam.dev/v1beta1
 kind: Agent
 metadata:
   name: fix-tests
