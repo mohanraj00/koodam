@@ -70,7 +70,7 @@ The suite reaches the gateway with `kubectl port-forward`. It makes no LoadBalan
 
 ## The upload limit of the port-forward
 
-On some clusters, the port-forward of the Kubernetes API closes when the upload to the pod is fast. The test of 2026-11-30 found this on a k3s cluster (`v1.35.0+k3s1`, Cilium) on Civo. Issue #594 has the evidence. The kind clusters of CI do not show it.
+On some clusters, the port-forward of the Kubernetes API closes when the upload to the pod is fast. The test of 2026-11-30 found this on a k3s cluster (`v1.35.0+k3s1`, Cilium) on Civo. [results/tunnel-upload-civo-2026-11-30.md](results/tunnel-upload-civo-2026-11-30.md) has the results and the limits of the record. The kind clusters of CI do not show it.
 
 The symptom:
 
@@ -96,7 +96,7 @@ To test a cluster, upload 20 MiB through the tunnel at the full rate:
 head -c 20971520 /dev/urandom | ssh koodam-main.dev-sample 'cat > /dev/null'
 ```
 
-If the command fails, limit the upload rate of the tunnel. `koodam tunnel --max-upload-rate RATE` limits the data from the client to the pod. `RATE` is a number of bytes for each second, with an optional suffix `K`, `M` or `G` (powers of 1024). The download has no limit. On the cluster of the test, `900K` is a safe value. To set it, run `koodam ssh setup` with the flag. The command writes the flag into the `ProxyCommand` of the host entry:
+If the command fails, limit the upload rate of the tunnel. `koodam tunnel --max-upload-rate RATE` limits the data from the client to the pod. `RATE` is a number of bytes for each second, with an optional suffix `K`, `M` or `G` (powers of 1024). The download has no limit. On the cluster of the test, a limit of about 0.9 MB for each second let the Claude desktop app connect. `900K` is near that rate. No test on that cluster used the flag. To set it, run `koodam ssh setup` with the flag. The command writes the flag into the `ProxyCommand` of the host entry:
 
 ```sh
 koodam ssh setup main -n dev-sample --max-upload-rate 900K

@@ -308,7 +308,7 @@ On some clusters, the port-forward of the Kubernetes API closes when the upload 
 - `kubectl port-forward` prints `error: lost connection to pod`.
 - An SSH client stops with `ECONNRESET` or `Connection reset` when it uploads data. The Claude desktop app cannot connect, because it uploads a server program at the full rate.
 
-A test on a k3s cluster found the limit: an upload of 1 MiB or more at the full rate closed the connection, and an upload at about 1 MB for each second passed. [cloud-test.md](cloud-test.md#the-upload-limit-of-the-port-forward) has the evidence and a test for your cluster.
+A test on a k3s cluster found the limit: an upload of 1 MiB or more at the full rate closed the connection, and an upload at about 1 MB for each second passed. [results/tunnel-upload-civo-2026-11-30.md](results/tunnel-upload-civo-2026-11-30.md) has the results. [cloud-test.md](cloud-test.md#the-upload-limit-of-the-port-forward) has a test for your cluster.
 
 The workaround is an upload rate limit in the host entry. Run the setup again with `--max-upload-rate`:
 
