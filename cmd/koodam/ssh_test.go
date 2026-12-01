@@ -58,6 +58,7 @@ func sshHome(t *testing.T) (sshPaths, *[][]string) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
+	t.Setenv("KUBECONFIG", "")
 	var calls [][]string
 	old, oldLook := runProgram, lookPath
 	t.Cleanup(func() { runProgram, lookPath = old, oldLook })

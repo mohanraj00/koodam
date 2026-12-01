@@ -228,6 +228,35 @@ func proxyArg(what, s string) (string, error) {
 	return strings.ReplaceAll(q, "%", "%%"), nil
 }
 
+// entryKubeconfig gives the kubeconfig path for the ProxyCommand. If flag is not empty, it
+// gives flag. If flag is empty and env (the KUBECONFIG value) has exactly 1 path, it gives
+// that path, made absolute, so that the entry works in a shell with no KUBECONFIG. Empty
+// list items do not count. If env has more than 1 path, it gives an empty path and true,
+// and the caller tells the user to give --kubeconfig.
+func entryKubeconfig(flag, env string) (string, bool, error) {
+	if flag != "" {
+		return flag, false, nil
+	}
+	var paths []string
+	for _, p := range filepath.SplitList(env) {
+		if p != "" {
+			paths = append(paths, p)
+		}
+	}
+	switch len(paths) {
+	case 0:
+		return "", false, nil
+	case 1:
+		abs, err := filepath.Abs(paths[0])
+		if err != nil {
+			return "", false, fmt.Errorf("make the KUBECONFIG path absolute: %w", err)
+		}
+		return abs, false, nil
+	default:
+		return "", true, nil
+	}
+}
+
 // proxyCommand gives the ProxyCommand value. It pins the kube context, and the kubeconfig if
 // kubeconfig is not empty, so that a later context change does not change the cluster.
 func proxyCommand(exe, kubeContext, kubeconfig, target string) (string, error) {
