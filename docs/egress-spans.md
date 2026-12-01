@@ -92,7 +92,7 @@ A reader must accept a kind that it does not know.
 | `TenantLabelNotASCII` | `denied` | The tenant label of the token cannot be the value of a header. |
 | `AppKeyOutOfPod` | `denied` | An `llm` call has the gateway key of an AppVersion, and the pod is not a pod of that AppVersion. |
 | `quarantined` | `denied` | A Quarantine Hold targets the pod. The proxy refused the call, or it ended an open call when the quarantine started. |
-| `EgressBytesCap` | `denied` | The egress bytes of the run on this proxy pod are at the part of the cap of the run for this pod, or more. The proxy refused the call, or it closed the open call of a run with `egressAtCap: Close`. See [Egress bytes](spend-budgets.md#egress-bytes). |
+| `EgressBytesCap` | `denied` | The egress bytes of the run on this proxy pod are at the cap that this pod applies to the run, or more. The proxy refused the call, or it closed the open call of a run with `egressAtCap: Close`. See [Egress bytes](spend-budgets.md#egress-bytes). |
 | `KeyScanLimit` | `denied` | An `llm` call has more key texts than the proxy examines, or its headers, its query and its path are together too long, or a query value has an escape that is not valid. |
 
 A reader must accept other reason text. The reason is for people, and new reasons can come in the same version.

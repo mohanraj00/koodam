@@ -426,8 +426,11 @@ func (r *AgentReconciler) egressCap(b *corev1beta1.SpendBudget, a *corev1beta1.A
 }
 
 // setEgressCap gives the agent container of the run the egress byte cap of the period budget, and
-// the action of the proxy at the cap. It first removes each value of these names from the
-// container, so only the controller sets them. A run with no cap gets no value.
+// the action of the proxy at the cap. With egressBytesPerRun, the cap is a reservation of the
+// ledger, so the proxy replicas must divide it: together they must not permit more than the cap.
+// With no egressBytesPerRun, each replica applies the full cap, as before the reservations. It
+// first removes each value of these names from the container, so only the controller sets them. A
+// run with no cap gets no value.
 func (r *AgentReconciler) setEgressCap(ctx context.Context, a *corev1beta1.Agent, pod *corev1.PodSpec) error {
 	b, err := r.spendBudget(ctx, a.Namespace)
 	if err != nil {
@@ -440,12 +443,15 @@ func (r *AgentReconciler) setEgressCap(ctx context.Context, a *corev1beta1.Agent
 			continue
 		}
 		c.Env = slices.DeleteFunc(c.Env, func(e corev1.EnvVar) bool {
-			return e.Name == egressCapEnv || e.Name == egressAtCapEnv
+			return e.Name == egressCapEnv || e.Name == egressAtCapEnv || e.Name == egressCapSplitEnv
 		})
 		if limit < 0 {
 			continue
 		}
 		c.Env = append(c.Env, corev1.EnvVar{Name: egressCapEnv, Value: strconv.FormatInt(limit, 10)})
+		if r.egressPerRun(b) > 0 {
+			c.Env = append(c.Env, corev1.EnvVar{Name: egressCapSplitEnv, Value: egressCapSplitReplicas})
+		}
 		if b.Spec.EgressAtCap == corev1beta1.EgressAtCapClose {
 			c.Env = append(c.Env, corev1.EnvVar{Name: egressAtCapEnv, Value: egressAtCapClose})
 		}

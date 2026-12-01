@@ -46,6 +46,15 @@ const (
 	egressAtCapClose = "Close"
 )
 
+// egressCapSplitEnv is the env variable of the agent container that says how the proxy replicas
+// apply the cap of the run. With the value egressCapSplitReplicas, each replica applies the cap
+// divided by the count of the replicas. With no value, each replica applies the full cap. The name
+// and the value must agree with internal/egress.
+const (
+	egressCapSplitEnv      = "KOODAM_EGRESS_CAP_SPLIT"
+	egressCapSplitReplicas = "Replicas"
+)
+
 // EgressTotals reads the egress bytes of a run from the egress proxy. If a proxy pod exists but
 // cannot answer now, RunBytes returns the sum of the other pods and a *PartialTotalsError.
 type EgressTotals interface {

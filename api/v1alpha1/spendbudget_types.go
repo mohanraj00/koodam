@@ -87,7 +87,9 @@ type PeriodLimits struct {
 	// egress byte cap of the run. A run starts only if the egress bytes of the period, the egress
 	// reservations of the active runs and this value are together not more than egressBytes. If it
 	// is absent, the ledger reserves no egress bytes, and concurrent runs can together go above
-	// egressBytes. It needs egressBytes. It must be more than zero and not more than egressBytes.
+	// egressBytes. With this field, each egress proxy replica applies the cap of a run divided by
+	// the count of the replicas. Without it, each replica applies the full cap. It needs
+	// egressBytes. It must be more than zero and not more than egressBytes.
 	// +optional
 	// +kubebuilder:validation:XValidation:rule="quantity(string(self)).isGreaterThan(quantity('0'))",message="egressBytesPerRun must be more than zero"
 	EgressBytesPerRun *resource.Quantity `json:"egressBytesPerRun,omitempty"`

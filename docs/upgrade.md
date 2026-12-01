@@ -8,20 +8,20 @@ v0.7.2 is a patch release of v0.7.0. The API stays `v1beta1`, and the storage ve
 
 ### The SpendBudget CRD
 
-The SpendBudget CRD gets the optional fields `spec.egressBytesPerRun`, `spec.egressAtCap`, `status.egressReserved` and `status.reservations[].egressBytes`, in `v1alpha1` and `v1beta1`. `helm upgrade` changes the CRD. The change adds fields only. A SpendBudget with none of the new fields keeps its behavior, but read the next item.
+The SpendBudget CRD gets the optional fields `spec.egressBytesPerRun`, `spec.egressAtCap`, `status.egressReserved` and `status.reservations[].egressBytes`, in `v1alpha1` and `v1beta1`. `helm upgrade` changes the CRD. The change adds fields only. A SpendBudget with none of the new fields keeps its ledger behavior.
 
-### The egress byte cap for each proxy pod
+### The egress proxy
 
-The chart now gives the proxy the flag `--replicas`, from `egressProxy.replicas`. Each proxy pod applies the egress byte cap of a run divided by this count. Before, each proxy pod applied the full cap, so a run could move up to 2 times its cap with 2 proxy pods.
-
-- After the upgrade, a proxy pod can refuse a connection of a run when the total of the run on all the proxy pods is between its cap divided by the count and its cap. If your runs need more bytes, raise `spec.egressBytes`.
-- Change the count of the proxy pods only with `egressProxy.replicas`. A scale of the proxy Deployment without the chart gives each proxy pod an incorrect part of the cap.
-- The proxy now counts the bytes during the copy. A new connection of a run gets the refusal while a connection of the run above the cap is still open.
+- The proxy now counts the egress bytes of a run during the copy. A new connection of a run gets the refusal while a connection of the run above the cap is still open. Before, the refusal came only after that connection ended.
+- The chart gives the proxy the new flag `--replicas`, from `egressProxy.replicas`. The flag has an effect only for a SpendBudget with `egressBytesPerRun`. With only `egressBytes`, each proxy pod applies the full cap of a run, as before.
 - The upgrade starts new proxy pods, which have no totals. The span log keeps the totals of the old pods.
 
 ### The hard egress byte limit
 
 To make the egress byte limit a hard limit, set `spec.egressBytesPerRun` and `spec.egressAtCap: Close` in the SpendBudget. [spend-budgets.md](spend-budgets.md#the-hard-limit) has the rules and the bound. The fields apply to the runs that start after the change.
+
+- With `egressBytesPerRun`, each proxy pod applies the cap of a run divided by `egressProxy.replicas`. A proxy pod can thus refuse a connection when the total of the run on all the proxy pods is between its cap divided by the count and its cap.
+- Change the count of the proxy pods only with `egressProxy.replicas`. A scale of the proxy Deployment without the chart gives each proxy pod an incorrect part of the cap.
 
 ## Upgrade to v0.7.1
 

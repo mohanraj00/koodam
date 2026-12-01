@@ -542,6 +542,9 @@ var _ = Describe("SpendBudget ledger", func() {
 		reconcileRun(ledgerRun1)
 		Expect(run(ledgerRun1).Status.Phase).To(Equal(corev1beta1.AgentRunning))
 		Expect(capEnv(ledgerJob1)).To(Equal([]string{"1000"}))
+		// With no egressBytesPerRun, each proxy replica applies the full cap, as before.
+		Expect(jobEnv(ledgerJob1, egressCapSplitEnv)).To(BeEmpty())
+		Expect(jobEnv(ledgerJob1, egressAtCapEnv)).To(BeEmpty())
 
 		By("the proxy does not answer, so the revoke fails and keeps the reservation")
 		totals.bytes[string(run(ledgerRun1).UID)] = 400
@@ -670,6 +673,8 @@ var _ = Describe("SpendBudget ledger", func() {
 		for _, job := range []string{ledgerJob1, "kd-" + ledgerRun2} {
 			Expect(capEnv(job)).To(Equal([]string{strconv.FormatInt(4*gi, 10)}))
 			Expect(jobEnv(job, egressAtCapEnv)).To(Equal([]string{egressAtCapClose}))
+			// The cap is a reservation, so each proxy replica applies only its part of the cap.
+			Expect(jobEnv(job, egressCapSplitEnv)).To(Equal([]string{egressCapSplitReplicas}))
 		}
 		b := budget()
 		Expect(b.Status.EgressReserved).To(Equal(8 * gi))
@@ -813,7 +818,8 @@ var _ = Describe("SpendBudget ledger", func() {
 		}
 		keep := corev1.EnvVar{Name: "KEEP_ME", Value: "1"}
 		pod := corev1.PodSpec{Containers: []corev1.Container{{Name: agentContainer,
-			Env: []corev1.EnvVar{{Name: egressCapEnv, Value: "999999"}, {Name: egressAtCapEnv, Value: "Refuse"}, keep}}}}
+			Env: []corev1.EnvVar{{Name: egressCapEnv, Value: "999999"}, {Name: egressAtCapEnv, Value: "Refuse"},
+				{Name: egressCapSplitEnv, Value: egressCapSplitReplicas}, keep}}}}
 		Expect(r.setEgressCap(ctx, a, &pod)).To(Succeed())
 		Expect(pod.Containers[0].Env).To(Equal([]corev1.EnvVar{keep}))
 		r.Egress = testEgress
@@ -836,6 +842,7 @@ var _ = Describe("SpendBudget ledger", func() {
 		Expect(k8sClient.Update(ctx, b)).To(Succeed())
 		Expect(r.setEgressCap(ctx, a, &pod)).To(Succeed())
 		Expect(pod.Containers[0].Env[1]).To(Equal(corev1.EnvVar{Name: egressCapEnv, Value: "700"}))
+		Expect(pod.Containers[0].Env[2]).To(Equal(corev1.EnvVar{Name: egressCapSplitEnv, Value: egressCapSplitReplicas}))
 		b = budget()
 		b.Status.EgressBytes, b.Status.EgressReserved = 300, 600
 		Expect(k8sClient.Status().Update(ctx, b)).To(Succeed())
