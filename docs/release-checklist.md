@@ -1,6 +1,6 @@
 # Release checklist
 
-Release: v0.7.0.
+Release: v0.7.1.
 
 Do these steps before the owner approves a tag. [STANDARD.md](STANDARD.md) has the approval rule for a tag.
 

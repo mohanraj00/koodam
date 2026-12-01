@@ -115,7 +115,7 @@ These rules apply to the Job:
 The controller accepts a record only if each of these is true:
 
 1. The Job completed, and the `verify` container wrote a report that parses.
-2. The exit code of `nookku gate verify` is 0 or 1.
+2. The exit code of `nookku gate verify` is 0 or 1. Only these exit codes give a record. Exit code 3 gives the reason `Inconclusive` and no record.
 3. The subject of the report is the subject that the controller computes again.
 4. The verdict agrees with the exit code: `pass` with 0, `fail` with 1.
 

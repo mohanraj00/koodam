@@ -1,6 +1,6 @@
 # The egress span contract (v2)
 
-Release: v0.7.0.
+Release: v0.7.1.
 
 The egress proxy writes 1 JSON line to its stdout for each call from an Agent pod or a Workspace pod. This line is a span. This page is the contract for the programs that read the spans, for example `koodam trace` and Nookku.
 

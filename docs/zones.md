@@ -1,6 +1,6 @@
 # Zones
 
-Release: v0.7.0.
+Release: v0.7.1.
 
 Some operators must keep the data of a tenant in one geographic zone. A zone in Koodam is a name that the operator gives to one install, for example `zone-a`. Koodam does not find the zone of a node or of a provider. The operator declares the zone of each thing, and Koodam refuses a thing with a different zone.
 

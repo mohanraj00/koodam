@@ -1,6 +1,6 @@
 # Holds
 
-Release: v0.7.0.
+Release: v0.7.1.
 
 A `Hold` is an incident control on a workload. It has 2 actions:
 

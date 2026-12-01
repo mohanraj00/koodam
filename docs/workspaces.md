@@ -1,6 +1,6 @@
 # Workspaces
 
-Release: v0.7.0.
+Release: v0.7.1.
 
 A Workspace is a long-lived pod for 1 developer. You connect to it with SSH, and you run the harnesses in `tmux`. A session stays after a disconnect.
 

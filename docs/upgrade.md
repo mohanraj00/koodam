@@ -1,10 +1,59 @@
-# Upgrade to v0.7.0
+# Upgrade
+
+This page has the upgrade steps of each release. The newest release is first.
+
+## Upgrade to v0.7.1
+
+v0.7.1 is a patch release of v0.7.0. The API stays `v1beta1`. The storage version of each CRD does not change, so you do not run `hack/migrate-storage.sh` again. If you upgrade from a release before v0.7.0, first do the steps of [Upgrade to v0.7.0](#upgrade-to-v070).
+
+Run `helm upgrade` with the chart version `0.7.1`. Read the items below before the upgrade.
+
+### The SpendBudget CRD
+
+The SpendBudget CRD gets the optional fields `spec.egressBytes` and `status.egressBytes`, in `v1alpha1` and `v1beta1`. `helm upgrade` changes the CRD. The change adds fields only. A SpendBudget with no `spec.egressBytes` works as before, and the controller does not count its egress bytes. The other CRDs do not change.
+
+### The egress byte limit
+
+To limit the egress bytes of the Agent runs of a namespace, set `spec.egressBytes` in its SpendBudget. The limit needs the egress proxy. [spend-budgets.md](spend-budgets.md) has the rules.
+
+- The limit is not a hard limit. Each proxy pod applies the cap of a run, and a connection that is open at the cap continues. [#599](https://github.com/mohanraj00/koodam/issues/599) makes it a hard limit in a later release.
+- The chart adds the totals port of the proxy, `egressProxy.totalsPort` (8082). The proxy Service does not have this port. The NetworkPolicy of the proxy permits only the controller pods to it. If your cluster has its own network policies, permit the controller pods to this port of the proxy pods.
+- The proxy ServiceAccount gets `create` on `tokenreviews`. The controller gets a projected token for the audience `koodam-egress-proxy`.
+- The proxy pods and the manager pod start again after the upgrade.
+
+### Refused pod template claims
+
+The pod template check of the Agent, the Workspace and the AppVersion refuses 2 more types of volume claim:
+
+- a claim name of the form `home-<name>-0`, also if the claim does not exist;
+- an existing PersistentVolumeClaim that a Koodam object owns or labels, for example the home claim of a different Workspace.
+
+Before the upgrade, find the templates that refer to such a claim, and change them. A Workspace with such a template keeps its last valid StatefulSet, and its status shows the reason `InvalidPodTemplate`. The controller role gets the verb `get` on `persistentvolumeclaims`.
+
+### The Workspace image
+
+The default Workspace image changes to the image of v0.7.1. Thus each running Workspace pod with no `spec.image` starts again one time after the upgrade. The home PVC stays. Close the open SSH sessions before the upgrade.
+
+The new image gives `~/.codex` mode 700 also on a volume that applies `fsGroup` ([#588](https://github.com/mohanraj00/koodam/issues/588)). A Workspace with its own `spec.image` keeps its image. It gets this fix only if its image has the script `koodam-codex-login` of v0.7.1.
+
+### Nookku 1.0.0
+
+The evidence gate and the Nookku data image pin Nookku 1.0.0. Nookku 1.0.0 has the new verdict `inconclusive` (exit code 3). For this verdict, the gate sets the condition `Evidence` to `False` with the new reason `Inconclusive`, and writes no record. The stop is final for the AppVersion. If a tool or an alert reads the reasons of the condition `Evidence`, add this reason to it. [evidence-gate.md](evidence-gate.md) has the pin and the check.
+
+### SSH entries
+
+`koodam ssh setup` writes a new form of the host entry in `~/.ssh/config.d/koodam`. An entry from v0.7.0 continues to work. Run `koodam ssh setup` again for a Workspace to get these changes in its entry:
+
+- If `--kubeconfig` is empty and `KUBECONFIG` has exactly 1 path, the entry has that path, made absolute. Thus the entry works in a shell or a desktop app with no `KUBECONFIG`. If `KUBECONFIG` has more than 1 path, give `--kubeconfig`.
+- If the port-forward of your cluster closes at a fast upload, give `--max-upload-rate`, for example `900K`. The default is no limit. [workspaces.md](workspaces.md) has the symptom and the workaround.
+
+## Upgrade to v0.7.0
 
 v0.7.0 adds the API version `core.koodam.dev/v1beta1`. The API server serves `v1alpha1` and `v1beta1`. `v1beta1` is the storage version. `v1alpha1` is deprecated: each `v1alpha1` request gets a warning.
 
 Your `v1alpha1` manifests and clients continue to work. The API server converts each object between the 2 versions.
 
-## What changes
+### What changes
 
 - **The CRDs are chart templates.** Before v0.7.0, the 7 core CRDs were in the `crds/` folder of the chart, and `helm upgrade` did not change them. From v0.7.0, `helm upgrade` changes them. `helm uninstall` keeps them.
 - **A conversion webhook.** The chart installs the Deployment `<release>-conversion` with 2 replicas. The API server calls it to convert an Agent, a Workspace or a TestKey. The other kinds have the same schema in the 2 versions, and the API server converts them with no webhook.
@@ -13,7 +62,7 @@ Your `v1alpha1` manifests and clients continue to work. The API server converts 
   - `TestKey.spec.testID` has the name `spec.testRunID`.
   - `spec.harness.plugins` of an Agent and `spec.harnesses[].plugins` of a Workspace are a set of at most 8 preset names. In `v1alpha1`, the only permitted value is `nookku`.
 
-## Step 1: adopt the CRDs
+### Step 1: adopt the CRDs
 
 Do this step one time, before `helm upgrade`, for a release that you installed before v0.7.0. It gives the 7 core CRDs to your Helm release. It changes no object and no schema.
 
@@ -33,7 +82,7 @@ If you do not do this step, the chart refuses the upgrade and names the CRD.
 
 **2 installs in one cluster:** only one install owns the CRDs and the conversion webhook. Do the step for that install. In the other install, set `conversion.enabled` to `false`.
 
-## Step 2: upgrade the chart
+### Step 2: upgrade the chart
 
 Run `helm upgrade` as usual. The chart changes the CRDs and installs the conversion webhook.
 
@@ -42,7 +91,7 @@ Run `helm upgrade` as usual. The chart changes the CRDs and installs the convers
 
 **Install with kustomize:** `config/default` now has the conversion webhook, and it gets its certificate from cert-manager. Thus cert-manager must be in the cluster before `make deploy`. `make install` applies the CRDs with no conversion webhook, because it builds `config/crd` only. Use it for a cluster that has no v1alpha1 object of an Agent, a Workspace or a TestKey. With no webhook, the API server drops `spec.testID` of a v1alpha1 TestKey. `make deploy` adds the webhook to the 3 CRDs.
 
-## Step 3: move the stored objects to v1beta1
+### Step 3: move the stored objects to v1beta1
 
 After the upgrade, the API server writes each new or changed object as `v1beta1`. An object that nobody changes stays as `v1alpha1` in the storage. The script `hack/migrate-storage.sh` writes each object again as `v1beta1`, then sets `status.storedVersions` of each CRD to `v1beta1` only.
 
@@ -56,19 +105,19 @@ hack/migrate-storage.sh
 - The script needs kubectl 1.24 or later. To use a different command, set `KUBECTL`, for example `KUBECTL="kubectl --context staging"`.
 - v0.7.0 works if you do not run the script. But do it soon: after it, the controller reads the stored objects with no conversion. The script is mandatory before the release that removes `v1alpha1`.
 
-## Gateway customers of TenantQuota
+### Gateway customers of TenantQuota
 
 The gateway customer of a TenantQuota now has the ID `<namespace>/<label>`. The controller does not move the old customer records. After the upgrade, each TenantQuota gets a new customer, and its spend and request counts of the current period start at 0. Thus each tenant can use its full limit again in the period of the upgrade. If this is not acceptable, upgrade at the start of a period. Then delete each old customer (ID = the raw tenant label) with the gateway customer delete call. See [tenants.md](tenants.md#upgrade-from-v060).
 
 If you set `apps.claimCheck.tenantToken=false`, the app sets the customer ID of each model call. In v0.6.0, the app sent the raw tenant label. After the upgrade, the gateway does not count a call with the raw label for the TenantQuota, so the limits of the TenantQuota do not apply to it. Change the app to send `<namespace>/<label>` as the `user` field at the time of the upgrade. See [tenants.md](tenants.md).
 
-## Workspace pods start again
+### Workspace pods start again
 
 The Workspace controller sets a new ServiceAccount `workspace-<name>` in each Workspace StatefulSet. Thus each running Workspace pod starts again one time after the upgrade. The home PVC stays, so the files in the home folder stay. Close the open SSH sessions before the upgrade.
 
 The controller now refuses a pod template that refers to the Secret `koodam-login`, to a Secret name that ends with `-gateway` or `-ssh-host`, or that projects a ServiceAccount token. Before the upgrade, find such templates and change them. A Workspace with such a template keeps its last valid StatefulSet, and its status shows the reason `InvalidPodTemplate`.
 
-## If the conversion webhook is not ready
+### If the conversion webhook is not ready
 
 A CRD conversion has no failure policy. If the API server cannot call the webhook, it fails the request:
 
@@ -78,7 +127,7 @@ A CRD conversion has no failure policy. If the API server cannot call the webhoo
 
 The webhook has a cap on the conversion requests in progress. A request over the cap gets HTTP 429, and the API server tries again.
 
-## The network access to the webhook
+### The network access to the webhook
 
 In the default configuration, the API server gives no client certificate to a conversion webhook. Thus the webhook cannot identify its client. It holds no data and it has no API access, but a client that can connect can use its CPU and its memory.
 
@@ -87,11 +136,11 @@ In the default configuration, the API server gives no client certificate to a co
 - **Install with kustomize:** add `from` to the ingress rule of the NetworkPolicy `conversion` in `config/manager/conversion.yaml`, or use a patch.
 - The policy has an effect only if the CNI enforces NetworkPolicy.
 
-## Downgrade
+### Downgrade
 
 A downgrade to a release before v0.7.0 is not a `helm rollback`. Helm keeps the CRDs. They keep `v1beta1` as the storage version, and 3 of them name the conversion webhook. The API server refuses the removal of `v1beta1` from a CRD while `status.storedVersions` has it. This release has no downgrade procedure. Do the upgrade in a test cluster first.
 
-## The removal of v1alpha1
+### The removal of v1alpha1
 
 | Release | `v1alpha1` |
 |---|---|
