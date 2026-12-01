@@ -354,32 +354,16 @@ To use more sessions, run `tmux` commands in the pod. sshd permits 10 sessions o
 
 ## The git identity
 
-A Workspace pod has no git identity. If you do not set one, the first `git commit` stops with `Author identity unknown`. Use one of these 2 methods:
+A Workspace pod has no git identity. If you do not set one, the first `git commit` stops with `Author identity unknown`. Run these commands one time in the pod:
 
-- **The pod template.** Set the git env on the `workspace` container in `spec.podTemplate`. The identity is the same at each pod start:
+```sh
+git config --global user.name "Dev User"
+git config --global user.email "dev@example.com"
+```
 
-  ```yaml
-  spec:
-    podTemplate:
-      spec:
-        containers:
-          - name: workspace
-            env:
-              - {name: GIT_AUTHOR_NAME, value: "Dev User"}
-              - {name: GIT_AUTHOR_EMAIL, value: "dev@example.com"}
-              - {name: GIT_COMMITTER_NAME, value: "Dev User"}
-              - {name: GIT_COMMITTER_EMAIL, value: "dev@example.com"}
-  ```
+Git writes them to `~/.gitconfig`. The home PVC keeps the file when Kubernetes makes the pod again.
 
-  A change to the pod template makes the pod again. The home PVC stays.
-- **The git config.** Run these commands one time in the pod. Git writes them to `~/.gitconfig`, and the home PVC keeps the file when Kubernetes makes the pod again:
-
-  ```sh
-  git config --global user.name "Dev User"
-  git config --global user.email "dev@example.com"
-  ```
-
-If you use the two methods, the env has priority over `~/.gitconfig`.
+Do not set `GIT_AUTHOR_NAME` or the other git env in `env` of the pod template. sshd does not give the container environment to an SSH session (see [images/workspace/README.md](../images/workspace/README.md)), thus git in the session does not get these values.
 
 ## Connect the Claude desktop app
 
@@ -415,7 +399,7 @@ If you use the two methods, the env has priority over `~/.gitconfig`.
 | `Ready=False`, `Held` or `Quarantined` | A [Hold](holds.md) stopped or quarantined the Workspace. |
 | `GatewayKey=False`, `RenewFailed` | The controller cannot renew the gateway key. |
 | `Harnesses=False`, `NoInstallerImage` | The controller has no installer image. The pod has no harness. |
-| `git commit` in the pod stops with `Author identity unknown` | The pod has no git identity. Set it in the pod template or in `~/.gitconfig` (see [The git identity](#the-git-identity)). |
+| `git commit` in the pod stops with `Author identity unknown` | The pod has no git identity. Set it in `~/.gitconfig` (see [The git identity](#the-git-identity)). |
 | `Ready=False`, `PodNotReady`, and the log of the init container `harness-<name>` has `EOF` after a vendor URL | Usually, the Profile host list does not permit the host. The egress proxy closes a TLS connection to a host that is not on the list, thus the installer gets only `EOF`. The installer error names the host and the port to permit. Add the host to `spec.egress.allowHosts` (see [The harnesses](#the-harnesses)). |
 
 The API server refuses an image in `spec.image` and in the pod template together, and `model` with `models`. `koodam ssh` stops with `no SSH entry for Workspace NS/NAME` before `koodam ssh setup`.
