@@ -68,6 +68,44 @@ If the context check fails, the suite also does not uninstall the chart at the e
 
 The suite reaches the gateway with `kubectl port-forward`. It makes no LoadBalancer Service and no Ingress. At the end, it uninstalls the chart. The CRDs and the namespaces `koodam-system` and `koodam-e2e` stay until you delete the cluster.
 
+## The upload limit of the port-forward
+
+On some clusters, the port-forward of the Kubernetes API closes when the upload to the pod is fast. The test of 2026-11-30 found this on a k3s cluster (`v1.35.0+k3s1`, Cilium) on Civo. Issue #594 has the evidence. The kind clusters of CI do not show it.
+
+The symptom:
+
+- `kubectl port-forward` prints `error: lost connection to pod`.
+- An SSH client through `koodam tunnel` stops with `ECONNRESET` or `Connection reset`. The Claude desktop app cannot connect, because it uploads a server program at the full rate.
+- The sshd log in the pod shows `Connection closed by 127.0.0.1`.
+
+The limit on that cluster, for data from the client to the pod:
+
+| Upload | Result |
+|---|---|
+| 512 KiB or less, full rate | pass |
+| 1 MiB or more, full rate | The connection closes. |
+| 8 MiB and 20 MiB at about 1 MB for each second | pass |
+| 40 MiB at 2 MB for each second | 1 of 2 runs fails. |
+| 20 MiB download, full rate | pass |
+
+`kubectl port-forward` fails in the same way with WebSocket and with SPDY. Thus the cause is in the port-forward path of the cluster, not in sshd and not in `koodam tunnel`. The cause is not known. One possible cause is the tunnel between the k3s server and the k3s agent, but the test did not prove this.
+
+To test a cluster, upload 20 MiB through the tunnel at the full rate:
+
+```sh
+head -c 20971520 /dev/urandom | ssh koodam-main.dev-sample 'cat > /dev/null'
+```
+
+If the command fails, limit the upload rate of the tunnel. `koodam tunnel --max-upload-rate RATE` limits the data from the client to the pod. `RATE` is a number of bytes for each second, with an optional suffix `K`, `M` or `G` (powers of 1024). The download has no limit. On the cluster of the test, `900K` is a safe value. To set it, add the flag to the `ProxyCommand` line of the host entry in `~/.ssh/config.d/koodam`, before the target:
+
+```text
+ProxyCommand '/usr/local/bin/koodam' --context 'my-context' tunnel --max-upload-rate 900K dev-sample/main
+```
+
+Then do the upload test again. Record the result in the results file.
+
+The spec "uploads data through koodam tunnel with an upload rate limit" in `test/e2e/workspace_test.go` runs on kind. It shows that the tunnel with the limit moves all the data at the set rate. It does not show the drop.
+
 ## Results
 
 - [2026-11-30, Civo, v0.7.0](results/cloud-test-civo-2026-11-30.md). Run 1 used v0.7.0 as released: 2 specs passed, check 2 failed because `~/.codex` had mode `2700` (#588), and check 3 was skipped. Run 2 used a local test change that was not committed. In run 2, checks 2 and 3 passed.
@@ -95,6 +133,7 @@ Kubernetes version:
 | Node architecture (amd64 or arm64) | |
 | RBAC of the cloud login (cluster admin or a narrower role) | |
 | CNI, and NetworkPolicy enforcement (yes or no) | |
+| 20 MiB upload through `koodam tunnel` at the full rate (pass, or fail and the `--max-upload-rate` value that passes) | |
 | Cost (from the provider bill, with its date) | |
 
 Notes:

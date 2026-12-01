@@ -52,7 +52,7 @@ For `koodam logs` and `run --wait`, you need `get` on jobs, `list` on pods and `
 | `koodam ssh doctor [WORKSPACE]` | Find the usual faults of the SSH connection. |
 | `koodam ssh WORKSPACE` | Connect with SSH and attach to the tmux session `main`. |
 | `koodam ssh remove WORKSPACE` | Remove the host entry and the host key. `--key` also removes your public key from the Workspace. |
-| `koodam tunnel NAMESPACE/WORKSPACE` | Connect stdin and stdout to port 2222 of the pod. OpenSSH uses it as a `ProxyCommand`. The argument gives the namespace, so the command does not use `-n`. |
+| `koodam tunnel NAMESPACE/WORKSPACE` | Connect stdin and stdout to port 2222 of the pod. OpenSSH uses it as a `ProxyCommand`. The argument gives the namespace, so the command does not use `-n`. `--max-upload-rate RATE` limits the data from the client to the pod, for a cluster that closes the port-forward at a fast upload ([cloud-test.md](cloud-test.md#the-upload-limit-of-the-port-forward)). `RATE` is in bytes for each second, with an optional suffix `K`, `M` or `G` (powers of 1024), for example `900K`. |
 | `koodam usage WORKSPACE` | Show the tokens and the projected API cost of the harness sessions. |
 
 [workspaces.md](workspaces.md) has the steps for these commands. The RBAC:
@@ -124,5 +124,6 @@ The command runs a fixed script in the pod over the SSH entry of `koodam ssh set
 | `no SSH entry for Workspace NS/NAME: run koodam ssh setup NAME` | `koodam ssh` before the setup. |
 | `pod NS/POD is PHASE, not Running` | `koodam tunnel` to a Workspace with no running pod. |
 | `the API server denied the port-forward (HTTP 403)` | Your account has no `create` on pods/portforward. |
+| `--max-upload-rate must be a number of bytes for each second` | The value of `--max-upload-rate` is not digits with an optional suffix `K`, `M` or `G`. |
 | `no egress proxy pod in the namespace NS; set --proxy-namespace` | `koodam trace` found no proxy. |
 | `found no global files: use --claude-md, --agents-md or --skills` | `koodam profile push` found nothing to push. |

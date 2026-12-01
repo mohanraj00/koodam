@@ -23,6 +23,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -73,11 +74,11 @@ var _ = Describe("Workspaces", Ordered, Label("workspace"), func() {
 		marker string
 	)
 
-	// sshFrom runs command in the Workspace with the files in dev/.ssh: the host entry of koodam
-	// ssh setup, the known hosts and the client key. dev is the HOME of 1 developer. It returns
-	// stdout and stderr. OpenSSH expands ~ with the passwd home, not HOME, so the options give the
-	// paths. The ssh agent gives no key.
-	sshFrom := func(dev, command string) (string, string, error) {
+	// sshIn runs command in the Workspace with the files in dev/.ssh: the host entry of koodam
+	// ssh setup, the known hosts and the client key. dev is the HOME of 1 developer. stdin is the
+	// stdin of ssh. It returns stdout and stderr. OpenSSH expands ~ with the passwd home, not
+	// HOME, so the options give the paths. The ssh agent gives no key.
+	sshIn := func(dev, command string, stdin io.Reader) (string, string, error) {
 		c, cancel := context.WithTimeout(ctx, time.Minute)
 		defer cancel()
 		dir := filepath.Join(dev, ".ssh")
@@ -90,11 +91,13 @@ var _ = Describe("Workspaces", Ordered, Label("workspace"), func() {
 		var out, errOut bytes.Buffer
 		// For a duplicate key in Env, exec uses the last value.
 		cmd.Env, cmd.Stdout, cmd.Stderr = append(env[:len(env):len(env)], "HOME="+dev), &out, io.MultiWriter(GinkgoWriter, &errOut)
+		cmd.Stdin = stdin
 		cmd.WaitDelay = 5 * time.Second
 		_, _ = fmt.Fprintf(GinkgoWriter, "ssh: %q\n", command)
 		err := cmd.Run()
 		return out.String(), errOut.String(), err
 	}
+	sshFrom := func(dev, command string) (string, string, error) { return sshIn(dev, command, nil) }
 	// ssh runs command in the Workspace as the first developer. It returns stdout.
 	ssh := func(command string) (string, error) {
 		out, _, err := sshFrom(home, command)
@@ -258,6 +261,56 @@ var _ = Describe("Workspaces", Ordered, Label("workspace"), func() {
 		Expect(err).NotTo(HaveOccurred(), "The first developer cannot connect after the refusal.")
 		Expect(k8s.Get(ctx, client.ObjectKeyFromObject(ws), ws)).To(Succeed())
 		Expect(ws.Spec.SSHPublicKeys).To(HaveLen(1), "The Workspace has a second key.")
+	})
+
+	// A kind cluster does not close the port-forward at a fast upload. Thus this spec does not
+	// show that the limit prevents the drop. It shows that the tunnel with --max-upload-rate
+	// moves all the data, and that the limit controls the rate. It uses the Workspace of the
+	// first spec.
+	It("uploads data through koodam tunnel with an upload rate limit", func() {
+		waitPhase(ws, corev1beta1.WorkspaceRunning)
+		dir := filepath.Join(home, ".ssh")
+		entry, err := os.ReadFile(filepath.Join(dir, "config.d", "koodam"))
+		Expect(err).NotTo(HaveOccurred(), "koodam ssh setup did not run for the first developer.")
+
+		By("making a HOME with the same key and a host entry that has --max-upload-rate")
+		limited, err := os.MkdirTemp("", "koodam-e2e-home-rate-")
+		Expect(err).NotTo(HaveOccurred())
+		DeferCleanup(os.RemoveAll, limited)
+		to := filepath.Join(limited, ".ssh")
+		Expect(os.MkdirAll(filepath.Join(to, "config.d"), 0o700)).To(Succeed())
+		for _, name := range []string{"koodam_ed25519", "koodam_known_hosts"} {
+			b, err := os.ReadFile(filepath.Join(dir, name))
+			Expect(err).NotTo(HaveOccurred())
+			Expect(os.WriteFile(filepath.Join(to, name), b, 0o600)).To(Succeed())
+		}
+		const (
+			target = " tunnel " + wsNS + "/" + wsName
+			idLine = "IdentityFile ~/.ssh/koodam_ed25519"
+			// rate is the value of the flag: 512 KiB for each second.
+			rate = 512 << 10
+			size = 4 << 20
+		)
+		Expect(string(entry)).To(ContainSubstring(target))
+		Expect(string(entry)).To(ContainSubstring(idLine))
+		text := strings.ReplaceAll(string(entry), target, " tunnel --max-upload-rate 512K "+wsNS+"/"+wsName)
+		text = strings.ReplaceAll(text, idLine, "IdentityFile "+filepath.Join(to, "koodam_ed25519"))
+		Expect(os.WriteFile(filepath.Join(to, "config.d", "koodam"), []byte(text), 0o600)).To(Succeed())
+
+		By("uploading 4 MiB through the tunnel and comparing the SHA-256 in the Workspace")
+		data := make([]byte, size)
+		_, err = rand.Read(data)
+		Expect(err).NotTo(HaveOccurred())
+		sum := sha256.Sum256(data)
+		start := time.Now()
+		out, _, err := sshIn(limited, "sha256sum", bytes.NewReader(data))
+		took := time.Since(start)
+		Expect(err).NotTo(HaveOccurred(), "The upload through the tunnel with the limit failed.")
+		Expect(out).To(HavePrefix(hex.EncodeToString(sum[:])+" "), "The Workspace did not get the same data.")
+		// With no limit, kind moves 4 MiB in less than 1 second. At the limit, the data takes
+		// 8 seconds. The minimum is 6 seconds, so that the spec does not depend on small changes.
+		Expect(took).To(BeNumerically(">=", time.Duration(size/rate-2)*time.Second),
+			"The upload was faster than the limit permits.")
 	})
 
 	It("blocks the key at a suspend, stops the pod and keeps the PVC", func() {
