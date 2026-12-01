@@ -153,10 +153,12 @@ type Span struct {
 	RunBytes int64  `json:"runBytes,omitempty"`
 
 	// runCap is the egress byte cap of the run, if capped is true. closeAtCap is true if the proxy
-	// closes the open connections of the run at the cap. Identify sets them.
+	// closes the open connections of the run at the cap. splitCap is true if each proxy replica
+	// applies only its part of the cap. Identify sets them.
 	runCap     int64
 	capped     bool
 	closeAtCap bool
+	splitCap   bool
 	// conn is the count of the call in the meter. Meter.Open sets it.
 	conn *runConn
 }

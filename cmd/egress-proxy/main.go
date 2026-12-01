@@ -130,7 +130,8 @@ func run() error {
 	totalsAudience := flag.String("totals-audience", egress.TotalsAudience,
 		"the audience that the token of a totals request must have")
 	replicas := flag.Int("replicas", 1,
-		"the count of the proxy replicas. Each replica applies the egress byte cap of a run divided by this count")
+		"the count of the proxy replicas. For a run that divides its egress byte cap between the replicas, "+
+			"each replica applies the cap divided by this count")
 	flag.Parse()
 	if *totalsListen != "" && (*totalsUser == "" || *totalsAudience == "") {
 		return errors.New("--totals-listen needs --totals-user and --totals-audience")
