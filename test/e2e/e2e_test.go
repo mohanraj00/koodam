@@ -285,6 +285,11 @@ func sampleAgent(name, script string) *corev1beta1.Agent {
 	a := &corev1beta1.Agent{}
 	Expect(yaml.NewYAMLOrJSONDecoder(f, 4096).Decode(a)).To(Succeed())
 	a.Name, a.Namespace = name, runNS
+	// The external mode deletes the Agents of the run at the end of the suite. See deleteRunAgents.
+	if a.Labels == nil {
+		a.Labels = map[string]string{}
+	}
+	a.Labels[utils.RunLabel] = runID
 	a.Spec.Image, a.Spec.Model = curlImage, mockModel
 	a.Spec.Command = []string{"sh", "-c", script}
 	return a
