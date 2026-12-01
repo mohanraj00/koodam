@@ -66,6 +66,19 @@ func parseRate(s string) (int64, error) {
 	return n * mult, nil
 }
 
+// formatRate gives a rate in the format of parseRate, with the largest suffix that is exact.
+func formatRate(rate int64) string {
+	for _, u := range []struct {
+		mult   int64
+		suffix string
+	}{{1 << 30, "G"}, {1 << 20, "M"}, {1 << 10, "K"}} {
+		if rate >= u.mult && rate%u.mult == 0 {
+			return strconv.FormatInt(rate/u.mult, 10) + u.suffix
+		}
+	}
+	return strconv.FormatInt(rate, 10)
+}
+
 // bucket is a token bucket. One token is 1 byte. The bucket fills at rate tokens for each
 // second, up to burst tokens. It is not safe for concurrent use.
 type bucket struct {

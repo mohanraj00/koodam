@@ -96,15 +96,15 @@ To test a cluster, upload 20 MiB through the tunnel at the full rate:
 head -c 20971520 /dev/urandom | ssh koodam-main.dev-sample 'cat > /dev/null'
 ```
 
-If the command fails, limit the upload rate of the tunnel. `koodam tunnel --max-upload-rate RATE` limits the data from the client to the pod. `RATE` is a number of bytes for each second, with an optional suffix `K`, `M` or `G` (powers of 1024). The download has no limit. On the cluster of the test, `900K` is a safe value. To set it, add the flag to the `ProxyCommand` line of the host entry in `~/.ssh/config.d/koodam`, before the target:
+If the command fails, limit the upload rate of the tunnel. `koodam tunnel --max-upload-rate RATE` limits the data from the client to the pod. `RATE` is a number of bytes for each second, with an optional suffix `K`, `M` or `G` (powers of 1024). The download has no limit. On the cluster of the test, `900K` is a safe value. To set it, run `koodam ssh setup` with the flag. The command writes the flag into the `ProxyCommand` of the host entry:
 
-```text
-ProxyCommand '/usr/local/bin/koodam' --context 'my-context' tunnel --max-upload-rate 900K dev-sample/main
+```sh
+koodam ssh setup main -n dev-sample --max-upload-rate 900K
 ```
 
 Then do the upload test again. Record the result in the results file.
 
-The spec "uploads data through koodam tunnel with an upload rate limit" in `test/e2e/workspace_test.go` runs on kind. It shows that the tunnel with the limit moves all the data at the set rate. It does not show the drop.
+The spec "uploads data through koodam tunnel with an upload rate limit" in `test/e2e/workspace_test.go` runs on kind. It shows that `koodam ssh setup` writes the limit, and that the tunnel with the limit moves all the data at the set rate. It does not show the drop.
 
 ## Results
 

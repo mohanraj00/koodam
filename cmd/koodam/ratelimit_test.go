@@ -21,6 +21,9 @@ import (
 	"context"
 	"errors"
 	"io"
+	"io/fs"
+	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -28,6 +31,8 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	kubefake "k8s.io/client-go/kubernetes/fake"
 	"k8s.io/streaming/pkg/httpstream"
+
+	corev1beta1 "github.com/mohanraj00/koodam/api/v1beta1"
 )
 
 // fakeClock is a clock for a bucket. sleep moves the time and records the wait.
@@ -71,6 +76,67 @@ func TestParseRate(t *testing.T) {
 		}
 		if !strings.HasPrefix(err.Error(), "--max-upload-rate ") || strings.ContainsRune(err.Error(), '\x1b') {
 			t.Errorf("%q: error %q does not name the flag, or shows the value", in, err)
+		}
+	}
+}
+
+// TestFormatRate checks that parseRate reads each value that formatRate writes.
+func TestFormatRate(t *testing.T) {
+	for rate, want := range map[int64]string{1: "1", 1000: "1000", 1 << 10: "1K", 900 << 10: "900K",
+		1500 << 10: "1500K", 2 << 20: "2M", 3 << 30: "3G", maxRate: "1024G", 1<<20 + 1: "1048577"} {
+		got := formatRate(rate)
+		if back, err := parseRate(got); got != want || err != nil || back != rate {
+			t.Errorf("%d: got %q, which parses to %d, %v; want %q", rate, got, back, err, want)
+		}
+	}
+}
+
+// TestProxyCommandUploadRate checks the position and the format of the flag in the ProxyCommand.
+func TestProxyCommandUploadRate(t *testing.T) {
+	if onWindows {
+		t.Skip("Windows uses double quotes")
+	}
+	got, err := proxyCommand(binKoodam, "kind", "/k.yaml", "a/main", 900<<10)
+	want := `'/bin/koodam' --context 'kind' --kubeconfig '/k.yaml' tunnel --max-upload-rate 900K a/main`
+	if err != nil || got != want {
+		t.Errorf("proxyCommand: got %s, %v\nwant %s", got, err, want)
+	}
+}
+
+// TestSSHSetupUploadRate checks that koodam ssh setup writes --max-upload-rate into the host
+// entry, that a setup with no flag removes it, and that a bad value changes nothing.
+func TestSSHSetupUploadRate(t *testing.T) {
+	p, _ := sshHome(t)
+	t.Setenv("KUBECONFIG", "")
+	kube := newKube(t, nil, testWorkspace(hostKey, corev1beta1.WorkspaceRunning))
+	e := &env{kube: kube, namespace: testNS, context: "kind-rate"}
+	target := testNS + "/" + wsName
+
+	out, err := runSSHEnv(e, "", "ssh", "setup", wsName, "--yes", "--max-upload-rate", "nine")
+	if err == nil || !strings.Contains(out+err.Error(), "--max-upload-rate must be a number") {
+		t.Fatalf("setup with a bad rate: err %v\n%s", err, out)
+	}
+	if _, statErr := os.Stat(p.hostFile()); !errors.Is(statErr, fs.ErrNotExist) {
+		t.Fatalf("setup with a bad rate wrote the host file: %v", statErr)
+	}
+
+	if out, err := runSSHEnv(e, "", "ssh", "setup", wsName, "--yes", "--max-upload-rate", "921600"); err != nil {
+		t.Fatalf("setup with a rate: %v\n%s", err, out)
+	}
+	wantAll(t, read(t, p.hostFile()), " --context 'kind-rate' tunnel --max-upload-rate 900K "+target+"\n")
+	// The host file with the flag gives the same entry to the other commands.
+	if targets, err := readEntries(p.hostFile()); err != nil || !slices.Contains(targets, target) {
+		t.Errorf("readEntries: %v, %v, want %s", targets, err, target)
+	}
+
+	for _, args := range [][]string{{"--max-upload-rate", "0"}, {}} {
+		if out, err := runSSHEnv(e, "", append([]string{"ssh", "setup", wsName, "--yes"}, args...)...); err != nil {
+			t.Fatalf("setup %v: %v\n%s", args, err, out)
+		}
+		host := read(t, p.hostFile())
+		wantAll(t, host, " --context 'kind-rate' tunnel "+target+"\n")
+		if strings.Contains(host, "--max-upload-rate") {
+			t.Errorf("setup %v kept the limit:\n%s", args, host)
 		}
 	}
 }

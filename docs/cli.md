@@ -47,7 +47,7 @@ For `koodam logs` and `run --wait`, you need `get` on jobs, `list` on pods and `
 
 | Command | Description |
 |---|---|
-| `koodam ssh setup WORKSPACE` | Configure the SSH connection. `-y` adds the `Include` line with no question. |
+| `koodam ssh setup WORKSPACE` | Configure the SSH connection. `-y` adds the `Include` line with no question. `--max-upload-rate RATE` writes the upload limit of `koodam tunnel` into the host entry. |
 | `koodam ssh test WORKSPACE` | Connect and show the versions of `tmux`, `git` and the harnesses. |
 | `koodam ssh doctor [WORKSPACE]` | Find the usual faults of the SSH connection. |
 | `koodam ssh WORKSPACE` | Connect with SSH and attach to the tmux session `main`. |

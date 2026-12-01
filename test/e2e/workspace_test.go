@@ -264,38 +264,41 @@ var _ = Describe("Workspaces", Ordered, Label("workspace"), func() {
 	})
 
 	// A kind cluster does not close the port-forward at a fast upload. Thus this spec does not
-	// show that the limit prevents the drop. It shows that the tunnel with --max-upload-rate
-	// moves all the data, and that the limit controls the rate. It uses the Workspace of the
-	// first spec.
+	// show that the limit prevents the drop. It shows that koodam ssh setup writes the limit,
+	// that the tunnel with --max-upload-rate moves all the data, and that the limit controls the
+	// rate. It uses the Workspace of the first spec.
 	It("uploads data through koodam tunnel with an upload rate limit", func() {
 		waitPhase(ws, corev1beta1.WorkspaceRunning)
-		dir := filepath.Join(home, ".ssh")
-		entry, err := os.ReadFile(filepath.Join(dir, "config.d", "koodam"))
-		Expect(err).NotTo(HaveOccurred(), "koodam ssh setup did not run for the first developer.")
+		const (
+			// rate is the value of the flag 512K: 512 KiB for each second.
+			rate = 512 << 10
+			size = 4 << 20
+		)
 
-		By("making a HOME with the same key and a host entry that has --max-upload-rate")
+		By("making a HOME with the key of the first developer")
+		// The key is the same, so koodam ssh setup adds no key to the Workspace. The setup
+		// changes only the files of this HOME. The other specs keep the entry with no limit.
 		limited, err := os.MkdirTemp("", "koodam-e2e-home-rate-")
 		Expect(err).NotTo(HaveOccurred())
 		DeferCleanup(os.RemoveAll, limited)
 		to := filepath.Join(limited, ".ssh")
-		Expect(os.MkdirAll(filepath.Join(to, "config.d"), 0o700)).To(Succeed())
-		for _, name := range []string{"koodam_ed25519", "koodam_known_hosts"} {
-			b, err := os.ReadFile(filepath.Join(dir, name))
+		Expect(os.MkdirAll(to, 0o700)).To(Succeed())
+		for _, name := range []string{"koodam_ed25519", "koodam_ed25519.pub"} {
+			b, err := os.ReadFile(filepath.Join(home, ".ssh", name))
 			Expect(err).NotTo(HaveOccurred())
 			Expect(os.WriteFile(filepath.Join(to, name), b, 0o600)).To(Succeed())
 		}
-		const (
-			target = " tunnel " + wsNS + "/" + wsName
-			idLine = "IdentityFile ~/.ssh/koodam_ed25519"
-			// rate is the value of the flag: 512 KiB for each second.
-			rate = 512 << 10
-			size = 4 << 20
-		)
-		Expect(string(entry)).To(ContainSubstring(target))
-		Expect(string(entry)).To(ContainSubstring(idLine))
-		text := strings.ReplaceAll(string(entry), target, " tunnel --max-upload-rate 512K "+wsNS+"/"+wsName)
-		text = strings.ReplaceAll(text, idLine, "IdentityFile "+filepath.Join(to, "koodam_ed25519"))
-		Expect(os.WriteFile(filepath.Join(to, "config.d", "koodam"), []byte(text), 0o600)).To(Succeed())
+
+		By("running koodam ssh setup with --max-upload-rate in that HOME")
+		cmd := exec.Command(koodam, "-n", wsNS, "ssh", "setup", wsName, "--yes", "--max-upload-rate", "512K")
+		cmd.Env = append(env[:len(env):len(env)], "HOME="+limited)
+		setupOut, err := cmd.CombinedOutput()
+		Expect(err).NotTo(HaveOccurred(), string(setupOut))
+		entry, err := os.ReadFile(filepath.Join(to, "config.d", "koodam"))
+		Expect(err).NotTo(HaveOccurred())
+		Expect(string(entry)).To(ContainSubstring(" tunnel --max-upload-rate 512K " + wsNS + "/" + wsName))
+		Expect(k8s.Get(ctx, client.ObjectKeyFromObject(ws), ws)).To(Succeed())
+		Expect(ws.Spec.SSHPublicKeys).To(HaveLen(1), "koodam ssh setup added the key a second time.")
 
 		By("uploading 4 MiB through the tunnel and comparing the SHA-256 in the Workspace")
 		data := make([]byte, size)
@@ -307,8 +310,8 @@ var _ = Describe("Workspaces", Ordered, Label("workspace"), func() {
 		took := time.Since(start)
 		Expect(err).NotTo(HaveOccurred(), "The upload through the tunnel with the limit failed.")
 		Expect(out).To(HavePrefix(hex.EncodeToString(sum[:])+" "), "The Workspace did not get the same data.")
-		// With no limit, kind moves 4 MiB in less than 1 second. At the limit, the data takes
-		// 8 seconds. The minimum is 6 seconds, so that the spec does not depend on small changes.
+		// At the limit, the data takes 8 seconds. The minimum is 6 seconds, so that the spec does
+		// not depend on small changes of the time.
 		Expect(took).To(BeNumerically(">=", time.Duration(size/rate-2)*time.Second),
 			"The upload was faster than the limit permits.")
 	})

@@ -301,6 +301,25 @@ The `ProxyCommand` pins the kube context. It also pins the kubeconfig file if th
 3. If `KUBECONFIG` has more than 1 path, the entry has no kubeconfig path, and the command prints a warning. The entry then works only in a shell with the same `KUBECONFIG`. Run the command again with `--kubeconfig` to pin 1 file.
 4. If you give no `--kubeconfig` and no `KUBECONFIG`, the entry has no kubeconfig path. The tunnel reads `~/.kube/config`.
 
+## Limit the upload rate
+
+On some clusters, the port-forward of the Kubernetes API closes when the upload to the pod is fast. The download is not a problem. The symptom:
+
+- `kubectl port-forward` prints `error: lost connection to pod`.
+- An SSH client stops with `ECONNRESET` or `Connection reset` when it uploads data. The Claude desktop app cannot connect, because it uploads a server program at the full rate.
+
+A test on a k3s cluster found the limit: an upload of 1 MiB or more at the full rate closed the connection, and an upload at about 1 MB for each second passed. [cloud-test.md](cloud-test.md#the-upload-limit-of-the-port-forward) has the evidence and a test for your cluster.
+
+The workaround is an upload rate limit in the host entry. Run the setup again with `--max-upload-rate`:
+
+```sh
+koodam ssh setup main -n dev-sample --max-upload-rate 900K
+```
+
+The value is a number of bytes for each second, with an optional suffix `K`, `M` or `G` (powers of 1024). The command writes `koodam tunnel --max-upload-rate 900K <namespace>/<workspace>` into the `ProxyCommand`. Each SSH client that uses the host entry then has the limit. The limit applies only to the data from your computer to the pod.
+
+Each setup writes the entry again. A setup with no `--max-upload-rate` removes the limit. Thus give the flag each time that you run the setup for this Workspace.
+
 ## Use tmux
 
 `koodam ssh` always attaches to the session `main`. Start the harness in tmux. If the connection stops, the harness continues in the pod. To attach to the same session again, run `koodam ssh main -n dev-sample`.
