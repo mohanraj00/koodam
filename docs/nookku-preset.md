@@ -1,6 +1,6 @@
 # Nookku preset
 
-Release: v0.7.0.
+Release: v0.7.1.
 
 Koodam gives the pod the pinned Nookku files and a test folder. It does not load the plugin in a harness.
 

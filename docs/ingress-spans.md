@@ -1,6 +1,6 @@
 # The ingress span contract (v1)
 
-Release: v0.7.0.
+Release: v0.7.1.
 
 The ingress proxy (#147) writes 1 JSON line to its stdout for each completed handler call. This line is an ingress span. This page is the contract for the programs that read ingress spans. It is separate from the [egress span contract](egress-spans.md). Ingress spans do not change a field, a meaning or a reader of egress v2.
 

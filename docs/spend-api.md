@@ -1,6 +1,6 @@
 # Spend API
 
-Release: v0.7.0.
+Release: v0.7.1.
 
 The spend API joins Agent data from Kubernetes with spend from LiteLLM. Its public contract is under
 `/v1`. Send GET or HEAD. Other methods get status 405. HEAD gives the same status and no body.

@@ -1,6 +1,6 @@
 # The koodam CLI
 
-Release: v0.7.0.
+Release: v0.7.1.
 
 `koodam` uses your kubeconfig and your RBAC. These flags apply to each command, as in `kubectl`:
 

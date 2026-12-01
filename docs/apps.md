@@ -1,6 +1,6 @@
 # Apps
 
-Release: v0.7.0.
+Release: v0.7.1.
 
 An `App` is an application that serves clients. Each `AppVersion` of the App is a Deployment and a Service, with its own gateway key. The API is `v1beta1`, and the App parts are off by default.
 
