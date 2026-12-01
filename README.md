@@ -96,6 +96,7 @@ This runs one Agent on a local kind cluster, from a clean checkout. The bundled 
 | [Apps](docs/apps.md) | `App` and `AppVersion`: versions, weights, the gate and key rotation |
 | [Holds](docs/holds.md) | `Hold`: stop or quarantine a workload |
 | [Spend budgets](docs/spend-budgets.md) | `SpendBudget`: a spend limit for each day or month |
+| [Batch runs](docs/batch-runs.md) | A batch run as an Agent, with the egress proxy, the zone rule and a spend budget |
 | [Tenants](docs/tenants.md) | `TenantQuota`: a quota and a rate limit for each tenant of an App |
 | [The CLI](docs/cli.md) | Each `koodam` command |
 | [Spend API](docs/spend-api.md) | The runs, the spend and the budgets over HTTP |
