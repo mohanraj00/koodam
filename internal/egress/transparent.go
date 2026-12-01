@@ -126,6 +126,12 @@ func (p *Proxy) transparentTLS(ctx context.Context, client net.Conn) {
 		sp.Result, sp.Reason = ResultDenied, ReasonQuarantined
 		return
 	}
+	// This deferred call runs before the span write, so that the span has the run total.
+	defer p.Meter.Add(&sp)
+	if !p.Meter.Admit(&sp) {
+		sp.Result, sp.Reason = ResultDenied, ReasonEgressBytesCap
+		return
+	}
 	defer context.AfterFunc(ctx, func() { _ = client.Close() })()
 	if !slices.Contains(orDefault(p.ConnectPorts, "443"), port) {
 		sp.Result, sp.Reason = ResultDenied, reasonPort

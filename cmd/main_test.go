@@ -330,3 +330,31 @@ func TestLoadTenantDefaults(t *testing.T) {
 		}
 	}
 }
+
+func TestEgressTotalsReader(t *testing.T) {
+	ok := controller.EgressProxy{IP: "10.96.0.53", Port: 3128, ClusterDomain: "cluster.local",
+		Namespace: "koodam-system", PodLabels: map[string]string{"app": "proxy"}}
+	if r, err := egressTotalsReader(nil, ok, 0, ""); r != nil || err != nil {
+		t.Fatalf("port 0 gives %v, %v", r, err)
+	}
+	r, err := egressTotalsReader(nil, ok, 8082, "/token")
+	if p, isProxy := r.(controller.ProxyTotals); err != nil || !isProxy || p.Port != 8082 || p.TokenFile != "/token" ||
+		p.Namespace != ok.Namespace {
+		t.Fatalf("got %#v, %v", r, err)
+	}
+	bad := map[string]func(*controller.EgressProxy, *int, *string){
+		"a port out of range": func(_ *controller.EgressProxy, p *int, _ *string) { *p = 70000 },
+		"no token file":       func(_ *controller.EgressProxy, _ *int, f *string) { *f = "" },
+		"no proxy IP":         func(e *controller.EgressProxy, _ *int, _ *string) { e.IP = "" },
+		"no proxy pod labels": func(e *controller.EgressProxy, _ *int, _ *string) { e.PodLabels = nil },
+		"a proxy that is bad": func(e *controller.EgressProxy, _ *int, _ *string) { e.IP = "fd00::53" },
+		"no proxy namespace":  func(e *controller.EgressProxy, _ *int, _ *string) { e.Namespace = "" },
+	}
+	for name, change := range bad {
+		e, port, file := ok, 8082, "/token"
+		change(&e, &port, &file)
+		if r, err := egressTotalsReader(nil, e, port, file); err == nil || r != nil {
+			t.Errorf("%s: got %v, %v, want an error", name, r, err)
+		}
+	}
+}

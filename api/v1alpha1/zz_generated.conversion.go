@@ -2362,6 +2362,7 @@ func Convert_v1beta1_NookkuGate_To_v1alpha1_NookkuGate(in *v1beta1.NookkuGate, o
 func autoConvert_v1alpha1_PeriodLimits_To_v1beta1_PeriodLimits(in *PeriodLimits, out *v1beta1.PeriodLimits, s conversion.Scope) error {
 	out.Period = v1beta1.SpendPeriod(in.Period)
 	out.Spend = in.Spend
+	out.EgressBytes = in.EgressBytes
 	return nil
 }
 
@@ -2373,6 +2374,7 @@ func Convert_v1alpha1_PeriodLimits_To_v1beta1_PeriodLimits(in *PeriodLimits, out
 func autoConvert_v1beta1_PeriodLimits_To_v1alpha1_PeriodLimits(in *v1beta1.PeriodLimits, out *PeriodLimits, s conversion.Scope) error {
 	out.Period = SpendPeriod(in.Period)
 	out.Spend = in.Spend
+	out.EgressBytes = in.EgressBytes
 	return nil
 }
 
@@ -2733,6 +2735,7 @@ func autoConvert_v1alpha1_SpendBudgetStatus_To_v1beta1_SpendBudgetStatus(in *Spe
 	out.PeriodEnd = in.PeriodEnd
 	out.Spend = in.Spend
 	out.Reserved = in.Reserved
+	out.EgressBytes = in.EgressBytes
 	if in.Reservations != nil {
 		in, out := &in.Reservations, &out.Reservations
 		*out = make([]v1beta1.SpendReservation, len(*in))
@@ -2760,6 +2763,7 @@ func autoConvert_v1beta1_SpendBudgetStatus_To_v1alpha1_SpendBudgetStatus(in *v1b
 	out.PeriodEnd = in.PeriodEnd
 	out.Spend = in.Spend
 	out.Reserved = in.Reserved
+	out.EgressBytes = in.EgressBytes
 	if in.Reservations != nil {
 		in, out := &in.Reservations, &out.Reservations
 		*out = make([]SpendReservation, len(*in))

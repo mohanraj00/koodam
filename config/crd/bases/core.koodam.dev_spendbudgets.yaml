@@ -63,6 +63,22 @@ spec:
           spec:
             description: spec defines the desired state of SpendBudget
             properties:
+              egressBytes:
+                anyOf:
+                - type: integer
+                - type: string
+                description: |-
+                  EgressBytes is the maximum of egress bytes in one period. The egress proxy counts the bytes
+                  in the two directions of each egress connection of a run. The model calls to the gateway do
+                  not count. A run starts only if the egress bytes of the period are less than the limit. The
+                  run gets the remaining bytes of the period as its cap. The proxy refuses each new connection
+                  of a run at its cap, and the open connections continue. If it is absent, there is no egress
+                  limit. The limit needs the egress proxy.
+                pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                x-kubernetes-int-or-string: true
+                x-kubernetes-validations:
+                - message: egressBytes must be more than zero
+                  rule: quantity(string(self)).isGreaterThan(quantity('0'))
               period:
                 default: Day
                 description: |-
@@ -151,6 +167,14 @@ spec:
                 x-kubernetes-list-map-keys:
                 - type
                 x-kubernetes-list-type: map
+              egressBytes:
+                description: |-
+                  EgressBytes is the count of the egress bytes of the runs that started in the current period
+                  and ended. The controller reads the count of each run from the egress proxy when it revokes
+                  the run. Only a SpendBudget with spec.egressBytes counts the egress bytes.
+                format: int64
+                minimum: 0
+                type: integer
               observedTime:
                 description: ObservedTime is the time when the controller last wrote
                   a change of the status.
@@ -273,6 +297,22 @@ spec:
           spec:
             description: spec defines the desired state of SpendBudget
             properties:
+              egressBytes:
+                anyOf:
+                - type: integer
+                - type: string
+                description: |-
+                  EgressBytes is the maximum of egress bytes in one period. The egress proxy counts the bytes
+                  in the two directions of each egress connection of a run. The model calls to the gateway do
+                  not count. A run starts only if the egress bytes of the period are less than the limit. The
+                  run gets the remaining bytes of the period as its cap. The proxy refuses each new connection
+                  of a run at its cap, and the open connections continue. If it is absent, there is no egress
+                  limit. The limit needs the egress proxy.
+                pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                x-kubernetes-int-or-string: true
+                x-kubernetes-validations:
+                - message: egressBytes must be more than zero
+                  rule: quantity(string(self)).isGreaterThan(quantity('0'))
               period:
                 default: Day
                 description: |-
@@ -361,6 +401,14 @@ spec:
                 x-kubernetes-list-map-keys:
                 - type
                 x-kubernetes-list-type: map
+              egressBytes:
+                description: |-
+                  EgressBytes is the count of the egress bytes of the runs that started in the current period
+                  and ended. The controller reads the count of each run from the egress proxy when it revokes
+                  the run. Only a SpendBudget with spec.egressBytes counts the egress bytes.
+                format: int64
+                minimum: 0
+                type: integer
               observedTime:
                 description: ObservedTime is the time when the controller last wrote
                   a change of the status.

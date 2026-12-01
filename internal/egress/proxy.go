@@ -147,6 +147,14 @@ type Span struct {
 	Zone string `json:"zone,omitempty"`
 	// By is the user that started or released a quarantine. Only a control span has it.
 	By string `json:"by,omitempty"`
+	// RunID is the run ID of an Agent pod, from the env of its agent container. RunBytes is the
+	// egress byte total of the run on this proxy after the call. A model call does not count.
+	RunID    string `json:"runID,omitempty"`
+	RunBytes int64  `json:"runBytes,omitempty"`
+
+	// runCap is the egress byte cap of the run, if capped is true. Identify sets them.
+	runCap int64
+	capped bool
 }
 
 // Sink receives each span. Write must be safe for concurrent use.
@@ -216,6 +224,9 @@ type Proxy struct {
 	// denied and the reason quarantined. If Quarantine is nil, there is no quarantine. See
 	// Quarantines.Admit.
 	Quarantine func(sp *Span, stop func()) (done func() bool, ok bool)
+	// Meter counts the egress bytes of each Agent run, and refuses a new connection of a run at its
+	// cap. A model call to the gateway does not count. If Meter is nil, there is no count.
+	Meter *RunMeter
 
 	once      sync.Once
 	direct    http.RoundTripper
@@ -284,6 +295,13 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			p.deny(w, &sp, ReasonQuarantined)
 		}
 		r = r.WithContext(ctx)
+	}
+	if sp.Result == "" && sp.Kind != KindLLM {
+		// This deferred call runs before the span write, so that the span has the run total.
+		defer p.Meter.Add(&sp)
+		if !p.Meter.Admit(&sp) {
+			p.deny(w, &sp, ReasonEgressBytesCap)
+		}
 	}
 	if sp.Result == "" {
 		switch {

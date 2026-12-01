@@ -204,6 +204,10 @@ egressProxy:
   dns:
     clusterDNS: kube-dns.kube-system.svc.cluster.local:53
     clusterDomain: cluster.local
+  # The private port of the egress byte totals of the runs. Only the controller can read them: the
+  # proxy accepts only a token of the controller ServiceAccount for the proxy audience. The
+  # controller reads the total of a run at the revoke, for a SpendBudget with egressBytes.
+  totalsPort: 8082
   replicas: 2
   resources:
     limits:

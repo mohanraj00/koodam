@@ -106,6 +106,9 @@ type AgentReconciler struct {
 	GatewayURL string
 	// Egress sends the egress of the run pods through the egress proxy.
 	Egress EgressProxy
+	// EgressTotals reads the egress bytes of a run from the egress proxy at the revoke. If it is
+	// nil, the ledger of a SpendBudget with egressBytes counts no egress bytes.
+	EgressTotals EgressTotals
 	// Grace is added to deadlineSeconds to give the key TTL.
 	Grace time.Duration
 	// InstallerImage has /harness-install. The run pod uses it as an init container if the Agent
@@ -428,6 +431,14 @@ func (r *AgentReconciler) admit(ctx context.Context, a *corev1beta1.Agent) (bool
 	return false, r.waitForBudget(ctx, a, after, msg)
 }
 
+// admitRun admits the run with admit. Then it gives the pod the egress byte cap of the run.
+func (r *AgentReconciler) admitRun(ctx context.Context, a *corev1beta1.Agent, pod *corev1.PodSpec) (bool, error) {
+	if done, err := r.admit(ctx, a); err != nil || done {
+		return done, err
+	}
+	return false, r.setEgressCap(ctx, a, pod)
+}
+
 func (r *AgentReconciler) provision(ctx context.Context, a *corev1beta1.Agent) error {
 	log := logf.FromContext(ctx)
 	msg, reason := invalid(a), reasonInvalid
@@ -466,7 +477,7 @@ func (r *AgentReconciler) provision(ctx context.Context, a *corev1beta1.Agent) e
 		})
 		return r.fail(ctx, a, corev1beta1.AgentFailed, reason)
 	}
-	if done, err := r.admit(ctx, a); err != nil || done {
+	if done, err := r.admitRun(ctx, a, &job.Spec.Template.Spec); err != nil || done {
 		return err
 	}
 	// The Secret comes first. A retry after a crash finds the key value in it.

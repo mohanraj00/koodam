@@ -25,6 +25,7 @@ import (
 
 	"k8s.io/apimachinery/pkg/api/apitesting/fuzzer"
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metafuzzer "k8s.io/apimachinery/pkg/apis/meta/fuzzer"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -146,7 +147,6 @@ func FuzzApp(f *testing.F)            { fuzzKind[App, corev1beta1.App](f) }
 func FuzzAppVersion(f *testing.F)     { fuzzKind[AppVersion, corev1beta1.AppVersion](f) }
 func FuzzApprovalRecord(f *testing.F) { fuzzKind[ApprovalRecord, corev1beta1.ApprovalRecord](f) }
 func FuzzHold(f *testing.F)           { fuzzKind[Hold, corev1beta1.Hold](f) }
-func FuzzSpendBudget(f *testing.F)    { fuzzKind[SpendBudget, corev1beta1.SpendBudget](f) }
 func FuzzTenantQuota(f *testing.F)    { fuzzKind[TenantQuota, corev1beta1.TenantQuota](f) }
 func FuzzTestKey(f *testing.F)        { fuzzKind[TestKey, corev1beta1.TestKey](f) }
 func FuzzWorkspace(f *testing.F)      { fuzzKind[Workspace, corev1beta1.Workspace](f) }
@@ -167,6 +167,24 @@ func FuzzProfile(f *testing.F) {
 				spoke.Spec.Egress = &ProfileEgress{AllowHosts: hosts}
 				hub.Spec.Egress = &corev1beta1.ProfileEgress{AllowHosts: hosts}
 			}
+		})
+	})
+}
+
+// FuzzSpendBudget sets egressBytes in the 2 versions, or leaves it out.
+func FuzzSpendBudget(f *testing.F) {
+	for seed := range int64(seeds) {
+		f.Add(seed, int64(0), false)
+	}
+	f.Add(int64(0), int64(1)<<40, true)
+	f.Fuzz(func(t *testing.T, seed, n int64, set bool) {
+		roundTrip(t, seed, func(spoke *SpendBudget, hub *corev1beta1.SpendBudget) {
+			spoke.Spec.EgressBytes, hub.Spec.EgressBytes = nil, nil
+			if set {
+				spoke.Spec.EgressBytes = resource.NewQuantity(n, resource.BinarySI)
+				hub.Spec.EgressBytes = resource.NewQuantity(n, resource.BinarySI)
+			}
+			spoke.Status.EgressBytes, hub.Status.EgressBytes = n, n
 		})
 	})
 }

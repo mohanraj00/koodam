@@ -18,11 +18,14 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -158,12 +161,15 @@ func (r *AgentReconciler) roll(ctx context.Context, b *corev1beta1.SpendBudget, 
 		rebuild = !oldStart.Equal(s.PeriodStart.Time) || !oldEnd.Equal(s.PeriodEnd.Time)
 	}
 	var kept resource.Quantity
+	var keptEgress int64
 	if s.PeriodStart != nil && s.PeriodEnd != nil && s.PeriodStart.Before(&metav1.Time{Time: end}) &&
 		start.Before(s.PeriodEnd.Time) {
 		kept = quantity(s.Spend)
+		// The Agents do not have their egress bytes, so a rebuild cannot count them.
+		keptEgress = s.EgressBytes
 	}
 	s.PeriodStart, s.PeriodEnd = &metav1.Time{Time: start}, &metav1.Time{Time: end}
-	s.Spend, s.Reserved, s.Reservations = "0", "0", nil
+	s.Spend, s.Reserved, s.Reservations, s.EgressBytes = "0", "0", nil, keptEgress
 	meta.SetStatusCondition(&s.Conditions, metav1.Condition{Type: corev1beta1.SpendBudgetReady,
 		Status: metav1.ConditionTrue, Reason: "PeriodStarted", ObservedGeneration: b.Generation,
 		Message: "The ledger counts the Agent runs that start in the period."})
@@ -290,6 +296,9 @@ func (r *AgentReconciler) reserve(ctx context.Context, a *corev1beta1.Agent) (ti
 			decimal(reserved), decimal(budget), decimal(limit), b.Name, end)
 	case len(b.Status.Reservations) >= maxReservations:
 		msg = fmt.Sprintf("The SpendBudget %s has the maximum of %d active runs.", b.Name, maxReservations)
+	case r.egressCap(b) == 0:
+		msg = fmt.Sprintf("The egress bytes %d of the period are at the limit %d of the SpendBudget %s. The "+
+			"period ends at %s.", b.Status.EgressBytes, b.Spec.EgressBytes.Value(), b.Name, end)
 	}
 	count := len(slices.DeleteFunc(waiting, func(o corev1beta1.Agent) bool { return o.UID == a.UID }))
 	// The condition message is the same for each waiting run. A message for each run would change
@@ -343,10 +352,42 @@ func (r *AgentReconciler) waitForBudget(ctx context.Context, a *corev1beta1.Agen
 	return budgetWait{after: after}
 }
 
+// egressCap is the egress byte cap of a new run: the remaining egress bytes of the period. It is -1
+// if the run has no cap: the SpendBudget has no egressBytes, or the controller has no egress proxy.
+func (r *AgentReconciler) egressCap(b *corev1beta1.SpendBudget) int64 {
+	if b == nil || b.Spec.EgressBytes == nil || r.Egress.IP == "" {
+		return -1
+	}
+	return max(b.Spec.EgressBytes.Value()-b.Status.EgressBytes, 0)
+}
+
+// setEgressCap gives the agent container of the run the egress byte cap of the period budget. It
+// first removes each value of the name from the container, so only the controller sets the cap.
+// A run with no cap gets no value.
+func (r *AgentReconciler) setEgressCap(ctx context.Context, a *corev1beta1.Agent, pod *corev1.PodSpec) error {
+	b, err := r.spendBudget(ctx, a.Namespace)
+	if err != nil {
+		return err
+	}
+	limit := r.egressCap(b)
+	for i := range pod.Containers {
+		c := &pod.Containers[i]
+		if c.Name != agentContainer {
+			continue
+		}
+		c.Env = slices.DeleteFunc(c.Env, func(e corev1.EnvVar) bool { return e.Name == egressCapEnv })
+		if limit >= 0 {
+			c.Env = append(c.Env, corev1.EnvVar{Name: egressCapEnv, Value: strconv.FormatInt(limit, 10)})
+		}
+	}
+	return nil
+}
+
 // settle moves a run from reserved to spend, with the settled spend of the run. If the spend did not
 // settle, the usage can be low, so settle counts the full run budget: the gateway stops the run at
 // that budget. It does nothing if the ledger has no reservation for the run, for example after the
-// end of the period.
+// end of the period. If the SpendBudget has egressBytes, settle also adds the egress bytes of the
+// run from the egress proxy. If the proxy does not answer, settle fails and the revoke tries again.
 func (r *AgentReconciler) settle(ctx context.Context, a *corev1beta1.Agent) error {
 	b, err := r.spendBudget(ctx, a.Namespace)
 	if b == nil || err != nil {
@@ -373,8 +414,51 @@ func (r *AgentReconciler) settle(ctx context.Context, a *corev1beta1.Agent) erro
 	spend := quantity(b.Status.Spend)
 	spend.Add(used)
 	b.Status.Spend, b.Status.Reserved = decimal(spend), decimal(reserved)
+	if b.Spec.EgressBytes != nil && r.EgressTotals != nil {
+		// The key is blocked and the run pods stopped. A connection that is open at this read
+		// does not count in the ledger. The span log of the proxy has it.
+		n, err := r.runEgressBytes(ctx, a)
+		if err != nil {
+			return err
+		}
+		b.Status.EgressBytes += n
+	}
 	b.Status.Reservations = slices.Delete(b.Status.Reservations, i, i+1)
 	return r.writeLedger(ctx, b, before, r.now())
+}
+
+// egressTotalsWait is the time after the end of a run that settle waits for the proxy pods that are
+// not ready. After it, settle counts the totals of the ready proxy pods only.
+const egressTotalsWait = 5 * time.Minute
+
+// reasonEgressTotalsPartial is the reason of the event of a run whose egress bytes in the ledger do
+// not include the totals of the proxy pods that were not ready.
+const reasonEgressTotalsPartial = "EgressTotalsPartial"
+
+// runEgressBytes reads the egress bytes of the run from the proxy. If a proxy pod is not ready, it
+// returns the error until egressTotalsWait after the end of the run. The end is completedAt, or
+// revokedAt if the Job has no end time. The revoke sets revokedAt before settle. After the wait, it
+// returns the totals of the ready proxy pods and records a Warning event.
+func (r *AgentReconciler) runEgressBytes(ctx context.Context, a *corev1beta1.Agent) (int64, error) {
+	n, err := r.EgressTotals.RunBytes(ctx, string(a.UID))
+	var partial *PartialTotalsError
+	if !errors.As(err, &partial) {
+		return n, err
+	}
+	end := a.Status.CompletedAt
+	if end == nil {
+		end = a.Status.RevokedAt
+	}
+	if end != nil && r.now().Before(end.Add(egressTotalsWait)) {
+		return 0, err
+	}
+	if r.Recorder != nil {
+		r.Recorder.Eventf(a, nil, corev1.EventTypeWarning, reasonEgressTotalsPartial, "Settle", "%s",
+			eventNote(fmt.Sprintf("The egress bytes of the run in the SpendBudget do not include the "+
+				"proxy pods %s, because they were not ready for %s after the end of the run.",
+				strings.Join(partial.Pods, ", "), egressTotalsWait)))
+	}
+	return n, nil
 }
 
 // reasonKeyBeforeLedger is the reason for a run that got its key hash from a version before the

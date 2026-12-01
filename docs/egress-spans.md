@@ -34,6 +34,8 @@ The egress proxy writes 1 JSON line to its stdout for each call from an Agent po
 | `agent` | string | no | The value of the pod label `koodam.dev/agent`. |
 | `workspace` | string | no | The value of the pod label `koodam.dev/workspace`. |
 | `run` | string | no | The value of the pod label `koodam.dev/run`. |
+| `runID` | string | no | The run ID of an Agent run pod, which is the UID of the Agent. Not for a Workspace or App pod. |
+| `runBytes` | number | no | The egress bytes of the run on this proxy pod after the call, in the 2 directions. Not for an `llm` call. A restart of the proxy sets the count to 0. |
 | `user` | string | no | The value of the pod label `koodam.dev/user`, or `unknown`. |
 | `app` | string | no | The value of the pod label `koodam.dev/app`. Only for an App pod. |
 | `appVersion` | string | no | The value of the pod label `koodam.dev/app-version`. Only for an App pod. |
@@ -90,6 +92,7 @@ A reader must accept a kind that it does not know.
 | `TenantLabelNotASCII` | `denied` | The tenant label of the token cannot be the value of a header. |
 | `AppKeyOutOfPod` | `denied` | An `llm` call has the gateway key of an AppVersion, and the pod is not a pod of that AppVersion. |
 | `quarantined` | `denied` | A Quarantine Hold targets the pod. The proxy refused the call, or it ended an open call when the quarantine started. |
+| `EgressBytesCap` | `denied` | The egress bytes of the run on this proxy pod are at the cap of the run or more. See [Egress bytes](spend-budgets.md#egress-bytes). |
 | `KeyScanLimit` | `denied` | An `llm` call has more key texts than the proxy examines, or its headers, its query and its path are together too long, or a query value has an escape that is not valid. |
 
 A reader must accept other reason text. The reason is for people, and new reasons can come in the same version.
@@ -133,6 +136,7 @@ This is only the span part of #183. The full App wiring in production, default-d
 - A span with no `v` field is version 1. The proxy of v0.3 before #168 wrote no `v`.
 - Version 2 (#170) replaced `claimedRun` and `claimedUser` with `claimed`, and removed `path` from `http` spans.
 - The kind `control`, the results `quarantined` and `released`, and the field `by` (#185) came in version 2.
+- The fields `runID` and `runBytes` and the reason `EgressBytesCap` (#197) came in version 2.
 
 ## Traffic with no span
 

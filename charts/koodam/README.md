@@ -244,6 +244,7 @@ connects in the pod network namespace. These connections work with an empty `ssh
 | `egressProxy.enabled` | `false` | Send the egress of the Agent and Workspace pods through the egress proxy, with a span for each call. See [Traced egress](../../docs/traced-egress.md). |
 | `egressProxy.clusterIP` | empty | A free IPv4 ClusterIP in the Service range. The pods use it as their DNS server and their proxy. It is necessary if `enabled` is `true`. |
 | `egressProxy.port` | `3128` | The proxy port, for CONNECT, the explicit proxy and the `/llm` route to the gateway. |
+| `egressProxy.totalsPort` | `8082` | The private port where the controller reads the egress bytes of a run. The Service does not have it. The proxy NetworkPolicy permits only the controller pods to it. See [Egress bytes](../../docs/spend-budgets.md#egress-bytes). |
 | `egressProxy.httpPorts`, `.connectPorts` | `["80"]`, `["443"]` | The permitted ports for plain HTTP and for CONNECT. Each list must have items. |
 | `egressProxy.dns.clusterDNS`, `.clusterDomain` | `kube-dns.kube-system.svc.cluster.local:53`, `cluster.local` | The proxy sends a name in `clusterDomain` to `clusterDNS`, and answers each other name with `clusterIP`. |
 | `egressProxy.replicas` | `2` | The number of proxy pods. |

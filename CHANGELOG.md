@@ -8,6 +8,15 @@ This file records the changes for each Koodam version. The newest version is fir
 
 - Pin Nookku 1.0.0 in `internal/evidence/nookku.pin`, with the plugin hashes of the tag `v1.0.0` in `images/nookku/plugin.sha256`, including the new files `hook-hashes.json` and `hooks/register.test.ts`. The seam test adds the gate case `outside_failure_retried` of 1.0.0, and `seam_case.py` writes the key `outside_failures`. The report parser does not accept the new verdict `inconclusive` (exit code 3), so the gate does not pass for it.
 
+### Spend budgets
+
+- Add the optional limit `spec.egressBytes` and the field `status.egressBytes` to the SpendBudget, in `v1alpha1` and `v1beta1`. With no `egressBytes`, the ledger does not change ([#197](https://github.com/mohanraj00/koodam/issues/197)).
+- The egress proxy counts the bytes of each Agent run in the 2 directions. At the cap of the run, it refuses each new connection of the run with the reason `EgressBytesCap`. The open connections continue.
+- The controller reads the total of a run from the private totals port of each proxy pod at the revoke, and adds it to the period. If a proxy pod is not ready, the revoke tries again for 5 minutes after the end of the run. Then the controller counts the ready proxy pods and records the Warning event `EgressTotalsPartial`. The new chart value is `egressProxy.totalsPort` (8082).
+- A proxy pod keeps the total of a run while a pod of the run exists, and for 24 hours after the last pod of the run ends.
+- The proxy ServiceAccount gets `create` on `tokenreviews`, to check the token of the controller on the totals port. The controller gets a projected token for the audience `koodam-egress-proxy`.
+- Spans get the fields `runID` and `runBytes`. The span version stays 2.
+
 ### Workspaces
 
 - The Workspace gives `~/.codex` mode 700 also on volumes that apply fsGroup ([#588](https://github.com/mohanraj00/koodam/issues/588)).

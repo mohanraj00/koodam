@@ -81,7 +81,29 @@ var _ = Describe("SpendBudget CRD", func() {
 			"spend must be more than zero"),
 		Entry("a spend limit below 0", func(b *corev1beta1.SpendBudget) { b.Spec.Spend = resource.MustParse("-1") },
 			"spend must be more than zero"),
+		Entry("an egress bytes limit of 0", func(b *corev1beta1.SpendBudget) {
+			q := resource.MustParse("0")
+			b.Spec.EgressBytes = &q
+		}, "egressBytes must be more than zero"),
+		Entry("an egress bytes limit below 0", func(b *corev1beta1.SpendBudget) {
+			q := resource.MustParse("-1Gi")
+			b.Spec.EgressBytes = &q
+		}, "egressBytes must be more than zero"),
 	)
+
+	It("accepts an egress bytes limit and keeps the egress bytes in the status", func() {
+		b := newBudget(func(b *corev1beta1.SpendBudget) {
+			q := resource.MustParse("10Gi")
+			b.Spec.EgressBytes = &q
+		})
+		Expect(create(b)).To(Succeed())
+		b.Status.Spend, b.Status.Reserved, b.Status.EgressBytes = "0", "0", 1024
+		Expect(k8sClient.Status().Update(ctx, b)).To(Succeed())
+		got := &corev1beta1.SpendBudget{}
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(b), got)).To(Succeed())
+		Expect(got.Spec.EgressBytes.Value()).To(Equal(int64(10) << 30))
+		Expect(got.Status.EgressBytes).To(Equal(int64(1024)))
+	})
 
 	It("keeps the ledger in the status subresource", func() {
 		b := newBudget(nil)

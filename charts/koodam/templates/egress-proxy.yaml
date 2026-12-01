@@ -130,6 +130,34 @@ subjects:
   name: {{ $name }}
   namespace: {{ .Release.Namespace }}
 ---
+{{- /* The proxy checks the token of a totals request with a TokenReview. It accepts only a token
+of the controller ServiceAccount for the proxy audience. */}}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ $name }}-tokenreview
+  labels:
+    {{- include "koodam.labels" . | nindent 4 }}
+rules:
+- apiGroups: ["authentication.k8s.io"]
+  resources: ["tokenreviews"]
+  verbs: ["create"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ $name }}-tokenreview
+  labels:
+    {{- include "koodam.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ $name }}-tokenreview
+subjects:
+- kind: ServiceAccount
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+---
 apiVersion: v1
 kind: Service
 metadata:
@@ -209,6 +237,10 @@ spec:
         - "--cluster-domain={{ $ep.dns.clusterDomain }}"
         - --tls-listen=:8443
         - --http-listen=:8080
+        # The Service does not have the totals port. The controller reads each proxy pod.
+        - "--totals-listen=:{{ int $ep.totalsPort }}"
+        - "--totals-user=system:serviceaccount:{{ .Release.Namespace }}:{{ include "koodam.serviceAccountName" . }}"
+        - --totals-audience=koodam-egress-proxy
         {{- with $namespaces }}
         - "--namespaces={{ join "," . }}"
         {{- end }}
@@ -244,6 +276,9 @@ spec:
           protocol: TCP
         - containerPort: 8081
           name: health
+          protocol: TCP
+        - containerPort: {{ int $ep.totalsPort }}
+          name: totals
           protocol: TCP
         securityContext:
           readOnlyRootFilesystem: true
@@ -327,6 +362,14 @@ spec:
   - ports:
     - protocol: TCP
       port: 8081
+  # Only the controller pods can read the egress byte totals of the runs.
+  - from:
+    - podSelector:
+        matchLabels:
+          {{- include "koodam.selectorLabels" . | nindent 10 }}
+    ports:
+    - protocol: TCP
+      port: {{ int $ep.totalsPort }}
   egress:
   - to:
     - namespaceSelector:
