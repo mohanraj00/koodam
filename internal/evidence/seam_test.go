@@ -81,7 +81,11 @@ func TestSeam(t *testing.T) {
 		{name: "a persona set with one persona that fails", folder: "persona_set", reason: corev1beta1.EvidenceFailed},
 		{name: "a second message that passes", folder: "second_message_pass", reason: corev1beta1.EvidencePassed},
 		{name: "a second message that is late", folder: "second_message_late", reason: corev1beta1.EvidenceFailed},
-		// Nookku 1.0.0 adds outside failures. A failed call that a good call followed keeps the verdict.
+		// Nookku 1.0.0 adds outside failures. An outside failure can make the gate run inconclusive.
+		{name: "a rate limit of the model provider", folder: "inconclusive_provider_limit",
+			reason: corev1beta1.EvidenceInconclusive},
+		{name: "a stopped local service", folder: "inconclusive_local_service",
+			reason: corev1beta1.EvidenceInconclusive},
 		{name: "an outside failure that a retry followed", folder: "outside_failure_retried",
 			reason: corev1beta1.EvidencePassed},
 		{name: "a result.json that changed after the seal", folder: passCase, tamper: true,

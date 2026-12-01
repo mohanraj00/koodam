@@ -20,12 +20,12 @@ The format is the gate run of Nookku SPEC.md section 7.15, with the seal of sect
 | `result.json` | The aggregate verdict, the subject, the reasons and the result of each test. | `v: 1` |
 | `seal.json` and its copy | The SHA-256 of each file of the gate folder. | `v: 1` |
 
-The build uses Nookku 1.0.0 (tag `v1.0.0`). This release has section 7.15 and the gate cases in `conformance/gate/`. Release 1.0.0 keeps the format version 1 of `result.json`, and the verify program does not read the tests. A result can have the verdict `inconclusive`, and `nookku gate verify` then gives the exit code 3. The report parser does not accept the exit code 3, so the gate does not pass. Release 1.0.0 refuses a gate file with the key `answer_key`.
+The build uses Nookku 1.0.0 (tag `v1.0.0`). This release has section 7.15 and the gate cases in `conformance/gate/`. Release 1.0.0 keeps the format version 1 of `result.json`, and the verify program does not read the tests. Release 1.0.0 refuses a gate file with the key `answer_key`.
 
 These facts of the Nookku format control the design:
 
 - `nookku gate run FILE --subject DIGEST` runs each test and writes one sealed gate folder. Nookku does not interpret the subject. A reader compares it with the digest that it expects.
-- `nookku gate verify GATE --json` checks the seal, the copy of the seal and the pinned files of each test, and computes the result again. It exits with 0 for a usable `pass`, 1 for a usable `fail`, and 2 if the result cannot be used.
+- `nookku gate verify GATE --json` checks the seal, the copy of the seal and the pinned files of each test, and computes the result again. It exits with 0 for `pass`, 1 for `fail`, and 3 for `inconclusive`. It exits with 2 if the result cannot be used.
 - A seal is a list of SHA-256 values. It has no key and no signature. It shows a change after the run. It does not show who made the record.
 - Nookku states a known limit: the gate trusts the tested code, because a tested entry runs with the permissions of the account.
 
@@ -115,11 +115,13 @@ These rules apply to the Job:
 The controller accepts a record only if each of these is true:
 
 1. The Job completed, and the `verify` container wrote a report that parses.
-2. The exit code of `nookku gate verify` is 0 or 1. Exit code 2 means that the result cannot be used.
+2. The exit code of `nookku gate verify` is 0 or 1.
 3. The subject of the report is the subject that the controller computes again.
 4. The verdict agrees with the exit code: `pass` with 0, `fail` with 1.
 
 Then the controller writes the record to `status.evidence` and sets the condition `Evidence`. It writes the record one time. A later Job of the same version cannot change it.
+
+Exit code 3 must have the verdict `inconclusive`. If the subject also matches, the controller sets the reason `Inconclusive` and leaves `status.evidence` empty. Exit code 2 or an unknown exit code gives `NotVerified`. A verdict that does not agree with the exit code also gives `NotVerified` if the subject matches.
 
 ## Failure states
 
@@ -132,6 +134,7 @@ The condition `Evidence` of the AppVersion has these states:
 | `True` | `Passed` | The controller accepted a record with the verdict `pass`. | the weights of the spec |
 | `False` | `Failed` | The controller accepted a record with the verdict `fail`. | none |
 | `False` | `NotVerified` | Exit code 2, a report that does not parse, or a verdict that does not agree with the exit code. | none |
+| `False` | `Inconclusive` | A cause outside the app made the gate run inconclusive. Create a new AppVersion after the cause is gone. | none |
 | `False` | `SubjectMismatch` | The subject of the report is not the expected subject. | none |
 | `False` | `JobFailed` | The Job failed after its retries, or its deadline ended. | none |
 | `False` | `ImageNotPinned` | The image of the `app` container has no digest. | none |
@@ -210,9 +213,13 @@ The `from` and `until` dates of a decision are the date range of the approved re
 The seam test proves that Koodam reads the Nookku format of the pinned release.
 
 - **Pin.** `internal/evidence/nookku.pin` pins Nookku 1.0.0 by its version, by the SHA-256 of its wheel and by the commit of its tag. The seam job and the kind test read this file. To use a new release, change the 3 values together. Nookku has the Apache-2.0 licence.
-- **Report parser.** A Go unit test for the parser of the report: a `pass`, a `fail`, exit code 2, a report that is not JSON, an unknown key, a verdict that does not agree with the exit code, and a wrong subject.
-- **Seam.** The CI job `seam` installs the pinned wheel, and `pip` refuses a wheel with a different SHA-256. It gets `conformance/gate/` of the pinned commit. A case there has the records of each test, and not a sealed gate folder. Thus `internal/evidence/testdata/seam_case.py` makes a sealed gate folder from a case with the functions of the pinned package. The test `TestSeam` then runs the fixed verify program on the folder and gives the report to the Go parser. Cases: a `pass`, a `fail`, a missing test, a persona set with one persona that fails, a second message that passes, a second message that is late, an outside failure that a retry followed, a `result.json` that changed after the seal, and a subject that does not match. `seam_case.py` writes the key `during` of a script message, the keys `second_messages` and `outside_failures` of `findings.json` and the persona copy in `inputs/`. Nookku 1.0.0 added the case `outside_failure_retried`, and the seam test runs it as a case that passes. The expected reason of each case is in the test. If the pinned release writes a format version of `result.json` that the parser does not know, the test fails and names the version that the parser knows.
-- **envtest.** An AppVersion with `spec.gate`: the Job spec (no token, read-only mounts, fixed argv), each state of the table from a fake pod status, and the weight 0 in effect until `Passed`.
+- **Report parser.** A Go unit test covers `pass`, `fail`, `inconclusive`, exit code 2 and an unknown exit code. It also covers a report that is not JSON, an unknown key, a verdict that does not agree with the exit code, and a wrong subject.
+- **Seam.** The CI job `seam` installs the pinned wheel. The program `pip` refuses a wheel with a different SHA-256. The job gets `conformance/gate/` of the pinned commit. The program `internal/evidence/testdata/seam_case.py` uses the record of each test in a case to make a sealed gate folder. The test `TestSeam` runs the fixed verify program on that folder and gives the report to the Go parser.
+  The cases cover a `pass`, a `fail`, a missing test, a persona set with one failing persona, and a second message that passes or is late. They also cover a change to `result.json` after the seal and a subject that does not match.
+  The case `outside_failure_retried` passes. The cases `inconclusive_provider_limit` and `inconclusive_local_service` give `Inconclusive`.
+  The program `seam_case.py` writes the key `during` of a script message, the keys `second_messages` and `outside_failures` of `findings.json` and the persona copy in `inputs/`.
+  The test gives the expected reason of each case. If the pinned release writes a format version of `result.json` that the parser does not know, the test fails and names the version that the parser knows.
+- **Controller tests.** Envtest checks the Job spec, gate conditions from pod status, and the weight 0 in effect until `Passed`. A test with a fake client checks the `Inconclusive` condition, the weight 0 and the terminal stop.
 - **kind.** `test/e2e/gate_test.go` builds a gate image from the pinned release, with one gate that passes and one that fails. The test checks the condition, the record, the weights in effect and the weights of the HTTPRoute. The gate image is in `test/e2e/testdata/gate`.
 
 The approval seam uses the signed record protocol of Entelos tag `v1.0.0` (commit
