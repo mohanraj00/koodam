@@ -221,7 +221,7 @@ func TestConversionPod(t *testing.T) {
 	sc := c.SecurityContext
 	if sc == nil || sc.ReadOnlyRootFilesystem == nil || !*sc.ReadOnlyRootFilesystem ||
 		sc.AllowPrivilegeEscalation == nil || *sc.AllowPrivilegeEscalation ||
-		!slices.Equal(sc.Capabilities.Drop, []corev1.Capability{"ALL"}) {
+		!slices.Equal(sc.Capabilities.Drop, []corev1.Capability{dropAll}) {
 		t.Errorf("got the security context %+v", sc)
 	}
 	if len(c.VolumeMounts) != 1 || c.VolumeMounts[0].MountPath != "/etc/koodam/conversion" || !c.VolumeMounts[0].ReadOnly {

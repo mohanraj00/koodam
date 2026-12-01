@@ -27,6 +27,7 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
+	"k8s.io/apimachinery/pkg/labels"
 	"sigs.k8s.io/yaml"
 )
 
@@ -140,7 +141,7 @@ func TestEgressProxy(t *testing.T) {
 	}
 	sc := c.SecurityContext
 	if sc == nil || !*sc.ReadOnlyRootFilesystem || *sc.AllowPrivilegeEscalation ||
-		!slices.Equal(sc.Capabilities.Drop, []corev1.Capability{"ALL"}) {
+		!slices.Equal(sc.Capabilities.Drop, []corev1.Capability{dropAll}) {
 		t.Fatalf("the container security context is not restricted: %+v", sc)
 	}
 
@@ -289,6 +290,57 @@ func TestEgressProxyControllerFlags(t *testing.T) {
 			if slices.Contains(args, f) != want {
 				t.Errorf("with the proxy %v, the controller args %q: %s is wrong", want, args, f)
 			}
+		}
+	}
+}
+
+// TestEgressProxyTotalsFlagsWithoutApps checks that the controller gets each flag of the totals
+// reader also with apps.enabled false (#616). The controller does not start if
+// --egress-proxy-totals-port has no --egress-proxy-ip, --egress-proxy-namespace,
+// --egress-proxy-pod-labels or --egress-proxy-token-file.
+func TestEgressProxyTotalsFlagsWithoutApps(t *testing.T) {
+	const manager = "koodam-controller-manager"
+	for _, apps := range []string{"false", "true"} {
+		out := render(t, proxyValues, "apps.enabled="+apps, "workspace.networkPolicy.namespaces={apps-a}")
+		deps := decode[appsv1.Deployment](t, out, "Deployment", manager)
+		if len(deps) != 1 {
+			t.Fatalf("apps.enabled=%s: got %d controller Deployments, want 1", apps, len(deps))
+		}
+		args := deps[0].Spec.Template.Spec.Containers[0].Args
+		values := map[string][]string{}
+		for _, a := range args {
+			if k, v, ok := strings.Cut(a, "="); ok && strings.HasPrefix(k, "--egress-proxy-") {
+				values[k] = append(values[k], v)
+			}
+		}
+		want := map[string]string{
+			"--egress-proxy-ip":          "10.96.0.50",
+			"--egress-proxy-totals-port": "8082",
+			"--egress-proxy-token-file":  "/var/run/secrets/koodam/egress-proxy/token",
+			"--egress-proxy-namespace":   releaseNS,
+		}
+		for k, v := range want {
+			if !slices.Equal(values[k], []string{v}) {
+				t.Errorf("apps.enabled=%s: the controller args have %s=%q, want 1 value %q", apps, k, values[k], v)
+			}
+		}
+		podLabels := values["--egress-proxy-pod-labels"]
+		if len(podLabels) != 1 {
+			t.Fatalf("apps.enabled=%s: the controller args have %d --egress-proxy-pod-labels, want 1", apps,
+				len(podLabels))
+		}
+		sel, err := labels.ConvertSelectorToLabelsMap(podLabels[0])
+		if err != nil || len(sel) == 0 {
+			t.Fatalf("apps.enabled=%s: --egress-proxy-pod-labels=%q is not a label set: %v", apps, podLabels[0], err)
+		}
+		// The labels must select the proxy pods.
+		proxies := decode[appsv1.Deployment](t, out, "Deployment", proxyName)
+		if len(proxies) != 1 {
+			t.Fatalf("apps.enabled=%s: got %d proxy Deployments, want 1", apps, len(proxies))
+		}
+		if !labels.SelectorFromSet(sel).Matches(labels.Set(proxies[0].Spec.Template.Labels)) {
+			t.Errorf("apps.enabled=%s: the labels %v do not select the proxy pods %v", apps, sel,
+				proxies[0].Spec.Template.Labels)
 		}
 	}
 }

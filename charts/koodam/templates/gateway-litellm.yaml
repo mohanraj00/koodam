@@ -160,6 +160,34 @@ spec:
     spec:
       securityContext:
         {{- toYaml $b.litellm.podSecurityContext | nindent 8 }}
+      # LiteLLM starts its database migration only when Postgres accepts TCP connections on its
+      # Service. The temporary server of the first Postgres init listens on no TCP port, so the
+      # migration does not start in the init and fail with Prisma P3009 at each restart (#618).
+      initContainers:
+      - name: wait-for-postgres
+        image: {{ $b.postgres.image }}
+        command:
+        - sh
+        - -c
+        - until pg_isready -q -t 2 -h "$PGHOST" -p "$PGPORT" -U litellm -d litellm; do echo "Postgres at $PGHOST:$PGPORT is not ready."; sleep 2; done
+        env:
+        - name: PGHOST
+          value: {{ printf "%s-postgres.%s.svc" (include "koodam.fullname" .) .Release.Namespace }}
+        - name: PGPORT
+          value: "5432"
+        securityContext:
+          readOnlyRootFilesystem: true
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+            - ALL
+        resources:
+          requests:
+            cpu: 10m
+            memory: 16Mi
+          limits:
+            cpu: 100m
+            memory: 32Mi
       containers:
       - name: litellm
         image: {{ $b.litellm.image }}
