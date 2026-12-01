@@ -58,6 +58,7 @@ func sshHome(t *testing.T) (sshPaths, *[][]string) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
+	t.Setenv("KUBECONFIG", "")
 	var calls [][]string
 	old, oldLook := runProgram, lookPath
 	t.Cleanup(func() { runProgram, lookPath = old, oldLook })
@@ -263,17 +264,17 @@ func TestProxyCommandQuotesAndPinsTheContext(t *testing.T) {
 	if onWindows {
 		t.Skip("Windows uses double quotes")
 	}
-	got, err := proxyCommand("/opt/my apps/it's%h/koodam", "ctx'%r", "/home/me/k 1.yaml", "a/main")
+	got, err := proxyCommand("/opt/my apps/it's%h/koodam", "ctx'%r", "/home/me/k 1.yaml", "a/main", 0)
 	want := `'/opt/my apps/it'\''s%%h/koodam' --context 'ctx'\''%%r' --kubeconfig '/home/me/k 1.yaml' tunnel a/main`
 	if err != nil || got != want {
 		t.Errorf("proxyCommand: got %s, %v\nwant %s", got, err, want)
 	}
-	if got, _ := proxyCommand(binKoodam, "kind", "", "a/main"); got != `'/bin/koodam' --context 'kind' tunnel a/main` {
+	if got, _ := proxyCommand(binKoodam, "kind", "", "a/main", 0); got != `'/bin/koodam' --context 'kind' tunnel a/main` {
 		t.Errorf("proxyCommand without a kubeconfig: got %s", got)
 	}
 	for _, args := range [][3]string{{binKoodam + "\n", "kind", ""}, {binKoodam, "kind\nHost *", ""},
 		{binKoodam, "", ""}, {binKoodam, "kind", "/k\r"}} {
-		if _, err := proxyCommand(args[0], args[1], args[2], "a/main"); err == nil {
+		if _, err := proxyCommand(args[0], args[1], args[2], "a/main", 0); err == nil {
 			t.Errorf("proxyCommand(%q) did not refuse the input", args)
 		}
 	}

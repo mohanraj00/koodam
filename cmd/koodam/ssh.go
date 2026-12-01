@@ -108,7 +108,10 @@ func needEntry(ns, ws string) error {
 }
 
 func sshSetupCmd(conn connect) *cobra.Command {
-	var yes bool
+	var (
+		yes       bool
+		maxUpload string
+	)
 	cmd := &cobra.Command{
 		Use:   "setup WORKSPACE",
 		Short: "Configure the SSH connection to a Workspace. You can run it again",
@@ -118,21 +121,33 @@ func sshSetupCmd(conn connect) *cobra.Command {
 			"  3. Write the host key from the Workspace status to ~/.ssh/koodam_known_hosts.\n" +
 			"  4. Write the host entry to ~/.ssh/config.d/koodam.\n" +
 			"  5. Add 'Include config.d/koodam' at the top of ~/.ssh/config, after a yes.\n" +
-			"koodam never reads the private key. You need get and patch on workspaces.",
+			"koodam never reads the private key. You need get and patch on workspaces.\n\n" +
+			"On some clusters, a fast upload closes the port-forward. For such a cluster, give\n" +
+			"--max-upload-rate. The host entry then limits the upload rate of koodam tunnel.\n" +
+			"A setup with no --max-upload-rate writes an entry with no limit.",
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			rate, err := parseRate(maxUpload)
+			if err != nil {
+				return err
+			}
 			e, ns, ws, err := sshTarget(conn, args[0])
 			if err != nil {
 				return err
 			}
-			return e.sshSetup(cmd, ns, ws, yes)
+			return e.sshSetup(cmd, ns, ws, yes, rate)
 		},
 	}
 	cmd.Flags().BoolVarP(&yes, "yes", "y", false, "add the Include line to ~/.ssh/config with no question")
+	cmd.Flags().StringVar(&maxUpload, "max-upload-rate", "", "write --max-upload-rate into the ProxyCommand "+
+		"of the host entry: the maximum upload rate of koodam tunnel, in bytes for each second, with an "+
+		"optional suffix K, M or G (powers of 1024), for example 900K. Empty or 0 sets no limit")
 	return cmd
 }
 
-func (e *env) sshSetup(cmd *cobra.Command, ns, ws string, yes bool) error {
+// sshSetup configures the SSH connection. If rate is more than 0, the host entry limits the
+// upload rate of the tunnel to rate bytes for each second.
+func (e *env) sshSetup(cmd *cobra.Command, ns, ws string, yes bool, rate int64) error {
 	out := cmd.OutOrStdout()
 	p, err := userSSH()
 	if err != nil {
@@ -142,7 +157,16 @@ func (e *env) sshSetup(cmd *cobra.Command, ns, ws string, yes bool) error {
 	if err != nil {
 		return errors.New("find the path of the koodam program for the ProxyCommand")
 	}
-	proxy, err := proxyCommand(exe, e.context, e.kubeconfig, ns+"/"+ws)
+	kubeconfig, many, err := entryKubeconfig(e.kubeconfig, os.Getenv("KUBECONFIG"))
+	if err != nil {
+		return err
+	}
+	if many {
+		_, _ = fmt.Fprintln(cmd.ErrOrStderr(), "Warning: KUBECONFIG has more than 1 path, so the SSH entry has no "+
+			"kubeconfig path. The entry works only in a shell with the same KUBECONFIG. "+
+			"To pin 1 file, run koodam ssh setup again with --kubeconfig.")
+	}
+	proxy, err := proxyCommand(exe, e.context, kubeconfig, ns+"/"+ws, rate)
 	if err != nil {
 		return err
 	}

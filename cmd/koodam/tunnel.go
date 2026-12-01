@@ -55,15 +55,22 @@ type dialFunc func(ctx context.Context, ns, pod string) (httpstream.Connection, 
 // tunnelCmd connects stdin and stdout to port 2222 of the Workspace pod. OpenSSH uses it as a
 // ProxyCommand. Stdout is the SSH data channel, so the command writes only the data to it.
 func tunnelCmd(conn connect) *cobra.Command {
-	return &cobra.Command{
+	var maxUpload string
+	cmd := &cobra.Command{
 		Use:   "tunnel NAMESPACE/WORKSPACE",
 		Short: "Connect stdin and stdout to the SSH port of a Workspace (an OpenSSH ProxyCommand)",
 		Long: "Connect stdin and stdout to port 2222 of the pod WORKSPACE-0 through the Kubernetes API.\n" +
 			"The command uses your kube context and your RBAC. It opens no local port.\n" +
 			"You need create on pods/portforward and get on pods in the namespace.\n\n" +
-			"Example ~/.ssh/config entry:\n  ProxyCommand koodam tunnel dev-mohan/main",
+			"Example ~/.ssh/config entry:\n  ProxyCommand koodam tunnel dev-mohan/main\n\n" +
+			"On some clusters, a fast upload closes the port-forward. If SSH shows\n" +
+			"\"lost connection to pod\" or ECONNRESET during an upload, set --max-upload-rate.",
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			rate, err := parseRate(maxUpload)
+			if err != nil {
+				return err
+			}
 			ns, ws, err := parseTarget(args[0])
 			if err != nil {
 				return err
@@ -72,9 +79,13 @@ func tunnelCmd(conn connect) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			return e.tunnel(cmd.Context(), ns, ws, cmd.InOrStdin(), cmd.OutOrStdout())
+			return e.tunnel(cmd.Context(), ns, ws, cmd.InOrStdin(), cmd.OutOrStdout(), rate)
 		},
 	}
+	cmd.Flags().StringVar(&maxUpload, "max-upload-rate", "", "the maximum rate of the data from stdin to "+
+		"the pod, in bytes for each second, with an optional suffix K, M or G (powers of 1024), for "+
+		"example 900K. Empty or 0 sets no limit")
+	return cmd
 }
 
 // parseTarget splits NAMESPACE/WORKSPACE. The error does not show the argument, because it can
@@ -93,8 +104,9 @@ func parseTarget(arg string) (ns, ws string, err error) {
 	return parts[0], parts[1], nil
 }
 
-// tunnel finds the Workspace pod, opens the port-forward and copies the data.
-func (e *env) tunnel(ctx context.Context, ns, ws string, in io.Reader, out io.Writer) error {
+// tunnel finds the Workspace pod, opens the port-forward and copies the data. If rate is more
+// than 0, it limits the data from in to the pod to rate bytes for each second.
+func (e *env) tunnel(ctx context.Context, ns, ws string, in io.Reader, out io.Writer, rate int64) error {
 	pod := ws + "-0"
 	p, err := e.clientset.CoreV1().Pods(ns).Get(ctx, pod, metav1.GetOptions{})
 	if apierrors.IsNotFound(err) {
@@ -114,6 +126,9 @@ func (e *env) tunnel(ctx context.Context, ns, ws string, in io.Reader, out io.Wr
 		return err
 	}
 	defer func() { _ = c.Close() }()
+	if rate > 0 {
+		in = &limitedReader{r: in, b: newBucket(rate, time.Now, sleepUntil(ctx))}
+	}
 	return forward(ctx, c, in, out, errWait)
 }
 

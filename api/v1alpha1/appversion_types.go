@@ -74,6 +74,8 @@ const (
 	// EvidenceNotVerified tells that the result cannot be used, that the report does not parse,
 	// or that the verdict does not agree with the exit code.
 	EvidenceNotVerified = "NotVerified"
+	// EvidenceInconclusive tells that a cause outside the app made the gate run inconclusive.
+	EvidenceInconclusive = "Inconclusive"
 	// EvidenceSubjectMismatch tells that the subject of the report is not the expected subject.
 	EvidenceSubjectMismatch = "SubjectMismatch"
 	// EvidenceJobFailed tells that the gate Job failed after its retries, or that its deadline

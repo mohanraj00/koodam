@@ -15,7 +15,7 @@ v0.7.1 is a patch release of v0.7.0. The API stays `v1beta1`, and the storage ve
 
 ### Evidence gate
 
-- Pin Nookku 1.0.0 in `internal/evidence/nookku.pin`, with the plugin hashes of the tag `v1.0.0` in `images/nookku/plugin.sha256`, including the new files `hook-hashes.json` and `hooks/register.test.ts`. The seam test adds the gate case `outside_failure_retried` of 1.0.0, and `seam_case.py` writes the key `outside_failures`. The report parser does not accept the new verdict `inconclusive` (exit code 3), so the gate does not pass for it.
+- Pin Nookku 1.0.0 in `internal/evidence/nookku.pin`, with the plugin hashes of the tag `v1.0.0` in `images/nookku/plugin.sha256`, including the new files `hook-hashes.json` and `hooks/register.test.ts`. The seam test adds the gate case `outside_failure_retried` of 1.0.0, and `seam_case.py` writes the key `outside_failures`. The report parser accepts the new verdict `inconclusive` (exit code 3). The gate then sets the condition `Evidence` to `False` with the new reason `Inconclusive`, a terminal stop with no record ([#596](https://github.com/mohanraj00/koodam/issues/596)).
 
 ### Spend budgets
 
