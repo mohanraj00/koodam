@@ -238,6 +238,16 @@ The controller also refuses a reference to an existing Secret that an object in 
 
 The controller checks the owner only when the Secret exists. The template can refer to a Secret that you make later if the name follows these rules.
 
+## Claims in the pod template
+
+The pod template of a Workspace, Agent or AppVersion can mount a PersistentVolumeClaim in the same namespace. The controller refuses these claims:
+
+- a claim name that starts with `home-` and ends with `-0`, even if the claim does not exist. This is the name form of the home claim of a Workspace, for example `home-sample-ws-0`.
+- an existing claim that an object in the `core.koodam.dev` API group owns.
+- an existing claim with a label key in the domain `koodam.dev`, or with the label `app.kubernetes.io/managed-by: koodam`. The home claim of each Workspace has the label `koodam.dev/workspace`.
+
+The reason is `InvalidPodTemplate`. To read the metadata of a claim, the controller has the `get` verb on `persistentvolumeclaims`.
+
 ## Connect with SSH
 
 1. Configure the connection. You can run the command again:
@@ -318,7 +328,7 @@ To use more sessions, run `tmux` commands in the pod. sshd permits 10 sessions o
 |---|---|
 | `Ready=False`, `NamespaceNotBound` | No Profile binds the namespace. The phase is `Pending`. |
 | `Ready=False`, `Invalid` | The name has more than 52 characters. The phase is `Failed`. |
-| `Ready=False`, `InvalidPodTemplate` | The pod template has a field that Koodam owns, or a Secret of Koodam. |
+| `Ready=False`, `InvalidPodTemplate` | The pod template has a field that Koodam owns, or a Secret or claim of Koodam. |
 | `Ready=False`, `NameConflict` | An object with the name of a Workspace object exists. |
 | `Ready=False`, `PodNotReady` | The pod did not start yet. Read `kubectl describe pod NAME-0`. |
 | `Ready=False`, `Held` or `Quarantined` | A [Hold](holds.md) stopped or quarantined the Workspace. |

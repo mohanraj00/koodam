@@ -195,6 +195,7 @@ func Validate(base corev1.PodTemplateSpec, user *User, main string, path *field.
 		}
 	}
 	errs = append(errs, reservedSecrets(u, spec)...)
+	errs = append(errs, reservedClaims(u, spec)...)
 	return errs
 }
 
