@@ -353,13 +353,13 @@ var _ = AfterSuite(func() {
 	}
 	// The external cluster stays after the run. The Agents of this run go, so that a second run
 	// can make Agents with the same names. Each spec collected its evidence in its AfterEach.
-	var cleanErr error
 	if external {
 		By("deleting the Agents of this run from " + runNS)
-		cleanErr = deleteRunAgents()
+		// The controller removes the finalizer of each Agent. If the delete fails, the chart
+		// stays, so that the controller can complete the delete.
+		Expect(deleteRunAgents()).To(Succeed(), "The chart stays. Delete the Agents with the label "+
+			utils.RunLabel+"="+runID+" in "+runNS+", and then uninstall the chart.")
 	}
 	By("uninstalling the chart")
 	_, _ = utils.Run(exec.Command("helm", "uninstall", release, "-n", systemNS))
-	Expect(cleanErr).NotTo(HaveOccurred(), "Delete the Agents with the label "+
-		utils.RunLabel+"="+runID+" in "+runNS+" before the next run.")
 })
