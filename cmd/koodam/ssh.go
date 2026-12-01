@@ -142,7 +142,16 @@ func (e *env) sshSetup(cmd *cobra.Command, ns, ws string, yes bool) error {
 	if err != nil {
 		return errors.New("find the path of the koodam program for the ProxyCommand")
 	}
-	proxy, err := proxyCommand(exe, e.context, e.kubeconfig, ns+"/"+ws)
+	kubeconfig, many, err := entryKubeconfig(e.kubeconfig, os.Getenv("KUBECONFIG"))
+	if err != nil {
+		return err
+	}
+	if many {
+		_, _ = fmt.Fprintln(cmd.ErrOrStderr(), "Warning: KUBECONFIG has more than 1 path, so the SSH entry has no "+
+			"kubeconfig path. The entry works only in a shell with the same KUBECONFIG. "+
+			"To pin 1 file, run koodam ssh setup again with --kubeconfig.")
+	}
+	proxy, err := proxyCommand(exe, e.context, kubeconfig, ns+"/"+ws)
 	if err != nil {
 		return err
 	}
