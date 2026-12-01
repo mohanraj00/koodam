@@ -22,12 +22,16 @@ spec:
   period: Day
   spend: "25"
   egressBytes: 10Gi
+  egressBytesPerRun: 4Gi
+  egressAtCap: Close
 ```
 
 - The name must be `default`. Thus a namespace has only one SpendBudget.
 - `period` is `Day` (the default) or `Month`. A period starts at 00:00 UTC, on each day or on the first day of each month. These are the UTC dates of the [spend API](spend-api.md).
 - `spend` is the limit, in the currency of the gateway price table. It must be more than zero.
 - `egressBytes` is optional. It limits the egress bytes of the Agent runs in the period. It must be more than zero, and it needs the egress proxy. See "Egress bytes".
+- `egressBytesPerRun` is optional. It is the egress bytes that the ledger reserves for each run, and the cap of the run. It needs `egressBytes`. It must be more than zero and not more than `egressBytes`. See "The hard limit".
+- `egressAtCap` is optional. It is `Refuse` (the default) or `Close`. With `Close`, the proxy closes the open connections of a run at its cap. See "The hard limit".
 
 ## The status
 
@@ -36,8 +40,9 @@ The Agent controller writes the status. It has these fields:
 - `periodStart` and `periodEnd`: the current period.
 - `spend`: the settled spend of the runs that started in the period and ended.
 - `reserved`: the sum of the budgets of the active runs of the period.
-- `reservations`: one item for each active run, with its UID, its name and its budget. The list has a maximum of 500 items.
+- `reservations`: one item for each active run, with its UID, its name and its budget. An item also has `egressBytes`, the egress reservation of the run, if the SpendBudget has `egressBytesPerRun`. The list has a maximum of 500 items.
 - `egressBytes`: the egress bytes of the runs that started in the period and ended. See "Egress bytes".
+- `egressReserved`: the sum of the egress reservations of the active runs of the period.
 - `waitingRuns`: the count of the runs that waited for the budget at the last check.
 - The conditions `Ready` and `BudgetExceeded`. `BudgetExceeded` is `True` with the reason `PeriodBudgetExceeded` when the last run that the controller checked had to wait.
 
@@ -64,24 +69,39 @@ The rules of the period:
 
 1. The proxy counts the bytes of each connection of a run in the 2 directions (`bytesIn + bytesOut`). It counts during the copy, so the total of a run includes the bytes of its open connections. After a `101` answer, the bytes of the upgraded connection count too. A model call on the `/llm` route does not count, because `spend` limits it.
 2. A run starts only if `status.egressBytes` is less than `spec.egressBytes`. If not, the run waits with the reason `PeriodBudgetExceeded`, as for the spend.
-3. The controller gives the run a cap: the remaining bytes of the period at the start of the run. The cap is in the env variable `KOODAM_EGRESS_BYTES_CAP` of the container `agent`. The controller removes each value of this name that comes from the Agent spec.
-4. When the total of the run on a proxy pod is at the cap or more, that proxy pod refuses each new connection of the run with the reason `EgressBytesCap`, also while a connection of the run is still open. The open connections of the run continue until they end.
-5. At the revoke, the controller reads the total of the run from each ready proxy pod and adds the totals to `status.egressBytes`. If a ready proxy pod does not answer, the revoke fails and tries again. The run keeps its reservation and its finalizer until then.
+3. The controller gives the run a cap: the remaining bytes of the period at the start of the run. With `egressBytesPerRun`, the cap is the reservation of the run. The cap is in the env variable `KOODAM_EGRESS_BYTES_CAP` of the container `agent`. The controller removes each value of this name that comes from the Agent spec.
+4. Each proxy pod counts only its own connections. Thus each proxy pod applies a part of the cap: the cap divided by `egressProxy.replicas`. Then the sum of the proxy pods is not more than the cap. When the total of the run on a proxy pod is at its part of the cap or more, that proxy pod refuses each new connection of the run with the reason `EgressBytesCap`, also while a connection of the run is still open. With `egressAtCap: Refuse`, the open connections of the run continue until they end.
+5. At the revoke, the controller reads the total of the run from each ready proxy pod and adds the totals to `status.egressBytes`. The totals go in the place of the egress reservation of the run. If a ready proxy pod does not answer, the revoke fails and tries again. The run keeps its reservation and its finalizer until then.
 6. A proxy pod that is not ready and not ended can have counts of the run. Thus the revoke also tries again for such a pod. 5 minutes after the end of the run (`status.completedAt`, or `status.revokedAt`), the controller counts the ready proxy pods only. It then records a Warning event with the reason `EgressTotalsPartial` on the Agent. The event gives the names of the proxy pods that it did not count.
 7. A proxy pod that is deleted or ended lost its counts. The controller does not wait for it.
 8. At the start of a new period, `status.egressBytes` is 0.
 
 The proxy serves the totals on a private port (`egressProxy.totalsPort`, 8082). The proxy Service does not have this port, and the NetworkPolicy of the proxy permits only the controller pods to it. Each request needs a ServiceAccount token of the controller for the audience `koodam-egress-proxy`. The proxy checks the token with a TokenReview. The API server does not accept a token with this audience, so the proxy cannot use the token. Each span of a run also has `runID` and `runBytes`, so the span log keeps the totals after a restart of the proxy.
 
+### The hard limit
+
+With only `egressBytes`, the limit is a soft limit: concurrent runs do not reserve bytes, and an open connection continues at the cap. These 2 fields make it a hard limit:
+
+- `egressBytesPerRun` reserves egress bytes for each run, as the ledger reserves the run budget for the spend. A run starts only if `status.egressBytes + status.egressReserved + spec.egressBytesPerRun` is not more than `spec.egressBytes`. If not, the run waits with the reason `PeriodBudgetExceeded`. The controller writes the reservation in the same status update as the spend reservation. The cap of the run is its reservation. The settle step at the revoke removes the reservation and adds the measured total of the run.
+- `egressAtCap: Close` closes each open connection of the run on a proxy pod when the total of the run on that pod comes to its part of the cap. This applies to a CONNECT tunnel, a plain HTTP call and a transparent TLS connection. The span of such a connection has the result `denied` and the reason `EgressBytesCap`. The controller gives the value to the proxy in the env variable `KOODAM_EGRESS_AT_CAP` of the container `agent`, and removes each value of this name that comes from the Agent spec.
+
+The bound: with the 2 fields, the egress bytes in the ledger of the runs that started in one period are not more than `spec.egressBytes`, plus the copy steps in progress. A copy step moves at most 32 KiB. Thus a run can go above its cap by at most 32 KiB for each direction of each connection that is open on a proxy pod when that pod closes the connections of the run. The proxy permits at most 64 open connections from one pod IP on each listener.
+
+Example: `egressBytes: 10Gi`, `egressBytesPerRun: 4Gi`, `egressAtCap: Close` and 2 proxy pods. Two runs start, each with a cap of `4Gi` and a part of `2Gi` on each proxy pod. A third run waits, because `8Gi + 4Gi` is more than `10Gi`.
+
+The cost of the part for each proxy pod: the Service sends each connection to one proxy pod. A proxy pod can thus refuse or close a connection when the total of the run on all the proxy pods is between its cap divided by `egressProxy.replicas` and its cap.
+
 The limits of the egress bytes:
 
-- Each proxy pod counts only its own connections and applies the full cap to that count. With 2 proxy replicas, a run can move up to 2 times its cap before a refusal.
-- A restart of a proxy pod sets the totals of that pod to 0. The controller cannot read them, but the span log has them. The same is true for a proxy pod that is deleted or ended, and for a proxy pod that is not ready 5 minutes after the end of the run.
+- With no `egressBytesPerRun`, the concurrent runs of a period do not reserve bytes. Each run gets the remaining bytes at its start as its cap. Thus the runs together can go above the limit.
+- With no `egressAtCap: Close`, an open connection can move bytes after the total of the run is at the cap, because the proxy refuses only new connections.
+- A restart of a proxy pod sets the totals of that pod to 0, and a rollout of the proxy Deployment starts new pods with no totals. Then a run can move its cap again. Only an admin can cause this. The controller cannot read the old totals, but the span log has them. The same is true for a proxy pod that is deleted or ended, and for a proxy pod that is not ready 5 minutes after the end of the run.
+- The proxy gets the count of its replicas from the chart value `egressProxy.replicas`. A scale of the proxy Deployment without the chart gives each proxy pod an incorrect part of the cap. With more pods than the value, a run can go above its cap.
 - A proxy pod keeps the total of a run while a pod of the run exists, and for 24 hours after the last pod of the run ends. Read the span log for a later count.
-- The concurrent runs of a period do not reserve bytes. Each run gets the remaining bytes at its start as its cap. Thus the runs together can go above the limit.
-- An open connection can move bytes after the total of the run is at the cap, because the proxy refuses only new connections.
+- A run keeps the cap that it got at its start. A change of `egressBytesPerRun` or `egressAtCap` applies only to the runs that start after the change. A run that started with no `egressBytesPerRun` has no reservation.
 - A connection that is open at the revoke counts in `status.egressBytes` only with the bytes before the read of the controller. The span log has all its bytes.
-- A rebuild of the ledger cannot count the egress bytes again. It keeps the old `status.egressBytes` only if the old period overlaps the new period.
+- A rebuild of the ledger cannot count the egress bytes again. It keeps the old `status.egressBytes` only if the old period overlaps the new period. It keeps the egress reservations of the old status. For an active run that the old status does not have, for example after a lost status, it reserves the current `egressBytesPerRun`.
+- A run can have a key and no egress reservation, for example if its period ended before its Job started. Such a run gets `egressBytesPerRun` as its cap, but not more than the bytes of the period that are not counted and not reserved. The ledger holds no reservation for it.
 - For a plain HTTP call, the proxy counts only the body bytes. The request line and the headers do not count. For a CONNECT tunnel and a transparent TLS connection, all the bytes count.
 - Only the Agent runs count. The Workspace and App pods do not count.
 
@@ -115,4 +135,4 @@ Only a cluster admin writes a SpendBudget. A user who can change the limit of a 
 | Agent | `Provisioned=False`, `PeriodBudgetExceeded` | The run stays `Pending` until the budget has room. |
 | Agent | `Provisioned=False`, `KeyBeforeLedger` | The key is older than the ledger. Create the Agent again. |
 
-The API server refuses a name other than `default`, a `spend` that is not more than zero, and an `egressBytes` that is not more than zero.
+The API server refuses a name other than `default`, a `spend` that is not more than zero, and an `egressBytes` that is not more than zero. It also refuses an `egressBytesPerRun` that is not more than zero, that has no `egressBytes` or that is more than `egressBytes`, and an `egressAtCap` that is not `Refuse` or `Close`.

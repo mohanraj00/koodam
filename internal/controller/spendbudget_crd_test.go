@@ -89,7 +89,40 @@ var _ = Describe("SpendBudget CRD", func() {
 			q := resource.MustParse("-1Gi")
 			b.Spec.EgressBytes = &q
 		}, "egressBytes must be more than zero"),
+		Entry("an egress reservation of 0", func(b *corev1beta1.SpendBudget) {
+			l, q := resource.MustParse("10Gi"), resource.MustParse("0")
+			b.Spec.EgressBytes, b.Spec.EgressBytesPerRun = &l, &q
+		}, "egressBytesPerRun must be more than zero"),
+		Entry("an egress reservation with no egress bytes limit", func(b *corev1beta1.SpendBudget) {
+			q := resource.MustParse("1Gi")
+			b.Spec.EgressBytesPerRun = &q
+		}, "egressBytesPerRun needs egressBytes"),
+		Entry("an egress reservation that is more than the egress bytes limit", func(b *corev1beta1.SpendBudget) {
+			l, q := resource.MustParse("10Gi"), resource.MustParse("11Gi")
+			b.Spec.EgressBytes, b.Spec.EgressBytesPerRun = &l, &q
+		}, "it must not be more than egressBytes"),
+		Entry("an action at the cap that is not Refuse or Close", func(b *corev1beta1.SpendBudget) {
+			b.Spec.EgressAtCap = "Stop"
+		}, "spec.egressAtCap"),
 	)
+
+	It("accepts an egress reservation and the close at the cap, and keeps the reservations in the status", func() {
+		b := newBudget(func(b *corev1beta1.SpendBudget) {
+			l, q := resource.MustParse("10Gi"), resource.MustParse("10Gi")
+			b.Spec.EgressBytes, b.Spec.EgressBytesPerRun, b.Spec.EgressAtCap = &l, &q, corev1beta1.EgressAtCapClose
+		})
+		Expect(create(b)).To(Succeed())
+		b.Status.Spend, b.Status.Reserved, b.Status.EgressReserved = "0", "6", 4096
+		b.Status.Reservations = []corev1beta1.SpendReservation{{RunID: "uid-egress", Agent: "agent-egress", Budget: "6",
+			EgressBytes: 4096}}
+		Expect(k8sClient.Status().Update(ctx, b)).To(Succeed())
+		got := &corev1beta1.SpendBudget{}
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(b), got)).To(Succeed())
+		Expect(got.Spec.EgressBytesPerRun.Value()).To(Equal(int64(10) << 30))
+		Expect(got.Spec.EgressAtCap).To(Equal(corev1beta1.EgressAtCapClose))
+		Expect(got.Status.EgressReserved).To(Equal(int64(4096)))
+		Expect(got.Status.Reservations[0].EgressBytes).To(Equal(int64(4096)))
+	})
 
 	It("accepts an egress bytes limit and keeps the egress bytes in the status", func() {
 		b := newBudget(func(b *corev1beta1.SpendBudget) {

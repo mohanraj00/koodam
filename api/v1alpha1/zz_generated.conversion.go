@@ -2363,6 +2363,8 @@ func autoConvert_v1alpha1_PeriodLimits_To_v1beta1_PeriodLimits(in *PeriodLimits,
 	out.Period = v1beta1.SpendPeriod(in.Period)
 	out.Spend = in.Spend
 	out.EgressBytes = in.EgressBytes
+	out.EgressBytesPerRun = in.EgressBytesPerRun
+	out.EgressAtCap = v1beta1.EgressAtCap(in.EgressAtCap)
 	return nil
 }
 
@@ -2375,6 +2377,8 @@ func autoConvert_v1beta1_PeriodLimits_To_v1alpha1_PeriodLimits(in *v1beta1.Perio
 	out.Period = SpendPeriod(in.Period)
 	out.Spend = in.Spend
 	out.EgressBytes = in.EgressBytes
+	out.EgressBytesPerRun = in.EgressBytesPerRun
+	out.EgressAtCap = EgressAtCap(in.EgressAtCap)
 	return nil
 }
 
@@ -2736,6 +2740,7 @@ func autoConvert_v1alpha1_SpendBudgetStatus_To_v1beta1_SpendBudgetStatus(in *Spe
 	out.Spend = in.Spend
 	out.Reserved = in.Reserved
 	out.EgressBytes = in.EgressBytes
+	out.EgressReserved = in.EgressReserved
 	if in.Reservations != nil {
 		in, out := &in.Reservations, &out.Reservations
 		*out = make([]v1beta1.SpendReservation, len(*in))
@@ -2764,6 +2769,7 @@ func autoConvert_v1beta1_SpendBudgetStatus_To_v1alpha1_SpendBudgetStatus(in *v1b
 	out.Spend = in.Spend
 	out.Reserved = in.Reserved
 	out.EgressBytes = in.EgressBytes
+	out.EgressReserved = in.EgressReserved
 	if in.Reservations != nil {
 		in, out := &in.Reservations, &out.Reservations
 		*out = make([]SpendReservation, len(*in))
@@ -2789,6 +2795,7 @@ func autoConvert_v1alpha1_SpendReservation_To_v1beta1_SpendReservation(in *Spend
 	out.RunID = in.RunID
 	out.Agent = in.Agent
 	out.Budget = in.Budget
+	out.EgressBytes = in.EgressBytes
 	return nil
 }
 
@@ -2801,6 +2808,7 @@ func autoConvert_v1beta1_SpendReservation_To_v1alpha1_SpendReservation(in *v1bet
 	out.RunID = in.RunID
 	out.Agent = in.Agent
 	out.Budget = in.Budget
+	out.EgressBytes = in.EgressBytes
 	return nil
 }
 

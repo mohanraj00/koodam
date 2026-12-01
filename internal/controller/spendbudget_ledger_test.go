@@ -20,6 +20,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
+	"strconv"
+	"sync"
 	"testing"
 	"time"
 
@@ -44,6 +47,7 @@ import (
 const (
 	ledgerRun1   = "run-1"
 	ledgerRun2   = "run-2"
+	ledgerRun3   = "run-3"
 	ledgerHuge   = "huge"
 	ledgerGone   = "gone"
 	ledgerSmall  = "small"
@@ -89,9 +93,13 @@ func TestRebuildLedgerCap(t *testing.T) {
 		runs = append(runs, a)
 	}
 	s := &corev1beta1.SpendBudgetStatus{}
-	rebuildLedger(s, runs, start, end, resource.MustParse("10"), 2)
+	rebuildLedger(s, runs, start, end, resource.MustParse("10"), 2, func(types.UID) int64 { return 5 })
 	if len(s.Reservations) != 2 || s.Reserved != "6" {
 		t.Errorf("reservations %d, reserved %s; want 2 and 6", len(s.Reservations), s.Reserved)
+	}
+	// The egress reservation of each active run is in egressReserved, also with no reservation item.
+	if s.EgressReserved != 15 || s.Reservations[0].EgressBytes != 5 {
+		t.Errorf("egress reserved %d, item %d; want 15 and 5", s.EgressReserved, s.Reservations[0].EgressBytes)
 	}
 }
 
@@ -503,20 +511,22 @@ var _ = Describe("SpendBudget ledger", func() {
 		Expect(b.Status.Reservations[0].Agent).To(Equal(ledgerActive))
 	})
 
-	// capEnv returns the values of the egress byte cap in the agent container of the Job of a run.
-	capEnv := func(job string) []string {
+	// jobEnv returns the values of the name in the agent container of the Job of a run.
+	jobEnv := func(job, name string) []string {
 		j := &batchv1.Job{}
 		Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: ns, Name: job}, j)).To(Succeed())
 		var out []string
 		for _, c := range j.Spec.Template.Spec.Containers {
 			for _, e := range c.Env {
-				if c.Name == agentContainer && e.Name == egressCapEnv {
+				if c.Name == agentContainer && e.Name == name {
 					out = append(out, e.Value)
 				}
 			}
 		}
 		return out
 	}
+	// capEnv returns the values of the egress byte cap in the agent container of the Job of a run.
+	capEnv := func(job string) []string { return jobEnv(job, egressCapEnv) }
 	setEgressLimit := func(limit string) {
 		b := budget()
 		q := resource.MustParse(limit)
@@ -632,6 +642,168 @@ var _ = Describe("SpendBudget ledger", func() {
 		Expect(totals.runs).To(BeEmpty())
 	})
 
+	// setEgressPerRun sets the period limit, the reservation of each run and the action at the cap.
+	setEgressPerRun := func(limit, perRun string, atCap corev1beta1.EgressAtCap) {
+		b := budget()
+		l, p := resource.MustParse(limit), resource.MustParse(perRun)
+		b.Spec.EgressBytes, b.Spec.EgressBytesPerRun, b.Spec.EgressAtCap = &l, &p, atCap
+		Expect(k8sClient.Update(ctx, b)).To(Succeed())
+	}
+	const (
+		gi = int64(1) << 30
+		// overshoot is the most that the proxy lets a run with one open connection go above its cap:
+		// one copy step of 32 KiB for each direction.
+		overshoot = int64(2 * 32 << 10)
+	)
+
+	It("reserves the egress bytes of each run, and holds a run that does not fit", func() {
+		totals := &fakeEgressTotals{bytes: map[string]int64{}}
+		r.Egress, r.EgressTotals = testEgress, totals
+		setEgressPerRun("10Gi", "4Gi", corev1beta1.EgressAtCapClose)
+		newRun(ledgerRun1, "1")
+		newRun(ledgerRun2, "1")
+		newRun(ledgerRun3, "1")
+
+		By("each run gets its reservation as its cap, and the close at the cap")
+		reconcileRun(ledgerRun1)
+		reconcileRun(ledgerRun2)
+		for _, job := range []string{ledgerJob1, "kd-" + ledgerRun2} {
+			Expect(capEnv(job)).To(Equal([]string{strconv.FormatInt(4*gi, 10)}))
+			Expect(jobEnv(job, egressAtCapEnv)).To(Equal([]string{egressAtCapClose}))
+		}
+		b := budget()
+		Expect(b.Status.EgressReserved).To(Equal(8 * gi))
+		Expect(b.Status.Reservations).To(HaveLen(2))
+		Expect(b.Status.Reservations[0].EgressBytes).To(Equal(4 * gi))
+
+		By("run 3 waits, because 8Gi + 4Gi is more than 10Gi")
+		expectWaits(ledgerRun3, reconcileRun(ledgerRun3))
+		c := meta.FindStatusCondition(run(ledgerRun3).Status.Conditions, condProvisioned)
+		Expect(c.Message).To(ContainSubstring("egress reservations"))
+
+		By("the settle step replaces the reservation of run 1 with its measured total")
+		totals.bytes[string(run(ledgerRun1).UID)] = 4*gi + overshoot
+		endRunJob(ctx, types.NamespacedName{Namespace: ns, Name: ledgerJob1}, batchv1.JobComplete)
+		reconcileRun(ledgerRun1)
+		b = budget()
+		Expect(b.Status.EgressBytes).To(Equal(4*gi + overshoot))
+		Expect(b.Status.EgressReserved).To(Equal(4 * gi))
+		Expect(b.Status.Reservations).To(HaveLen(1))
+
+		By("run 3 still waits, because the measured total and the reservation of run 2 leave less than 4Gi")
+		expectWaits(ledgerRun3, reconcileRun(ledgerRun3))
+
+		By("run 2 ends with 1Gi, and run 3 starts with its reservation")
+		totals.bytes[string(run(ledgerRun2).UID)] = gi
+		endRunJob(ctx, types.NamespacedName{Namespace: ns, Name: "kd-" + ledgerRun2}, batchv1.JobComplete)
+		reconcileRun(ledgerRun2)
+		reconcileRun(ledgerRun3)
+		Expect(run(ledgerRun3).Status.Phase).To(Equal(corev1beta1.AgentRunning))
+		Expect(capEnv("kd-" + ledgerRun3)).To(Equal([]string{strconv.FormatInt(4*gi, 10)}))
+		b = budget()
+		Expect(b.Status.EgressBytes).To(Equal(5*gi + overshoot))
+		Expect(b.Status.EgressReserved).To(Equal(4 * gi))
+	})
+
+	It("keeps concurrent runs in the period limit, plus the bound of the proxy", func() {
+		totals := &fakeEgressTotals{bytes: map[string]int64{}}
+		r.Egress, r.EgressTotals = testEgress, totals
+		setEgressPerRun("8Gi", "4Gi", corev1beta1.EgressAtCapClose)
+		const count = 6
+		names := make([]string, 0, count)
+		for i := range count {
+			names = append(names, fmt.Sprintf("race-%d", i))
+			newRun(names[i], "1")
+		}
+
+		By("6 reconciles at the same time: the status update with the resourceVersion is the lock")
+		var wg sync.WaitGroup
+		for _, name := range names {
+			wg.Add(1)
+			go func() {
+				defer GinkgoRecover()
+				defer wg.Done()
+				req := reconcile.Request{NamespacedName: types.NamespacedName{Namespace: ns, Name: name}}
+				// A reconcile that loses the status update gets a conflict, and tries again.
+				for range 50 {
+					if _, err := r.Reconcile(ctx, req); err == nil {
+						return
+					}
+				}
+				Fail("the reconcile of " + name + " did not pass")
+			}()
+		}
+		wg.Wait()
+
+		By("only 2 runs start, and the sum of their caps is the period limit")
+		var started []string
+		var caps int64
+		for _, name := range names {
+			if run(name).Status.Phase != corev1beta1.AgentRunning {
+				continue
+			}
+			started = append(started, name)
+			env := capEnv("kd-" + name)
+			Expect(env).To(HaveLen(1))
+			n, err := strconv.ParseInt(env[0], 10, 64)
+			Expect(err).NotTo(HaveOccurred())
+			caps += n
+		}
+		Expect(started).To(HaveLen(2))
+		Expect(caps).To(Equal(8 * gi))
+		b := budget()
+		Expect(b.Status.EgressReserved).To(Equal(8 * gi))
+		Expect(b.Status.Reservations).To(HaveLen(2))
+
+		By("each run moves its cap and the bound of the proxy, and the period stays in the limit plus the bounds")
+		for _, name := range started {
+			totals.bytes[string(run(name).UID)] = 4*gi + overshoot
+			endRunJob(ctx, types.NamespacedName{Namespace: ns, Name: "kd-" + name}, batchv1.JobComplete)
+			reconcileRun(name)
+		}
+		b = budget()
+		Expect(b.Status.EgressReserved).To(BeZero())
+		Expect(b.Status.EgressBytes).To(Equal(8*gi + 2*overshoot))
+		Expect(b.Status.EgressBytes).To(BeNumerically("<=", b.Spec.EgressBytes.Value()+int64(len(started))*overshoot))
+
+		By("no other run starts in the period")
+		for _, name := range names {
+			if !slices.Contains(started, name) {
+				reconcileRun(name)
+				Expect(run(name).Status.Phase).To(Equal(corev1beta1.AgentPending))
+			}
+		}
+	})
+
+	It("keeps the egress reservations in a rebuild of the ledger", func() {
+		r.Egress = testEgress
+		setEgressPerRun("10Gi", "4Gi", "")
+		newRun(ledgerActive, "1")
+		reconcileRun(ledgerActive)
+		Expect(budget().Status.EgressReserved).To(Equal(4 * gi))
+
+		By("a change of spec.period rebuilds the ledger with the reservation of the old status")
+		b := budget()
+		q := resource.MustParse("3Gi")
+		b.Spec.Period, b.Spec.EgressBytesPerRun = corev1beta1.SpendPeriodMonth, &q
+		Expect(k8sClient.Update(ctx, b)).To(Succeed())
+		newRun(ledgerLater, "1")
+		reconcileRun(ledgerLater)
+		b = budget()
+		Expect(b.Status.Reservations).To(HaveLen(2))
+		Expect(b.Status.Reservations[0].EgressBytes).To(Equal(4 * gi))
+		Expect(b.Status.EgressReserved).To(Equal(7 * gi))
+
+		By("a lost status gives each active run the current reservation size")
+		b.Status = corev1beta1.SpendBudgetStatus{}
+		Expect(k8sClient.Status().Update(ctx, b)).To(Succeed())
+		newRun(ledgerNext, "1")
+		reconcileRun(ledgerNext)
+		b = budget()
+		Expect(b.Status.Reservations).To(HaveLen(3))
+		Expect(b.Status.EgressReserved).To(Equal(9 * gi))
+	})
+
 	It("removes a cap value from the Agent spec, and gives no cap without the egress proxy", func() {
 		setEgressLimit("1000")
 		a := &corev1beta1.Agent{
@@ -641,12 +813,34 @@ var _ = Describe("SpendBudget ledger", func() {
 		}
 		keep := corev1.EnvVar{Name: "KEEP_ME", Value: "1"}
 		pod := corev1.PodSpec{Containers: []corev1.Container{{Name: agentContainer,
-			Env: []corev1.EnvVar{{Name: egressCapEnv, Value: "999999"}, keep}}}}
+			Env: []corev1.EnvVar{{Name: egressCapEnv, Value: "999999"}, {Name: egressAtCapEnv, Value: "Refuse"}, keep}}}}
 		Expect(r.setEgressCap(ctx, a, &pod)).To(Succeed())
 		Expect(pod.Containers[0].Env).To(Equal([]corev1.EnvVar{keep}))
 		r.Egress = testEgress
 		Expect(r.setEgressCap(ctx, a, &pod)).To(Succeed())
 		Expect(pod.Containers[0].Env).To(Equal([]corev1.EnvVar{keep, {Name: egressCapEnv, Value: "1000"}}))
+
+		By("the close at the cap comes only from the SpendBudget")
+		b := budget()
+		b.Spec.EgressAtCap = corev1beta1.EgressAtCapClose
+		Expect(k8sClient.Update(ctx, b)).To(Succeed())
+		pod.Containers[0].Env = []corev1.EnvVar{{Name: egressAtCapEnv, Value: "Refuse"}, keep}
+		Expect(r.setEgressCap(ctx, a, &pod)).To(Succeed())
+		Expect(pod.Containers[0].Env).To(Equal([]corev1.EnvVar{keep, {Name: egressCapEnv, Value: "1000"},
+			{Name: egressAtCapEnv, Value: egressAtCapClose}}))
+
+		By("a run with a key and no egress reservation gets the reservation size, but not more than the room")
+		b = budget()
+		q := resource.MustParse("700")
+		b.Spec.EgressBytesPerRun = &q
+		Expect(k8sClient.Update(ctx, b)).To(Succeed())
+		Expect(r.setEgressCap(ctx, a, &pod)).To(Succeed())
+		Expect(pod.Containers[0].Env[1]).To(Equal(corev1.EnvVar{Name: egressCapEnv, Value: "700"}))
+		b = budget()
+		b.Status.EgressBytes, b.Status.EgressReserved = 300, 600
+		Expect(k8sClient.Status().Update(ctx, b)).To(Succeed())
+		Expect(r.setEgressCap(ctx, a, &pod)).To(Succeed())
+		Expect(pod.Containers[0].Env[1]).To(Equal(corev1.EnvVar{Name: egressCapEnv, Value: "100"}))
 	})
 })
 

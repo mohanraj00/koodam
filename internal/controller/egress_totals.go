@@ -38,6 +38,14 @@ import (
 // must agree with internal/egress.
 const egressCapEnv = "KOODAM_EGRESS_BYTES_CAP"
 
+// egressAtCapEnv is the env variable of the agent container with the action of the proxy at the
+// cap of the run. With the value egressAtCapClose, the proxy closes the open connections of the
+// run at the cap. The name and the value must agree with internal/egress.
+const (
+	egressAtCapEnv   = "KOODAM_EGRESS_AT_CAP"
+	egressAtCapClose = "Close"
+)
+
 // EgressTotals reads the egress bytes of a run from the egress proxy. If a proxy pod exists but
 // cannot answer now, RunBytes returns the sum of the other pods and a *PartialTotalsError.
 type EgressTotals interface {

@@ -63,6 +63,15 @@ spec:
           spec:
             description: spec defines the desired state of SpendBudget
             properties:
+              egressAtCap:
+                description: |-
+                  EgressAtCap is the action of the egress proxy when the egress bytes of a run are at its cap.
+                  Refuse refuses each new connection of the run, and the open connections continue. Close also
+                  closes each open connection of the run. If it is absent, the action is Refuse.
+                enum:
+                - Refuse
+                - Close
+                type: string
               egressBytes:
                 anyOf:
                 - type: integer
@@ -70,14 +79,29 @@ spec:
                 description: |-
                   EgressBytes is the maximum of egress bytes in one period. The egress proxy counts the bytes
                   in the two directions of each egress connection of a run. The model calls to the gateway do
-                  not count. A run starts only if the egress bytes of the period are less than the limit. The
-                  run gets the remaining bytes of the period as its cap. The proxy refuses each new connection
-                  of a run at its cap, and the open connections continue. If it is absent, there is no egress
-                  limit. The limit needs the egress proxy.
+                  not count. A run starts only if the egress bytes of the period are less than the limit. With
+                  no egressBytesPerRun, the run gets the remaining bytes of the period as its cap. The proxy
+                  refuses each new connection of a run at its cap. If it is absent, there is no egress limit.
+                  The limit needs the egress proxy.
                 pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
                 x-kubernetes-int-or-string: true
                 x-kubernetes-validations:
                 - message: egressBytes must be more than zero
+                  rule: quantity(string(self)).isGreaterThan(quantity('0'))
+              egressBytesPerRun:
+                anyOf:
+                - type: integer
+                - type: string
+                description: |-
+                  EgressBytesPerRun is the egress bytes that the ledger reserves for each run. It is also the
+                  egress byte cap of the run. A run starts only if the egress bytes of the period, the egress
+                  reservations of the active runs and this value are together not more than egressBytes. If it
+                  is absent, the ledger reserves no egress bytes, and concurrent runs can together go above
+                  egressBytes. It needs egressBytes. It must be more than zero and not more than egressBytes.
+                pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                x-kubernetes-int-or-string: true
+                x-kubernetes-validations:
+                - message: egressBytesPerRun must be more than zero
                   rule: quantity(string(self)).isGreaterThan(quantity('0'))
               period:
                 default: Day
@@ -103,6 +127,10 @@ spec:
             required:
             - spend
             type: object
+            x-kubernetes-validations:
+            - message: egressBytesPerRun needs egressBytes, and it must not be more
+                than egressBytes
+              rule: '!has(self.egressBytesPerRun) || (has(self.egressBytes) && !quantity(string(self.egressBytesPerRun)).isGreaterThan(quantity(string(self.egressBytes))))'
           status:
             description: status defines the observed state of SpendBudget
             properties:
@@ -175,6 +203,13 @@ spec:
                 format: int64
                 minimum: 0
                 type: integer
+              egressReserved:
+                description: |-
+                  EgressReserved is the sum of the egress byte reservations of the active runs that started
+                  in the current period. Only a SpendBudget with spec.egressBytesPerRun reserves egress bytes.
+                format: int64
+                minimum: 0
+                type: integer
               observedTime:
                 description: ObservedTime is the time when the controller last wrote
                   a change of the status.
@@ -207,6 +242,13 @@ spec:
                       maxLength: 64
                       minLength: 1
                       type: string
+                    egressBytes:
+                      description: |-
+                        EgressBytes is the egress byte reservation of the run, which is its egress byte cap. A run
+                        with no egress reservation does not have it.
+                      format: int64
+                      minimum: 0
+                      type: integer
                     runID:
                       description: RunID is the run ID of the Agent, which is its
                         UID.
@@ -297,6 +339,15 @@ spec:
           spec:
             description: spec defines the desired state of SpendBudget
             properties:
+              egressAtCap:
+                description: |-
+                  EgressAtCap is the action of the egress proxy when the egress bytes of a run are at its cap.
+                  Refuse refuses each new connection of the run, and the open connections continue. Close also
+                  closes each open connection of the run. If it is absent, the action is Refuse.
+                enum:
+                - Refuse
+                - Close
+                type: string
               egressBytes:
                 anyOf:
                 - type: integer
@@ -304,14 +355,29 @@ spec:
                 description: |-
                   EgressBytes is the maximum of egress bytes in one period. The egress proxy counts the bytes
                   in the two directions of each egress connection of a run. The model calls to the gateway do
-                  not count. A run starts only if the egress bytes of the period are less than the limit. The
-                  run gets the remaining bytes of the period as its cap. The proxy refuses each new connection
-                  of a run at its cap, and the open connections continue. If it is absent, there is no egress
-                  limit. The limit needs the egress proxy.
+                  not count. A run starts only if the egress bytes of the period are less than the limit. With
+                  no egressBytesPerRun, the run gets the remaining bytes of the period as its cap. The proxy
+                  refuses each new connection of a run at its cap. If it is absent, there is no egress limit.
+                  The limit needs the egress proxy.
                 pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
                 x-kubernetes-int-or-string: true
                 x-kubernetes-validations:
                 - message: egressBytes must be more than zero
+                  rule: quantity(string(self)).isGreaterThan(quantity('0'))
+              egressBytesPerRun:
+                anyOf:
+                - type: integer
+                - type: string
+                description: |-
+                  EgressBytesPerRun is the egress bytes that the ledger reserves for each run. It is also the
+                  egress byte cap of the run. A run starts only if the egress bytes of the period, the egress
+                  reservations of the active runs and this value are together not more than egressBytes. If it
+                  is absent, the ledger reserves no egress bytes, and concurrent runs can together go above
+                  egressBytes. It needs egressBytes. It must be more than zero and not more than egressBytes.
+                pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                x-kubernetes-int-or-string: true
+                x-kubernetes-validations:
+                - message: egressBytesPerRun must be more than zero
                   rule: quantity(string(self)).isGreaterThan(quantity('0'))
               period:
                 default: Day
@@ -337,6 +403,10 @@ spec:
             required:
             - spend
             type: object
+            x-kubernetes-validations:
+            - message: egressBytesPerRun needs egressBytes, and it must not be more
+                than egressBytes
+              rule: '!has(self.egressBytesPerRun) || (has(self.egressBytes) && !quantity(string(self.egressBytesPerRun)).isGreaterThan(quantity(string(self.egressBytes))))'
           status:
             description: status defines the observed state of SpendBudget
             properties:
@@ -409,6 +479,13 @@ spec:
                 format: int64
                 minimum: 0
                 type: integer
+              egressReserved:
+                description: |-
+                  EgressReserved is the sum of the egress byte reservations of the active runs that started
+                  in the current period. Only a SpendBudget with spec.egressBytesPerRun reserves egress bytes.
+                format: int64
+                minimum: 0
+                type: integer
               observedTime:
                 description: ObservedTime is the time when the controller last wrote
                   a change of the status.
@@ -441,6 +518,13 @@ spec:
                       maxLength: 64
                       minLength: 1
                       type: string
+                    egressBytes:
+                      description: |-
+                        EgressBytes is the egress byte reservation of the run, which is its egress byte cap. A run
+                        with no egress reservation does not have it.
+                      format: int64
+                      minimum: 0
+                      type: integer
                     runID:
                       description: RunID is the run ID of the Agent, which is its
                         UID.

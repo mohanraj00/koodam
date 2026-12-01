@@ -312,6 +312,24 @@ func TestEgressProxyReadsHolds(t *testing.T) {
 	}
 }
 
+// The proxy gets the count of the replicas of its Deployment. It divides the egress byte cap of a
+// run by this count.
+func TestEgressProxyReplicas(t *testing.T) {
+	for _, tc := range []struct {
+		set  []string
+		want int32
+	}{{nil, 2}, {[]string{"egressProxy.replicas=3"}, 3}} {
+		deps := decode[appsv1.Deployment](t, render(t, proxyValues, tc.set...), "Deployment", proxyName)
+		if len(deps) != 1 || deps[0].Spec.Replicas == nil || *deps[0].Spec.Replicas != tc.want {
+			t.Fatalf("got %d proxy Deployments, want 1 with %d replicas", len(deps), tc.want)
+		}
+		args := deps[0].Spec.Template.Spec.Containers[0].Args
+		if want := fmt.Sprintf("--replicas=%d", tc.want); !slices.Contains(args, want) {
+			t.Errorf("the proxy args %q have no %q", args, want)
+		}
+	}
+}
+
 // TestEgressProxyTotals checks the private totals port of the proxy, its token review, and the
 // projected token of the controller for the proxy audience.
 func TestEgressProxyTotals(t *testing.T) {

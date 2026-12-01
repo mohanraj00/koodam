@@ -241,6 +241,9 @@ spec:
         - "--totals-listen=:{{ int $ep.totalsPort }}"
         - "--totals-user=system:serviceaccount:{{ .Release.Namespace }}:{{ include "koodam.serviceAccountName" . }}"
         - --totals-audience=koodam-egress-proxy
+        # Each replica counts only its own connections, so it applies the egress byte cap of a run
+        # divided by the count of the replicas.
+        - "--replicas={{ int $ep.replicas }}"
         {{- with $namespaces }}
         - "--namespaces={{ join "," . }}"
         {{- end }}

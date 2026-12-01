@@ -171,7 +171,7 @@ func FuzzProfile(f *testing.F) {
 	})
 }
 
-// FuzzSpendBudget sets egressBytes in the 2 versions, or leaves it out.
+// FuzzSpendBudget sets the egress fields in the 2 versions, or leaves them out.
 func FuzzSpendBudget(f *testing.F) {
 	for seed := range int64(seeds) {
 		f.Add(seed, int64(0), false)
@@ -180,11 +180,17 @@ func FuzzSpendBudget(f *testing.F) {
 	f.Fuzz(func(t *testing.T, seed, n int64, set bool) {
 		roundTrip(t, seed, func(spoke *SpendBudget, hub *corev1beta1.SpendBudget) {
 			spoke.Spec.EgressBytes, hub.Spec.EgressBytes = nil, nil
+			spoke.Spec.EgressBytesPerRun, hub.Spec.EgressBytesPerRun = nil, nil
+			spoke.Spec.EgressAtCap, hub.Spec.EgressAtCap = "", ""
 			if set {
 				spoke.Spec.EgressBytes = resource.NewQuantity(n, resource.BinarySI)
 				hub.Spec.EgressBytes = resource.NewQuantity(n, resource.BinarySI)
+				spoke.Spec.EgressBytesPerRun = resource.NewQuantity(n, resource.BinarySI)
+				hub.Spec.EgressBytesPerRun = resource.NewQuantity(n, resource.BinarySI)
+				spoke.Spec.EgressAtCap, hub.Spec.EgressAtCap = EgressAtCapClose, corev1beta1.EgressAtCapClose
 			}
 			spoke.Status.EgressBytes, hub.Status.EgressBytes = n, n
+			spoke.Status.EgressReserved, hub.Status.EgressReserved = n, n
 		})
 	})
 }
