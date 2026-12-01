@@ -55,12 +55,15 @@ func TestParseReportAndCheck(t *testing.T) {
 	}{
 		{name: "a pass", msg: pass, reason: corev1beta1.EvidencePassed, verdict: corev1beta1.EvidencePass},
 		{name: "a fail", msg: fail, reason: corev1beta1.EvidenceFailed, verdict: corev1beta1.EvidenceFail},
+		{name: "an inconclusive run", msg: report("3", "inconclusive"), reason: corev1beta1.EvidenceInconclusive},
 		{name: "exit code 2", msg: report("2", "", "gate", `""`, "subject", `""`, "sha256", `""`, "format", "0"),
 			reason: corev1beta1.EvidenceNotVerified},
 		{name: "exit code 2 with a pass", msg: report("2", "pass"), reason: corev1beta1.EvidenceNotVerified},
 		{name: "a pass with exit code 1", msg: report("1", "pass"), reason: corev1beta1.EvidenceNotVerified},
 		{name: "a fail with exit code 0", msg: report("0", "fail"), reason: corev1beta1.EvidenceNotVerified},
 		{name: "a wrong subject", msg: report("0", "pass", "subject", `"`+testSubject+`0"`),
+			reason: corev1beta1.EvidenceSubjectMismatch},
+		{name: "an inconclusive run with a wrong subject", msg: report("3", "inconclusive", "subject", `"other"`),
 			reason: corev1beta1.EvidenceSubjectMismatch},
 		{name: "a wrong subject with a verdict that does not agree", msg: report("0", "fail", "subject", `"other"`),
 			reason: corev1beta1.EvidenceSubjectMismatch},
@@ -74,7 +77,10 @@ func TestParseReportAndCheck(t *testing.T) {
 		{name: "a key 2 times", msg: strings.Replace(pass, "{", `{"exit":1,`, 1), err: ErrKeys},
 		{name: "a missing key", msg: strings.Replace(pass, `"format":1,`, "", 1), err: ErrKeys},
 		{name: "a report version that is not known", msg: report("0", "pass", "v", "2"), err: ErrVersion},
-		{name: "exit code 3", msg: report("3", "pass"), err: ErrExitCode},
+		{name: "exit code 3 with a pass", msg: report("3", "pass"), err: ErrFieldForm},
+		{name: "exit code 3 with a fail", msg: report("3", "fail"), err: ErrFieldForm},
+		{name: "exit code 0 with an inconclusive verdict", msg: report("0", "inconclusive"), err: ErrFieldForm},
+		{name: "exit code 4", msg: report("4", "inconclusive"), err: ErrExitCode},
 		{name: "a result format that is not known", msg: report("0", "pass", "format", "2"), err: ErrFormat},
 		{name: "an exit code that is text", msg: report(`"0"`, "pass"), err: ErrFieldForm},
 		{name: "an exit code that is null", msg: report("null", "pass"), err: ErrFieldForm},
@@ -103,6 +109,19 @@ func TestParseReportAndCheck(t *testing.T) {
 				t.Fatalf("Check = %q, %q, want %q, %q", reason, verdict, c.reason, c.verdict)
 			}
 		})
+	}
+}
+
+func TestCheckRefusesInvalidExit(t *testing.T) {
+	for _, r := range []Report{
+		{Exit: 3, Verdict: "pass", Subject: testSubject},
+		{Exit: 3, Verdict: "fail", Subject: testSubject},
+		{Exit: 4, Verdict: "inconclusive", Subject: testSubject},
+	} {
+		if reason, verdict := r.Check(testSubject); reason != corev1beta1.EvidenceNotVerified || verdict != "" {
+			t.Errorf("Check with exit code %d and verdict %q = %q, %q, want NotVerified and no verdict",
+				r.Exit, r.Verdict, reason, verdict)
+		}
 	}
 }
 

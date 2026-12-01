@@ -43,6 +43,8 @@ const (
 	maxSubject = 512
 	// subjectPrefix names the subject form of an AppVersion.
 	subjectPrefix = "koodam.dev/appversion/v1:"
+	// verdictInconclusive is the Nookku verdict for a run that could not give a result for the app.
+	verdictInconclusive = "inconclusive"
 )
 
 // The errors of ParseReport. Each one gives the reason NotVerified.
@@ -50,7 +52,7 @@ var (
 	ErrNotJSON   = errors.New("the report is not one JSON object of the permitted size")
 	ErrKeys      = errors.New("the report does not have exactly the known keys, each one time")
 	ErrVersion   = errors.New("the report has a version that the parser does not know")
-	ErrExitCode  = errors.New("the report has an exit code that is not 0, 1 or 2")
+	ErrExitCode  = errors.New("the report has an exit code that is not 0, 1, 2 or 3")
 	ErrFormat    = errors.New("result.json has a format version that the parser does not know")
 	ErrFieldForm = errors.New("a field of the report does not have the permitted form")
 )
@@ -99,13 +101,15 @@ func ParseReport(msg string) (Report, error) {
 		return Report{}, ErrVersion
 	case r.Exit == 2:
 		return Report{V: r.V, Exit: r.Exit}, nil
-	case r.Exit != 0 && r.Exit != 1:
+	case r.Exit != 0 && r.Exit != 1 && r.Exit != 3:
 		return Report{}, ErrExitCode
 	case r.Format != ResultFormat:
 		return Report{}, ErrFormat
 	case !reGateID.MatchString(r.Gate) || !validSubject(r.Subject) || !reSHA256.MatchString(r.SHA256) ||
-		!reVersion.MatchString(r.Nookku) ||
-		(r.Verdict != string(corev1beta1.EvidencePass) && r.Verdict != string(corev1beta1.EvidenceFail)):
+		!reVersion.MatchString(r.Nookku):
+		return Report{}, ErrFieldForm
+	case r.Exit == 3 && r.Verdict != verdictInconclusive,
+		r.Exit != 3 && r.Verdict != string(corev1beta1.EvidencePass) && r.Verdict != string(corev1beta1.EvidenceFail):
 		return Report{}, ErrFieldForm
 	}
 	return r, nil
@@ -152,7 +156,8 @@ func validSubject(s string) bool {
 // check. The verdict is empty if the controller does not accept the record.
 func (r Report) Check(want string) (reason string, verdict corev1beta1.EvidenceVerdict) {
 	switch {
-	case r.Exit != 0 && r.Exit != 1:
+	case r.Exit != 0 && r.Exit != 1 && r.Exit != 3,
+		r.Exit == 3 && r.Verdict != verdictInconclusive:
 		return corev1beta1.EvidenceNotVerified, ""
 	case r.Subject != want:
 		return corev1beta1.EvidenceSubjectMismatch, ""
@@ -160,6 +165,8 @@ func (r Report) Check(want string) (reason string, verdict corev1beta1.EvidenceV
 		return corev1beta1.EvidencePassed, corev1beta1.EvidencePass
 	case r.Exit == 1 && r.Verdict == string(corev1beta1.EvidenceFail):
 		return corev1beta1.EvidenceFailed, corev1beta1.EvidenceFail
+	case r.Exit == 3:
+		return corev1beta1.EvidenceInconclusive, ""
 	}
 	return corev1beta1.EvidenceNotVerified, ""
 }

@@ -19,6 +19,8 @@ package controller
 import (
 	"context"
 	"fmt"
+	"strings"
+	"testing"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -33,6 +35,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
@@ -317,3 +320,72 @@ var _ = Describe("AppVersion evidence gate", func() {
 		Entry("a Job that failed", corev1beta1.EvidenceJobFailed, false, nil, nil),
 	)
 })
+
+func TestAppVersionInconclusiveGate(t *testing.T) {
+	g := NewWithT(t)
+	ctx := t.Context()
+	digest := "sha256:" + strings.Repeat("1", 64)
+	port := corev1.ContainerPort{Name: jobIngHTTPPortName, ContainerPort: 8080}
+	app := &corev1beta1.App{ObjectMeta: metav1.ObjectMeta{Name: "gate-app", Namespace: "gate-ns", UID: "app-uid"}}
+	av := &corev1beta1.AppVersion{
+		ObjectMeta: metav1.ObjectMeta{Name: "v2", Namespace: app.Namespace, UID: "version-uid"},
+		Spec: corev1beta1.AppVersionSpec{
+			AppRef: corev1beta1.AppReference{Name: app.Name},
+			Gate: &corev1beta1.AppVersionGate{Nookku: corev1beta1.NookkuGate{
+				Image: gateTestImage, Root: gateTestRoot, GateFile: gateTestFile,
+			}},
+		},
+		Status: corev1beta1.AppVersionStatus{BoundAppUID: app.UID},
+	}
+	deploy := &appsv1.Deployment{ObjectMeta: appVersionMeta(av),
+		Spec: appsv1.DeploymentSpec{Replicas: new(int32(1)), Template: corev1.PodTemplateSpec{
+			Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: corev1beta1.AppContainerName,
+				Image: "registry.example.com/app@" + digest, Ports: []corev1.ContainerPort{port}}}},
+		}},
+		Status: appsv1.DeploymentStatus{Replicas: 1, UpdatedReplicas: 1, ReadyReplicas: 1},
+	}
+	svc := &corev1.Service{ObjectMeta: appVersionMeta(av),
+		Spec: corev1.ServiceSpec{Ports: []corev1.ServicePort{{Name: port.Name, Port: port.ContainerPort}}}}
+	subject := evidence.AppVersionSubject(av.Namespace, av.Name, av.UID, digest)
+	job := gateJob(av, gateTarget(av, deploy), subject)
+	job.UID = "job-uid"
+	job.Status.Conditions = []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}}
+	report := fmt.Sprintf(`{"v":1,"exit":3,"gate":"gate-20261119-030000-0a1b2c3d","subject":%q,"verdict":"inconclusive","sha256":%q,"format":1,"nookku":"1.0.0"}`,
+		subject, strings.Repeat("3", 64))
+	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: job.Name + "-pod", Namespace: av.Namespace,
+		Labels:          map[string]string{batchv1.JobNameLabel: job.Name},
+		OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(job, batchv1.SchemeGroupVersion.WithKind("Job"))}},
+		Spec: job.Spec.Template.Spec,
+		Status: corev1.PodStatus{Phase: corev1.PodSucceeded, ContainerStatuses: []corev1.ContainerStatus{{
+			Name: gateVerifyContainer, State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{
+				ExitCode: 0, Message: report}}}}},
+	}
+	c := fake.NewClientBuilder().WithObjects(deploy, svc, job, pod).Build()
+	rec := &AppVersionReconciler{Client: c, APIReader: c}
+	g.Expect(rec.applyGate(ctx, av, deploy)).To(Succeed())
+	condition := meta.FindStatusCondition(av.Status.Conditions, corev1beta1.AppVersionEvidence)
+	g.Expect(condition).NotTo(BeNil())
+	g.Expect(condition.Status).To(Equal(metav1.ConditionFalse))
+	g.Expect(condition.Reason).To(Equal(corev1beta1.EvidenceInconclusive))
+	g.Expect(condition.Message).To(And(
+		ContainSubstring("A cause outside the app made the gate run inconclusive."),
+		ContainSubstring("Create a new AppVersion to run the gate again when the cause is gone."),
+	))
+	g.Expect(av.Status.Evidence).To(BeNil())
+
+	ep := &corev1beta1.AppEndpoint{Port: port.Name,
+		Versions: []corev1beta1.AppEndpointVersion{{Name: av.Name, Weight: new(int32(100))}}}
+	status := &corev1beta1.AppEndpointStatus{}
+	appRec := &AppReconciler{APIReader: c}
+	refs, pins, _, err := appRec.backends(ctx, app, ep, []corev1beta1.AppVersion{*av}, status)
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(refs).To(BeEmpty())
+	g.Expect(pins).To(BeEmpty())
+	g.Expect(status.Weights).To(Equal([]corev1beta1.AppEndpointVersion{{Name: av.Name, Weight: new(int32(0))}}))
+
+	before := *condition
+	g.Expect(c.Delete(ctx, job)).To(Succeed())
+	g.Expect(rec.applyGate(ctx, av, deploy)).To(Succeed())
+	g.Expect(meta.FindStatusCondition(av.Status.Conditions, corev1beta1.AppVersionEvidence)).To(Equal(&before))
+	g.Expect(apierrors.IsNotFound(c.Get(ctx, client.ObjectKeyFromObject(job), &batchv1.Job{}))).To(BeTrue())
+}
