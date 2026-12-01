@@ -73,6 +73,8 @@ type podID struct {
 	runID  string
 	runCap int64
 	capped bool
+	// closeAtCap is true if the container has the value AtCapClose for RunAtCapEnv.
+	closeAtCap bool
 }
 
 // newPodID returns the identity of the pod from its labels. The user is the user label, as for
@@ -86,7 +88,7 @@ func newPodID(p *corev1.Pod, apps bool) podID {
 	if !app && !version {
 		id.agent, id.workspace, id.run = l[AgentLabel], l[WorkspaceLabel], l[RunLabel]
 		if id.agent != "" && id.workspace == "" {
-			id.runID, id.runCap, id.capped = runEnv(p)
+			id.runID, id.runCap, id.capped, id.closeAtCap = runEnv(p)
 		}
 		return id
 	}
@@ -104,9 +106,9 @@ func newPodID(p *corev1.Pod, apps bool) podID {
 // runEnv returns the run ID and the egress byte cap from the env of the agent container. The last
 // value of a name applies, as in the kubelet. The controller adds its values after the env of the
 // Agent spec, and the pod template merge refuses these names. A cap that is not a decimal integer of
-// 0 or more is no cap.
-func runEnv(p *corev1.Pod) (runID string, runCap int64, capped bool) {
-	capValue := ""
+// 0 or more is no cap. closeAtCap is true only for a run with a cap and the value AtCapClose.
+func runEnv(p *corev1.Pod) (runID string, runCap int64, capped, closeAtCap bool) {
+	capValue, atCap := "", ""
 	for _, c := range p.Spec.Containers {
 		if c.Name != agentContainer {
 			continue
@@ -117,13 +119,15 @@ func runEnv(p *corev1.Pod) (runID string, runCap int64, capped bool) {
 				runID = e.Value
 			case RunCapEnv:
 				capValue = e.Value
+			case RunAtCapEnv:
+				atCap = e.Value
 			}
 		}
 	}
 	if n, err := strconv.ParseInt(capValue, 10, 64); err == nil && n >= 0 && runID != "" {
-		return runID, n, true
+		return runID, n, true, atCap == AtCapClose
 	}
-	return runID, 0, false
+	return runID, 0, false, false
 }
 
 // PodIndex maps a pod IP to the Koodam pod with that IP. Its methods are safe for concurrent use.
@@ -278,7 +282,7 @@ func (x *PodIndex) Identify(r *http.Request, sp *Span) error {
 		}
 		sp.Namespace, sp.Pod, sp.Agent, sp.Workspace, sp.Run, sp.User, sp.App, sp.AppVersion =
 			id.namespace, id.pod, id.agent, id.workspace, id.run, id.user, id.app, id.appVersion
-		sp.RunID, sp.runCap, sp.capped = id.runID, id.runCap, id.capped
+		sp.RunID, sp.runCap, sp.capped, sp.closeAtCap = id.runID, id.runCap, id.capped, id.closeAtCap
 		return nil
 	default:
 		sp.Pod, sp.User = Unknown, Unknown

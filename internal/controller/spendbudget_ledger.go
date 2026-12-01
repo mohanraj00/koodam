@@ -415,8 +415,9 @@ func (r *AgentReconciler) settle(ctx context.Context, a *corev1beta1.Agent) erro
 	spend.Add(used)
 	b.Status.Spend, b.Status.Reserved = decimal(spend), decimal(reserved)
 	if b.Spec.EgressBytes != nil && r.EgressTotals != nil {
-		// The key is blocked and the run pods stopped. A connection that is open at this read
-		// does not count in the ledger. The span log of the proxy has it.
+		// The key is blocked and the run pods stopped. The proxy counts during the copy, so a
+		// connection that is open at this read counts with its bytes before the read. The span
+		// log of the proxy has all its bytes.
 		n, err := r.runEgressBytes(ctx, a)
 		if err != nil {
 			return err

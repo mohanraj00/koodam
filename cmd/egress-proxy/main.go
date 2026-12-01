@@ -129,9 +129,14 @@ func run() error {
 		"the only user that can read the totals, for example system:serviceaccount:<namespace>:<name>")
 	totalsAudience := flag.String("totals-audience", egress.TotalsAudience,
 		"the audience that the token of a totals request must have")
+	replicas := flag.Int("replicas", 1,
+		"the count of the proxy replicas. Each replica applies the egress byte cap of a run divided by this count")
 	flag.Parse()
 	if *totalsListen != "" && (*totalsUser == "" || *totalsAudience == "") {
 		return errors.New("--totals-listen needs --totals-user and --totals-audience")
+	}
+	if *replicas < 1 {
+		return errors.New("--replicas must be 1 or more")
 	}
 
 	var dns *egress.Resolver
@@ -152,6 +157,7 @@ func run() error {
 		Permit:       permitPublic(apiIP, proxyIP),
 		Meter:        egress.NewRunMeter(),
 	}
+	p.Meter.Replicas = *replicas
 	if err := setZone(p, *zone, *hostZones); err != nil {
 		return err
 	}

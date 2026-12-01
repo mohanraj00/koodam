@@ -152,10 +152,17 @@ type Span struct {
 	RunID    string `json:"runID,omitempty"`
 	RunBytes int64  `json:"runBytes,omitempty"`
 
-	// runCap is the egress byte cap of the run, if capped is true. Identify sets them.
-	runCap int64
-	capped bool
+	// runCap is the egress byte cap of the run, if capped is true. closeAtCap is true if the proxy
+	// closes the open connections of the run at the cap. Identify sets them.
+	runCap     int64
+	capped     bool
+	closeAtCap bool
+	// conn is the count of the call in the meter. Meter.Open sets it.
+	conn *runConn
 }
+
+// count adds n bytes of the call to the total of its run, during the copy.
+func (sp *Span) count(n int) { sp.conn.count(n) }
 
 // Sink receives each span. Write must be safe for concurrent use.
 type Sink interface{ Write(Span) }
@@ -224,8 +231,9 @@ type Proxy struct {
 	// denied and the reason quarantined. If Quarantine is nil, there is no quarantine. See
 	// Quarantines.Admit.
 	Quarantine func(sp *Span, stop func()) (done func() bool, ok bool)
-	// Meter counts the egress bytes of each Agent run, and refuses a new connection of a run at its
-	// cap. A model call to the gateway does not count. If Meter is nil, there is no count.
+	// Meter counts the egress bytes of each Agent run during the copy, and refuses a new connection
+	// of a run at its cap. For a run that closes at the cap, it also ends the open connections. A
+	// model call to the gateway does not count. If Meter is nil, there is no count.
 	Meter *RunMeter
 
 	once      sync.Once
@@ -297,11 +305,16 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		r = r.WithContext(ctx)
 	}
 	if sp.Result == "" && sp.Kind != KindLLM {
+		// The context ends when the meter closes the connections of the run at the cap.
+		ctx, cancel := context.WithCancel(r.Context())
+		defer cancel()
+		end, ok := p.Meter.Open(&sp, cancel)
 		// This deferred call runs before the span write, so that the span has the run total.
-		defer p.Meter.Add(&sp)
-		if !p.Meter.Admit(&sp) {
+		defer end()
+		if !ok {
 			p.deny(w, &sp, ReasonEgressBytesCap)
 		}
+		r = r.WithContext(ctx)
 	}
 	if sp.Result == "" {
 		switch {
@@ -401,7 +414,8 @@ func (p *Proxy) connect(w http.ResponseWriter, r *http.Request, sp *Span) {
 		sp.Result, sp.Reason = ResultError, "upstream write"
 		return
 	}
-	sp.BytesIn, sp.BytesOut = pipe(client, buf.Reader, upstream, p.idle())
+	sp.count(len(hello))
+	sp.BytesIn, sp.BytesOut = pipe(client, buf.Reader, upstream, p.idle(), sp.conn)
 	sp.BytesOut += int64(len(hello))
 	sp.Result = ResultOK
 }
@@ -536,13 +550,21 @@ func (p *Proxy) reverse(w http.ResponseWriter, r *http.Request, sp *Span, rt htt
 	})
 	defer stop()
 	r = r.WithContext(ctx)
-	cw := &countWriter{ResponseWriter: w, a: &a}
-	body := &countReader{ReadCloser: r.Body, a: &a}
+	// A model call has no count in the meter. Then sp.conn is nil, and count does nothing.
+	cw := &countWriter{ResponseWriter: w, a: &a, conn: sp.conn}
+	body := &countReader{ReadCloser: r.Body, a: &a, conn: sp.conn}
 	r.Body = body
+	var upgrade *upgradeBody
 	rp := &httputil.ReverseProxy{
 		Rewrite: rewrite, Transport: rt,
 		ModifyResponse: func(resp *http.Response) error {
 			resp.Body = activeBody(resp.Body, &a)
+			// After a 101 answer, ReverseProxy copies between the pod connection and this body.
+			// These bytes do not go through cw and body.
+			if rw, ok := resp.Body.(io.ReadWriteCloser); ok && resp.StatusCode == http.StatusSwitchingProtocols {
+				upgrade = &upgradeBody{ReadWriteCloser: rw, conn: sp.conn}
+				resp.Body = upgrade
+			}
 			return nil
 		},
 		// The gateway streams the tokens. Each write goes to the pod at once.
@@ -566,6 +588,10 @@ func (p *Proxy) reverse(w http.ResponseWriter, r *http.Request, sp *Span, rt htt
 		}
 		// If fire ran, the past deadlines stay, and the server closes the connection.
 		sp.BytesIn, sp.BytesOut = cw.n, body.n.Load()
+		if upgrade != nil {
+			sp.BytesIn += upgrade.in.Load()
+			sp.BytesOut += upgrade.out.Load()
+		}
 		v := recover()
 		switch {
 		case fired.Load() && sp.Result != ResultDenied:
@@ -707,7 +733,8 @@ func (c *recordConn) Write([]byte) (int, error) { return 0, net.ErrClosed }
 
 // pipe copies in the 2 directions. When one direction ends, it closes the 2 connections, so
 // that an idle peer cannot keep the other copy and its goroutine.
-func pipe(client net.Conn, fromClient io.Reader, upstream net.Conn, idle time.Duration) (in, out int64) {
+// The meter counts the bytes of each write in conn. If conn is nil, there is no count.
+func pipe(client net.Conn, fromClient io.Reader, upstream net.Conn, idle time.Duration, conn *runConn) (in, out int64) {
 	// If no byte moves in the 2 directions for idle, close the 2 connections.
 	var a activity
 	defer a.watch(idle, func() {
@@ -716,15 +743,31 @@ func pipe(client net.Conn, fromClient io.Reader, upstream net.Conn, idle time.Du
 	})()
 	done := make(chan int64, 1)
 	go func() {
-		n, _ := io.Copy(upstream, &activeReader{Reader: fromClient, a: &a})
+		n, _ := io.Copy(meteredWriter{upstream, conn}, &activeReader{Reader: fromClient, a: &a})
 		_ = upstream.Close()
 		_ = client.Close()
 		done <- n
 	}()
-	in, _ = io.Copy(client, &activeReader{Reader: upstream, a: &a})
+	in, _ = io.Copy(meteredWriter{client, conn}, &activeReader{Reader: upstream, a: &a})
 	_ = upstream.Close()
 	_ = client.Close()
 	return in, <-done
+}
+
+// meteredWriter counts the bytes of each write in conn, and writes nothing after the meter stopped
+// conn. It has no ReadFrom, so io.Copy writes at most copyChunk bytes at one time.
+type meteredWriter struct {
+	io.Writer
+	conn *runConn
+}
+
+func (w meteredWriter) Write(b []byte) (int, error) {
+	if w.conn.stopped() {
+		return 0, errEgressCap
+	}
+	n, err := w.Writer.Write(b)
+	w.conn.count(n)
+	return n, err
 }
 
 func (p *Proxy) idle() time.Duration {
@@ -787,6 +830,8 @@ type countWriter struct {
 	status int
 	n      int64
 	a      *activity
+	// conn is the count of the call in the meter. It is nil for a call with no count.
+	conn *runConn
 }
 
 func (w *countWriter) WriteHeader(code int) {
@@ -798,6 +843,9 @@ func (w *countWriter) WriteHeader(code int) {
 }
 
 func (w *countWriter) Write(b []byte) (int, error) {
+	if w.conn.stopped() {
+		return 0, errEgressCap
+	}
 	if w.status == 0 {
 		w.status = http.StatusOK
 	}
@@ -805,6 +853,7 @@ func (w *countWriter) Write(b []byte) (int, error) {
 	w.n += int64(n)
 	if n > 0 {
 		w.a.touch()
+		w.conn.count(n)
 	}
 	return n, err
 }
@@ -824,13 +873,47 @@ type countReader struct {
 	io.ReadCloser
 	n atomic.Int64
 	a *activity
+	// conn is the count of the call in the meter. It is nil for a call with no count.
+	conn *runConn
 }
 
 func (r *countReader) Read(b []byte) (int, error) {
-	n, err := r.ReadCloser.Read(b)
+	if r.conn.stopped() {
+		return 0, errEgressCap
+	}
+	n, err := r.ReadCloser.Read(b[:min(len(b), copyChunk)])
 	r.n.Add(int64(n))
 	if n > 0 {
 		r.a.touch()
+		r.conn.count(n)
 	}
+	return n, err
+}
+
+// upgradeBody is the upstream connection after a 101 answer. It counts the bytes in the 2
+// directions: in go to the pod, and out come from the pod.
+type upgradeBody struct {
+	io.ReadWriteCloser
+	in, out atomic.Int64
+	conn    *runConn
+}
+
+func (u *upgradeBody) Read(b []byte) (int, error) {
+	if u.conn.stopped() {
+		return 0, errEgressCap
+	}
+	n, err := u.ReadWriteCloser.Read(b[:min(len(b), copyChunk)])
+	u.in.Add(int64(n))
+	u.conn.count(n)
+	return n, err
+}
+
+func (u *upgradeBody) Write(b []byte) (int, error) {
+	if u.conn.stopped() {
+		return 0, errEgressCap
+	}
+	n, err := u.ReadWriteCloser.Write(b)
+	u.out.Add(int64(n))
+	u.conn.count(n)
 	return n, err
 }
