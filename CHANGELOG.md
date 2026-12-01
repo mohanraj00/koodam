@@ -34,6 +34,10 @@ v0.7.1 is a patch release of v0.7.0. The API stays `v1beta1`, and the storage ve
 - `koodam ssh setup` writes the `KUBECONFIG` path, made absolute, into the SSH entry when `--kubeconfig` is empty and `KUBECONFIG` has exactly 1 path. Thus the entry works in a shell or a desktop app with no `KUBECONFIG`. If `KUBECONFIG` has more than 1 path, the command prints a warning that tells you to give `--kubeconfig` ([#593](https://github.com/mohanraj00/koodam/issues/593)).
 - `koodam tunnel` and `koodam ssh setup` get the optional flag `--max-upload-rate`. It limits the upload rate of the tunnel for a cluster that closes the port-forward at a fast upload. The default is no limit ([#594](https://github.com/mohanraj00/koodam/issues/594)).
 
+### Tests
+
+- The external e2e mode deletes the Agents of its run at the end of the suite, and stops at the start if `koodam-e2e` has Agents. A second run on the same cluster now passes ([#589](https://github.com/mohanraj00/koodam/issues/589)).
+
 ### Docs
 
 - Add the results of the public cloud test on Civo for v0.7.0 in `docs/results/`, and a link to them in [docs/cloud-test.md](docs/cloud-test.md) ([#590](https://github.com/mohanraj00/koodam/pull/590)).
