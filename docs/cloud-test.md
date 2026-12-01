@@ -63,10 +63,22 @@ The suite stops before it changes the cluster in these conditions:
 - The current kube context is not `E2E_CONTEXT`.
 - The label filter is not `cloud`.
 - `E2E_CHART_VERSION` is empty.
+- The namespace `koodam-e2e` has Agents. The message gives their names.
 
-If the context check fails, the suite also does not uninstall the chart at the end.
+If one of these checks fails, the suite also does not uninstall the chart at the end.
 
-The suite reaches the gateway with `kubectl port-forward`. It makes no LoadBalancer Service and no Ingress. At the end, it uninstalls the chart. The CRDs and the namespaces `koodam-system` and `koodam-e2e` stay until you delete the cluster.
+The suite reaches the gateway with `kubectl port-forward`. It makes no LoadBalancer Service and no Ingress.
+
+Each Agent that the suite makes has the label `e2e.koodam.dev/run`. Its value is a random run ID, one for each run. At the end, the suite deletes the Agents with the run ID of the run, after the specs collect their evidence. It does not delete an Agent with a different run ID or with no run ID. Then it uninstalls the chart. Thus you can run the suite again on the same cluster. The CRDs and the namespaces `koodam-system` and `koodam-e2e` stay until you delete the cluster.
+
+If the suite cannot delete the Agents of the run, it fails, gives the run ID and does not uninstall the chart. The controller must stay, because it removes the finalizer of each Agent. Before the next run, delete these Agents, and then uninstall the chart:
+
+```sh
+kubectl -n koodam-e2e delete agents -l e2e.koodam.dev/run=<the run ID>
+helm uninstall koodam -n koodam-system
+```
+
+If a run stops before the end, for example after an interrupt, its Agents stay. The next run then stops before it changes the cluster. Read the names in the message, and delete the Agents that you do not need.
 
 ## The upload limit of the port-forward
 

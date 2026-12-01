@@ -37,6 +37,8 @@ import (
 	. "github.com/onsi/gomega"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/intstr"
@@ -96,8 +98,10 @@ var (
 	chart         = "charts/koodam"
 	bundledValues = "charts/koodam/values-bundled.yaml"
 	// clusterChecked is true when the suite can change the cluster. In the external mode, the
-	// context guard sets it. AfterSuite changes the cluster only if it is true.
+	// context guard and the Agent check set it. AfterSuite changes the cluster only if it is true.
 	clusterChecked = !external
+	// runID is the value of utils.RunLabel on each Agent that this run makes.
+	runID string
 )
 
 // TestE2E installs the chart with the bundled gateway and runs the e2e specs. The default mode
@@ -110,6 +114,8 @@ func TestE2E(t *testing.T) {
 
 var _ = BeforeSuite(func() {
 	var err error
+	runID, err = utils.NewRunID()
+	Expect(err).NotTo(HaveOccurred())
 	if external {
 		useExternalCluster()
 	} else {
@@ -136,6 +142,10 @@ var _ = BeforeSuite(func() {
 	Expect(err).NotTo(HaveOccurred())
 	clientset, err = kubernetes.NewForConfig(restCfg)
 	Expect(err).NotTo(HaveOccurred())
+	if external {
+		checkNoAgents()
+		clusterChecked = true
+	}
 
 	By("making the namespaces")
 	for _, ns := range []string{systemNS, runNS} {
@@ -207,7 +217,61 @@ func useExternalCluster() {
 	Expect(err).NotTo(HaveOccurred(), "Failed to pull the release chart")
 	chart = filepath.Join(dir, "koodam")
 	bundledValues = filepath.Join(chart, "values-bundled.yaml")
-	clusterChecked = true
+}
+
+// checkNoAgents stops the suite if runNS has Agents before the first spec. It makes no change to
+// the cluster. The suite deletes only the Agents of its own run, so an Agent of an earlier run or
+// of a person stays, and a spec can fail on a name that exists.
+func checkNoAgents() {
+	By("checking that " + runNS + " has no Agents")
+	list := &corev1beta1.AgentList{}
+	err := k8s.List(ctx, list, client.InNamespace(runNS))
+	if meta.IsNoMatchError(err) {
+		// The cluster has no Agent CRD yet, thus it has no Agents.
+		return
+	}
+	Expect(err).NotTo(HaveOccurred())
+	names := make([]string, 0, len(list.Items))
+	for _, a := range list.Items {
+		names = append(names, a.Name)
+	}
+	Expect(utils.CheckNoAgents(runNS, names)).To(Succeed(), "The suite made no change to the cluster.")
+}
+
+// deleteRunAgents deletes the Agents in runNS that have the run ID of this run, and waits until
+// they are gone. It deletes no other object. The controller removes the finalizer of each Agent,
+// so the caller must call it before the chart uninstall.
+func deleteRunAgents() error {
+	list := &corev1beta1.AgentList{}
+	if err := k8s.List(ctx, list, client.InNamespace(runNS),
+		client.MatchingLabels{utils.RunLabel: runID}); err != nil {
+		return err
+	}
+	all := make([]*corev1beta1.Agent, 0, len(list.Items))
+	for i := range list.Items {
+		all = append(all, &list.Items[i])
+	}
+	owned := utils.OwnedBy(all, runID)
+	for _, a := range owned {
+		uid := a.UID
+		if err := k8s.Delete(ctx, a, client.Preconditions{UID: &uid}); client.IgnoreNotFound(err) != nil {
+			return err
+		}
+	}
+	deadline := time.Now().Add(5 * time.Minute)
+	for _, a := range owned {
+		for {
+			err := k8s.Get(ctx, client.ObjectKeyFromObject(a), &corev1beta1.Agent{})
+			if apierrors.IsNotFound(err) {
+				break
+			}
+			if time.Now().After(deadline) {
+				return fmt.Errorf("the Agent %s/%s is not gone after 5 minutes: %v", runNS, a.Name, err)
+			}
+			time.Sleep(time.Second)
+		}
+	}
+	return nil
 }
 
 // installChart installs or upgrades the chart with the values of the suite and the extra helm
@@ -286,6 +350,15 @@ var _ = AfterSuite(func() {
 	if !clusterChecked {
 		By("not uninstalling the chart, because the context guard did not pass")
 		return
+	}
+	// The external cluster stays after the run. The Agents of this run go, so that a second run
+	// can make Agents with the same names. Each spec collected its evidence in its AfterEach.
+	if external {
+		By("deleting the Agents of this run from " + runNS)
+		// The controller removes the finalizer of each Agent. If the delete fails, the chart
+		// stays, so that the controller can complete the delete.
+		Expect(deleteRunAgents()).To(Succeed(), "The chart stays. Delete the Agents with the label "+
+			utils.RunLabel+"="+runID+" in "+runNS+", and then uninstall the chart.")
 	}
 	By("uninstalling the chart")
 	_, _ = utils.Run(exec.Command("helm", "uninstall", release, "-n", systemNS))
