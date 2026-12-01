@@ -38,7 +38,14 @@ The new image gives `~/.codex` mode 700 also on a volume that applies `fsGroup` 
 
 ### Nookku 1.0.0
 
-The evidence gate and the Nookku data image pin Nookku 1.0.0. The gate does not pass for the new verdict `inconclusive` (exit code 3). If you use the evidence gate, check that your tests give a verdict that the gate accepts. [evidence-gate.md](evidence-gate.md) has the pin.
+The evidence gate and the Nookku data image pin Nookku 1.0.0. Nookku 1.0.0 has the new verdict `inconclusive` (exit code 3). For this verdict, the gate sets the condition `Evidence` to `False` with the new reason `Inconclusive`, and writes no record. The stop is final for the AppVersion. If a tool or an alert reads the reasons of the condition `Evidence`, add this reason to it. [evidence-gate.md](evidence-gate.md) has the pin and the check.
+
+### SSH entries
+
+`koodam ssh setup` writes a new form of the host entry in `~/.ssh/config.d/koodam`. An entry from v0.7.0 continues to work. Run `koodam ssh setup` again for a Workspace to get these changes in its entry:
+
+- If `--kubeconfig` is empty and `KUBECONFIG` has exactly 1 path, the entry has that path, made absolute. Thus the entry works in a shell or a desktop app with no `KUBECONFIG`. If `KUBECONFIG` has more than 1 path, give `--kubeconfig`.
+- If the port-forward of your cluster closes at a fast upload, give `--max-upload-rate`, for example `900K`. The default is no limit. [workspaces.md](workspaces.md) has the symptom and the workaround.
 
 ## Upgrade to v0.7.0
 

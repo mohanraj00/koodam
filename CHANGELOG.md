@@ -2,7 +2,7 @@
 
 This file records the changes for each Koodam version. The newest version is first.
 
-## v0.7.1 (2026-11-30)
+## v0.7.1 (2026-12-01)
 
 v0.7.1 is a patch release of v0.7.0. The API stays `v1beta1`, and the storage version of each CRD does not change. [Upgrade notes for v0.7.1](#upgrade-notes-for-v071) lists the changes that need a step, and [docs/upgrade.md](docs/upgrade.md#upgrade-to-v071) has the steps.
 
@@ -11,7 +11,8 @@ v0.7.1 is a patch release of v0.7.0. The API stays `v1beta1`, and the storage ve
 - **The egress byte limit of a SpendBudget.** The new field `spec.egressBytes` is optional. With no `egressBytes`, the ledger does not change. The limit is not exact: each proxy pod applies the cap of a run, and a connection that is open at the cap continues ([#599](https://github.com/mohanraj00/koodam/issues/599) makes it a hard limit). The chart adds the proxy port `egressProxy.totalsPort` (8082), a `tokenreviews` grant for the proxy ServiceAccount and a projected token for the controller. `helm upgrade` changes the SpendBudget CRD and starts the proxy pods and the manager pod again.
 - **Refused pod template claims.** The pod template check refuses a claim name of the form `home-<name>-0`, and an existing PersistentVolumeClaim that a Koodam object owns or labels. Before the upgrade, find the Agent, Workspace and AppVersion templates that use such a claim ([docs/upgrade.md](docs/upgrade.md#refused-pod-template-claims)).
 - **Workspace restart.** The default Workspace image is the image of v0.7.1, with the `~/.codex` fix. Each running Workspace pod with no `spec.image` starts again one time after the upgrade. The home PVC stays ([docs/upgrade.md](docs/upgrade.md#the-workspace-image)).
-- **Nookku 1.0.0.** The evidence gate and the Nookku data image pin Nookku 1.0.0. The gate does not pass for the new verdict `inconclusive`.
+- **Nookku 1.0.0.** The evidence gate and the Nookku data image pin Nookku 1.0.0. For the new verdict `inconclusive`, the gate sets the condition `Evidence` to `False` with the new reason `Inconclusive`. If a tool reads the reasons of the condition `Evidence`, add this reason to it.
+- **SSH entries.** `koodam ssh setup` writes a new form of the host entry. Run `koodam ssh setup` again for each Workspace to get the `KUBECONFIG` path or the `--max-upload-rate` flag in the entry ([docs/upgrade.md](docs/upgrade.md#ssh-entries)).
 
 ### Evidence gate
 
@@ -30,6 +31,8 @@ v0.7.1 is a patch release of v0.7.0. The API stays `v1beta1`, and the storage ve
 
 - The Workspace gives `~/.codex` mode 700 also on volumes that apply fsGroup ([#588](https://github.com/mohanraj00/koodam/issues/588)).
 - The pod template check refuses a claim name of the form `home-<name>-0`, and an existing PersistentVolumeClaim that a Koodam object owns or labels, for example the home claim of a different Workspace. The controller role adds the verb `get` on `persistentvolumeclaims` ([#564](https://github.com/mohanraj00/koodam/issues/564)).
+- `koodam ssh setup` writes the `KUBECONFIG` path, made absolute, into the SSH entry when `--kubeconfig` is empty and `KUBECONFIG` has exactly 1 path. Thus the entry works in a shell or a desktop app with no `KUBECONFIG`. If `KUBECONFIG` has more than 1 path, the command prints a warning that tells you to give `--kubeconfig` ([#593](https://github.com/mohanraj00/koodam/issues/593)).
+- `koodam tunnel` and `koodam ssh setup` get the optional flag `--max-upload-rate`. It limits the upload rate of the tunnel for a cluster that closes the port-forward at a fast upload. The default is no limit ([#594](https://github.com/mohanraj00/koodam/issues/594)).
 
 ### Docs
 
