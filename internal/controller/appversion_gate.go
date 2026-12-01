@@ -216,6 +216,10 @@ func (r *AppVersionReconciler) checkGate(ctx context.Context, av *corev1beta1.Ap
 		return r.applyGate(ctx, av, nil)
 	case corev1beta1.EvidenceSubjectMismatch:
 		set(metav1.ConditionFalse, reason, "The subject of the report is not the subject of this version.")
+	case corev1beta1.EvidenceInconclusive:
+		set(metav1.ConditionFalse, reason, "A cause outside the app made the gate run inconclusive. "+
+			"For example, the model provider can limit the rate of calls or a service can stop. "+
+			"Create a new AppVersion to run the gate again when the cause is gone.")
 	default:
 		set(metav1.ConditionFalse, reason,
 			"The gate result cannot be used, or its verdict does not agree with the exit code of the verify step.")
