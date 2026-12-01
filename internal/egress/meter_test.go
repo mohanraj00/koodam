@@ -380,12 +380,14 @@ func TestHTTPUpgradeCountsAndClosesAtTheCap(t *testing.T) {
 	}
 }
 
-// Each proxy replica applies its part of the cap: the cap divided by the count of the replicas.
+// For a run that divides its cap between the replicas, each proxy replica applies its part: the
+// cap divided by the count of the replicas. For each other run, each replica applies the full cap.
 func TestRunMeterReplicas(t *testing.T) {
 	m := NewRunMeter()
 	m.Replicas = 2
 	add(m, &Span{RunID: testRunID, BytesIn: 49})
-	sp := Span{RunID: testRunID, runCap: 100, capped: true}
+	sp := Span{RunID: testRunID, runCap: 100, capped: true, splitCap: true}
+	full := Span{RunID: testRunID, runCap: 100, capped: true}
 	if m.Limit(&sp) != 50 || !admit(m, &sp) {
 		t.Fatalf("the part is %d, and the meter refuses 49 bytes", m.Limit(&sp))
 	}
@@ -393,8 +395,16 @@ func TestRunMeterReplicas(t *testing.T) {
 	if admit(m, &sp) {
 		t.Fatal("the meter permits a connection at the part of the cap")
 	}
+	// The same run with no division of the cap gets the full cap on this replica.
+	if m.Limit(&full) != 100 || !admit(m, &full) {
+		t.Fatalf("the limit is %d, and the meter refuses 50 bytes with the full cap", m.Limit(&full))
+	}
+	add(m, &Span{RunID: testRunID, BytesOut: 50})
+	if admit(m, &full) {
+		t.Fatal("the meter permits a connection at the full cap")
+	}
 	// A cap that is less than the count of the replicas gives a part of 0.
-	if one := (Span{RunID: otherRun, runCap: 1, capped: true}); m.Limit(&one) != 0 || admit(m, &one) {
+	if one := (Span{RunID: otherRun, runCap: 1, capped: true, splitCap: true}); m.Limit(&one) != 0 || admit(m, &one) {
 		t.Fatal("the meter permits a connection with a part of 0")
 	}
 	if m.Limit(&Span{RunID: testRunID}) != -1 {
@@ -643,26 +653,34 @@ func TestRunEnv(t *testing.T) {
 	for _, tc := range tests {
 		p := agentPod(pod1, podA)
 		p.Spec.Containers = tc.containers
-		id, c, capped, atCap := runEnv(p)
-		if id != tc.runID || c != tc.runCap || capped != tc.capped || atCap {
-			t.Errorf("%s: got %q, %d, %v, %v", tc.name, id, c, capped, atCap)
+		id, c, capped, atCap, split := runEnv(p)
+		if id != tc.runID || c != tc.runCap || capped != tc.capped || atCap || split {
+			t.Errorf("%s: got %q, %d, %v, %v, %v", tc.name, id, c, capped, atCap, split)
 		}
 	}
-	// Only the last value Close of a run with a cap closes at the cap.
+	// Only the last value Close of a run with a cap closes at the cap. Only the last value Replicas
+	// of a run with a cap divides the cap between the replicas.
 	for _, tc := range []struct {
-		name string
-		env  []corev1.EnvVar
-		want bool
+		name         string
+		env          []corev1.EnvVar
+		close, split bool
 	}{
-		{"close", env(RunIDEnv, "u1", RunCapEnv, "500", RunAtCapEnv, AtCapClose), true},
-		{"the last value applies", env(RunIDEnv, "u1", RunCapEnv, "500", RunAtCapEnv, AtCapClose, RunAtCapEnv, "Refuse"), false},
-		{"a different case", env(RunIDEnv, "u1", RunCapEnv, "500", RunAtCapEnv, "close"), false},
-		{"close with no cap", env(RunIDEnv, "u1", RunAtCapEnv, AtCapClose), false},
+		{"close", env(RunIDEnv, "u1", RunCapEnv, "500", RunAtCapEnv, AtCapClose), true, false},
+		{"the last close value applies",
+			env(RunIDEnv, "u1", RunCapEnv, "500", RunAtCapEnv, AtCapClose, RunAtCapEnv, "Refuse"), false, false},
+		{"a different case", env(RunIDEnv, "u1", RunCapEnv, "500", RunAtCapEnv, "close"), false, false},
+		{"close with no cap", env(RunIDEnv, "u1", RunAtCapEnv, AtCapClose), false, false},
+		{"split", env(RunIDEnv, "u1", RunCapEnv, "500", RunCapSplitEnv, CapSplitReplicas), false, true},
+		{"the last split value applies",
+			env(RunIDEnv, "u1", RunCapEnv, "500", RunCapSplitEnv, "None", RunCapSplitEnv, CapSplitReplicas), false, true},
+		{"split with no cap", env(RunIDEnv, "u1", RunCapSplitEnv, CapSplitReplicas), false, false},
+		{"close and split", env(RunIDEnv, "u1", RunCapEnv, "500", RunAtCapEnv, AtCapClose, RunCapSplitEnv,
+			CapSplitReplicas), true, true},
 	} {
 		p := agentPod(pod1, podA)
 		p.Spec.Containers = []corev1.Container{{Name: agentContainer, Env: tc.env}}
-		if _, _, _, atCap := runEnv(p); atCap != tc.want {
-			t.Errorf("%s: got %v, want %v", tc.name, atCap, tc.want)
+		if _, _, _, atCap, split := runEnv(p); atCap != tc.close || split != tc.split {
+			t.Errorf("%s: got %v and %v, want %v and %v", tc.name, atCap, split, tc.close, tc.split)
 		}
 	}
 

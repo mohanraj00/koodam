@@ -46,6 +46,13 @@ const (
 	RunAtCapEnv = "KOODAM_EGRESS_AT_CAP"
 	// AtCapClose is the value of RunAtCapEnv that closes the open connections of a run at its cap.
 	AtCapClose = "Close"
+	// RunCapSplitEnv says how the proxy replicas apply the cap of the run. With the value
+	// CapSplitReplicas, each replica applies the cap divided by the count of the replicas. With each
+	// other value, and with no value, each replica applies the full cap.
+	RunCapSplitEnv = "KOODAM_EGRESS_CAP_SPLIT"
+	// CapSplitReplicas is the value of RunCapSplitEnv that divides the cap of a run between the
+	// proxy replicas.
+	CapSplitReplicas = "Replicas"
 	// agentContainer is the name of the agent container of a run pod.
 	agentContainer = "agent"
 )
@@ -76,9 +83,10 @@ type RunMeter struct {
 	// active run, because a run can have no connection for longer than the TTL. Gone starts the
 	// TTL when the run has no pod. If Active is nil, the TTL starts at the last change of the total.
 	Active func(runID string) bool
-	// Replicas is the count of the proxy replicas. Each replica counts only its own connections,
-	// so it applies the cap of a run divided by Replicas. Then the sum of the replicas is not more
-	// than the cap. A value less than 1 is 1.
+	// Replicas is the count of the proxy replicas. Each replica counts only its own connections.
+	// For a run that divides its cap between the replicas, each replica applies the cap divided by
+	// Replicas. Then the sum of the replicas is not more than the cap. For each other run, each
+	// replica applies the full cap. A value less than 1 is 1.
 	Replicas int
 
 	mu     sync.Mutex
@@ -127,13 +135,17 @@ func (m *RunMeter) now() time.Time {
 	return time.Now()
 }
 
-// Limit is the part of the cap of the run of sp for this proxy: the cap divided by Replicas. It is
-// -1 if the run has no cap.
+// Limit is the part of the cap of the run of sp for this proxy. For a run that divides its cap
+// between the replicas, it is the cap divided by Replicas. For each other run, it is the full cap.
+// It is -1 if the run has no cap.
 func (m *RunMeter) Limit(sp *Span) int64 {
-	if !sp.capped {
+	switch {
+	case !sp.capped:
 		return -1
+	case sp.splitCap:
+		return sp.runCap / int64(max(m.Replicas, 1))
 	}
-	return sp.runCap / int64(max(m.Replicas, 1))
+	return sp.runCap
 }
 
 // Open starts the count of a new connection of the run of sp. If ok is false, the total of the run
