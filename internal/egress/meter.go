@@ -59,6 +59,10 @@ type RunMeter struct {
 	TTL time.Duration
 	// Now gives the time. The default is time.Now.
 	Now func() time.Time
+	// Active is true if a pod of the run is still in the pod index. The meter keeps the total of an
+	// active run, because a run can have no connection for longer than the TTL. Gone starts the
+	// TTL when the run has no pod. If Active is nil, the TTL starts at the last change of the total.
+	Active func(runID string) bool
 
 	mu     sync.Mutex
 	totals map[string]*runTotal
@@ -109,6 +113,20 @@ func (m *RunMeter) Add(sp *Span) {
 	sp.RunBytes = t.bytes
 }
 
+// Gone starts the TTL of the total of the run again. The pod index calls it when the last pod of
+// the run leaves the index, so the controller can read the total at the revoke.
+func (m *RunMeter) Gone(runID string) {
+	if m == nil {
+		return
+	}
+	now := m.now()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if t := m.totals[runID]; t != nil {
+		t.seen = now
+	}
+}
+
 // Total returns the egress bytes of the run on this proxy. A run with no connection has 0.
 func (m *RunMeter) Total(runID string) int64 {
 	if m == nil {
@@ -122,8 +140,8 @@ func (m *RunMeter) Total(runID string) int64 {
 	return 0
 }
 
-// prune removes the totals with no change in the TTL, at most one time each minute. The caller
-// holds m.mu.
+// prune removes the totals with no change in the TTL, at most one time each minute. A total of an
+// active run stays, and its TTL starts again. The caller holds m.mu.
 func (m *RunMeter) prune(now time.Time) {
 	if now.Sub(m.pruned) < time.Minute {
 		return
@@ -134,6 +152,10 @@ func (m *RunMeter) prune(now time.Time) {
 		ttl = DefaultTotalTTL
 	}
 	for id, t := range m.totals {
+		if m.Active != nil && m.Active(id) {
+			t.seen = now
+			continue
+		}
 		if now.Sub(t.seen) > ttl {
 			delete(m.totals, id)
 		}

@@ -32,6 +32,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/tools/events"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
@@ -559,6 +560,43 @@ var _ = Describe("SpendBudget ledger", func() {
 		Expect(budget().Status.EgressBytes).To(Equal(int64(400)))
 	})
 
+	It("waits for a proxy pod that is not ready, and after the wait settles the ready totals with an event", func() {
+		rec := events.NewFakeRecorder(4)
+		totals := &fakeEgressTotals{bytes: map[string]int64{}}
+		r.Egress, r.EgressTotals, r.Recorder = testEgress, totals, rec
+		setEgressLimit("1000")
+		newRun(ledgerRun1, "1")
+		reconcileRun(ledgerRun1)
+		uid := string(run(ledgerRun1).UID)
+		totals.bytes[uid] = 300
+		totals.err = &PartialTotalsError{Pods: []string{"proxy-1"}}
+		endRunJob(ctx, types.NamespacedName{Namespace: ns, Name: ledgerJob1}, batchv1.JobComplete)
+		request := reconcile.Request{NamespacedName: types.NamespacedName{Namespace: ns, Name: ledgerRun1}}
+		_, err := r.Reconcile(ctx, request)
+		Expect(err).To(MatchError(totals.err))
+
+		By("the run ended 1 minute ago, so the revoke tries again and keeps the reservation")
+		a := run(ledgerRun1)
+		a.Status.CompletedAt = &metav1.Time{Time: clock.Add(-time.Minute)}
+		Expect(k8sClient.Status().Update(ctx, a)).To(Succeed())
+		_, err = r.Reconcile(ctx, request)
+		Expect(err).To(MatchError(totals.err))
+		Expect(budget().Status.Reservations).To(HaveLen(1))
+		Expect(budget().Status.EgressBytes).To(BeZero())
+		Expect(rec.Events).To(BeEmpty())
+
+		By("the wait ends, and settle counts the totals of the ready proxy pods")
+		clock = clock.Add(egressTotalsWait)
+		reconcileRun(ledgerRun1)
+		b := budget()
+		Expect(b.Status.Reservations).To(BeEmpty())
+		Expect(b.Status.EgressBytes).To(Equal(int64(300)))
+		var e string
+		Expect(rec.Events).To(Receive(&e))
+		Expect(e).To(ContainSubstring("Warning " + reasonEgressTotalsPartial))
+		Expect(e).To(ContainSubstring("proxy-1"))
+	})
+
 	It("holds a run when the egress bytes of the period are at the limit", func() {
 		r.Egress, r.EgressTotals = testEgress, &fakeEgressTotals{}
 		setEgressLimit("1000")
@@ -621,8 +659,5 @@ type fakeEgressTotals struct {
 
 func (f *fakeEgressTotals) RunBytes(_ context.Context, runID string) (int64, error) {
 	f.runs = append(f.runs, runID)
-	if f.err != nil {
-		return 0, f.err
-	}
-	return f.bytes[runID], nil
+	return f.bytes[runID], f.err
 }

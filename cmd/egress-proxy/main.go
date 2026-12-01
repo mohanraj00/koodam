@@ -185,6 +185,9 @@ func run() error {
 		return err
 	}
 	pods := egress.NewPodIndex()
+	// The meter keeps the total of a run while the run has a pod, and for the TTL after its last pod
+	// leaves. The proxy serves no call yet.
+	p.Meter.Active, pods.RunGone = pods.HasRun, p.Meter.Gone
 	synced := make(chan error, 1)
 	go func() { synced <- syncCaches(ctx, cfg, cs, p, pods, list(*namespaces), *tenantTokens) }()
 	select {

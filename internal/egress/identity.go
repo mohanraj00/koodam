@@ -130,14 +130,28 @@ func runEnv(p *corev1.Pod) (runID string, runCap int64, capped bool) {
 // A pod that ends or that has a deletion timestamp leaves the index, because Kubernetes can give
 // its IP to a new pod.
 type PodIndex struct {
-	mu   sync.RWMutex
-	byIP map[string]map[string]podID // IP to pod key to identity
-	ipOf map[string][]string         // pod key to its IPs
+	mu    sync.RWMutex
+	byIP  map[string]map[string]podID // IP to pod key to identity
+	ipOf  map[string][]string         // pod key to its IPs
+	runOf map[string]string           // pod key to the run ID of an Agent pod
+	runs  map[string]int              // run ID to the count of its pods in the index
+
+	// RunGone, if it is not nil, gets the run ID when the last pod of a run leaves the index. The
+	// index calls it after it releases its lock. Set it before the first change of the index.
+	RunGone func(runID string)
 }
 
 // NewPodIndex returns an empty index.
 func NewPodIndex() *PodIndex {
-	return &PodIndex{byIP: map[string]map[string]podID{}, ipOf: map[string][]string{}}
+	return &PodIndex{byIP: map[string]map[string]podID{}, ipOf: map[string][]string{},
+		runOf: map[string]string{}, runs: map[string]int{}}
+}
+
+// HasRun is true if the index has a pod of the run. A pod with no IP yet counts.
+func (x *PodIndex) HasRun(runID string) bool {
+	x.mu.RLock()
+	defer x.mu.RUnlock()
+	return x.runs[runID] > 0
 }
 
 // Set adds the pod, or changes its entry. A pod with no Koodam label, or a pod that is not live,
@@ -149,12 +163,17 @@ func (x *PodIndex) Set(p *corev1.Pod) {
 // set is Set. If apps is false, a pod with an App label keeps its IPs, and the proxy refuses its
 // calls.
 func (x *PodIndex) set(p *corev1.Pod, apps bool) {
+	x.runGone(x.setLocked(p, apps))
+}
+
+// setLocked is set with the lock. It returns the run ID of the old entry if the run has no pod now.
+func (x *PodIndex) setLocked(p *corev1.Pod, apps bool) string {
 	key := p.Namespace + "/" + p.Name
 	x.mu.Lock()
 	defer x.mu.Unlock()
-	x.remove(key)
+	old := x.remove(key)
 	if !live(p) {
-		return
+		return old
 	}
 	id := newPodID(p, apps)
 	var ips []string
@@ -173,16 +192,33 @@ func (x *PodIndex) set(p *corev1.Pod, apps bool) {
 		x.byIP[ip][key] = id
 	}
 	x.ipOf[key] = ips
+	if id.runID != "" {
+		x.runOf[key] = id.runID
+		x.runs[id.runID]++
+	}
+	if x.runs[old] > 0 {
+		return ""
+	}
+	return old
 }
 
 // Delete removes the pod.
 func (x *PodIndex) Delete(namespace, name string) {
 	x.mu.Lock()
-	defer x.mu.Unlock()
-	x.remove(namespace + "/" + name)
+	gone := x.remove(namespace + "/" + name)
+	x.mu.Unlock()
+	x.runGone(gone)
 }
 
-func (x *PodIndex) remove(key string) {
+// runGone calls RunGone for a run with no pod. The caller does not hold the lock.
+func (x *PodIndex) runGone(runID string) {
+	if runID != "" && x.RunGone != nil {
+		x.RunGone(runID)
+	}
+}
+
+// remove removes the pod with the key. It returns the run ID of the pod if the run has no pod now.
+func (x *PodIndex) remove(key string) string {
 	for _, ip := range x.ipOf[key] {
 		delete(x.byIP[ip], key)
 		if len(x.byIP[ip]) == 0 {
@@ -190,6 +226,16 @@ func (x *PodIndex) remove(key string) {
 		}
 	}
 	delete(x.ipOf, key)
+	id, ok := x.runOf[key]
+	if !ok {
+		return ""
+	}
+	delete(x.runOf, key)
+	if x.runs[id]--; x.runs[id] > 0 {
+		return ""
+	}
+	delete(x.runs, id)
+	return id
 }
 
 func live(p *corev1.Pod) bool {

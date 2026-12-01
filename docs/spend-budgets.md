@@ -66,15 +66,18 @@ The rules of the period:
 2. A run starts only if `status.egressBytes` is less than `spec.egressBytes`. If not, the run waits with the reason `PeriodBudgetExceeded`, as for the spend.
 3. The controller gives the run a cap: the remaining bytes of the period at the start of the run. The cap is in the env variable `KOODAM_EGRESS_BYTES_CAP` of the container `agent`. The controller removes each value of this name that comes from the Agent spec.
 4. When the total of the run on a proxy pod is at the cap or more, that proxy pod refuses each new connection of the run with the reason `EgressBytesCap`. The open connections of the run continue until they end.
-5. At the revoke, the controller reads the total of the run from each ready proxy pod and adds the totals to `status.egressBytes`. If a proxy pod does not answer, the revoke fails and tries again. The run keeps its reservation until then.
-6. At the start of a new period, `status.egressBytes` is 0.
+5. At the revoke, the controller reads the total of the run from each ready proxy pod and adds the totals to `status.egressBytes`. If a ready proxy pod does not answer, the revoke fails and tries again. The run keeps its reservation and its finalizer until then.
+6. A proxy pod that is not ready and not ended can have counts of the run. Thus the revoke also tries again for such a pod. 5 minutes after the end of the run (`status.completedAt`, or `status.revokedAt`), the controller counts the ready proxy pods only. It then records a Warning event with the reason `EgressTotalsPartial` on the Agent. The event gives the names of the proxy pods that it did not count.
+7. A proxy pod that is deleted or ended lost its counts. The controller does not wait for it.
+8. At the start of a new period, `status.egressBytes` is 0.
 
 The proxy serves the totals on a private port (`egressProxy.totalsPort`, 8082). The proxy Service does not have this port, and the NetworkPolicy of the proxy permits only the controller pods to it. Each request needs a ServiceAccount token of the controller for the audience `koodam-egress-proxy`. The proxy checks the token with a TokenReview. The API server does not accept a token with this audience, so the proxy cannot use the token. Each span of a run also has `runID` and `runBytes`, so the span log keeps the totals after a restart of the proxy.
 
 The limits of the egress bytes:
 
 - Each proxy pod counts only its own connections and applies the full cap to that count. With 2 proxy replicas, a run can move up to 2 times its cap before a refusal.
-- A restart of a proxy pod sets the totals of that pod to 0. The controller cannot read them, but the span log has them.
+- A restart of a proxy pod sets the totals of that pod to 0. The controller cannot read them, but the span log has them. The same is true for a proxy pod that is deleted or ended, and for a proxy pod that is not ready 5 minutes after the end of the run.
+- A proxy pod keeps the total of a run while a pod of the run exists, and for 24 hours after the last pod of the run ends. Read the span log for a later count.
 - The concurrent runs of a period do not reserve bytes. Each run gets the remaining bytes at its start as its cap. Thus the runs together can go above the limit.
 - A connection that is open at the revoke does not count in `status.egressBytes`. The span log has it.
 - A rebuild of the ledger cannot count the egress bytes again. It keeps the old `status.egressBytes` only if the old period overlaps the new period.

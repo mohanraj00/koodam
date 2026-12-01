@@ -18,15 +18,18 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -74,9 +77,32 @@ func TestProxyTotals(t *testing.T) {
 	totals := ProxyTotals{Reader: rd, Namespace: totalsNS, PodLabels: labels, Port: srvPort, TokenFile: tokenFile}
 	ctx := context.Background()
 
-	// The 2 ready proxy pods have the same address in this test. Each gives 21.
-	if n, err := totals.RunBytes(ctx, runID); err != nil || n != 42 {
-		t.Fatalf("got %d, %v, want 42", n, err)
+	// The 2 ready proxy pods have the same address in this test. Each gives 21. A pod that is not
+	// ready and not ended can have counts, so the read gives the sum and a retry error.
+	n, err := totals.RunBytes(ctx, runID)
+	var partial *PartialTotalsError
+	if !errors.As(err, &partial) || n != 42 {
+		t.Fatalf("got %d, %v, want 42 and a partial error", n, err)
+	}
+	slices.Sort(partial.Pods)
+	if !slices.Equal(partial.Pods, []string{"proxy-not-ready", "proxy-pending"}) {
+		t.Fatalf("got the pods %v that are not ready", partial.Pods)
+	}
+
+	// A deleted or ended proxy pod lost its totals. The read skips it.
+	deleted := proxyPod("proxy-deleted", corev1.PodRunning, corev1.ConditionFalse, labels)
+	deleted.DeletionTimestamp, deleted.Finalizers = &metav1.Time{Time: time.Now()}, []string{"test/hold"}
+	readyOnly := fake.NewClientBuilder().WithScheme(scheme.Scheme).WithObjects(
+		proxyPod("proxy-a", corev1.PodRunning, corev1.ConditionTrue, labels),
+		proxyPod("proxy-b", corev1.PodRunning, corev1.ConditionTrue, labels),
+		proxyPod("proxy-failed", corev1.PodFailed, corev1.ConditionFalse, labels),
+		proxyPod("proxy-succeeded", corev1.PodSucceeded, corev1.ConditionFalse, labels),
+		deleted,
+	).Build()
+	ready := totals
+	ready.Reader = readyOnly
+	if n, err := ready.RunBytes(ctx, runID); err != nil || n != 42 {
+		t.Fatalf("got %d, %v, want 42 with the deleted and ended pods skipped", n, err)
 	}
 
 	tests := []struct {
@@ -98,7 +124,7 @@ func TestProxyTotals(t *testing.T) {
 		if err := os.WriteFile(tokenFile, []byte(tc.token), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		n, err := totals.RunBytes(ctx, tc.runID)
+		n, err := ready.RunBytes(ctx, tc.runID)
 		if err == nil || n != 0 {
 			t.Errorf("%s: got %d, %v, want an error", tc.name, n, err)
 			continue
@@ -111,7 +137,7 @@ func TestProxyTotals(t *testing.T) {
 	if err := os.Remove(tokenFile); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := totals.RunBytes(ctx, runID); err == nil {
+	if _, err := ready.RunBytes(ctx, runID); err == nil {
 		t.Fatal("a read with no token file passed")
 	}
 }

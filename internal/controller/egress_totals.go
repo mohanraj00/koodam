@@ -38,9 +38,22 @@ import (
 // must agree with internal/egress.
 const egressCapEnv = "KOODAM_EGRESS_BYTES_CAP"
 
-// EgressTotals reads the egress bytes of a run from the egress proxy.
+// EgressTotals reads the egress bytes of a run from the egress proxy. If a proxy pod exists but
+// cannot answer now, RunBytes returns the sum of the other pods and a *PartialTotalsError.
 type EgressTotals interface {
 	RunBytes(ctx context.Context, runID string) (int64, error)
+}
+
+// PartialTotalsError is the error of a totals read with proxy pods that exist and are not ready.
+// Such a pod can have counts of the run, so the caller tries again. The sum of the other pods
+// comes with the error.
+type PartialTotalsError struct {
+	// Pods are the names of the proxy pods that are not ready.
+	Pods []string
+}
+
+func (e *PartialTotalsError) Error() string {
+	return fmt.Sprintf("the egress proxy pods %s are not ready", strings.Join(e.Pods, ", "))
 }
 
 // maxTotalBody is the maximum size of the body of a totals answer.
@@ -48,7 +61,8 @@ const maxTotalBody = 4096
 
 // ProxyTotals reads the total of a run from each ready egress proxy pod, and adds them. Each proxy
 // pod counts only the connections that it received. A proxy pod that restarted lost its totals; its
-// span log keeps them. The controller lists the pods with its pods list rule.
+// span log keeps them. A proxy pod that is deleted or ended lost its totals, so the read skips it.
+// The controller lists the pods with its pods list rule.
 type ProxyTotals struct {
 	// Reader lists the proxy pods. It is the API reader, because the cache has no pods.
 	Reader client.Reader
@@ -67,7 +81,8 @@ type ProxyTotals struct {
 // errTotals is the error of a totals read that failed, with no text of the answer.
 var errTotals = errors.New("the egress proxy did not give the run total")
 
-// RunBytes returns the sum of the totals of the run on each ready proxy pod.
+// RunBytes returns the sum of the totals of the run on each ready proxy pod. If a proxy pod is not
+// deleted, not ended and not ready, it also returns a *PartialTotalsError.
 func (t ProxyTotals) RunBytes(ctx context.Context, runID string) (int64, error) {
 	pods := &corev1.PodList{}
 	if err := t.Reader.List(ctx, pods, client.InNamespace(t.Namespace), client.MatchingLabels(t.PodLabels)); err != nil {
@@ -83,9 +98,14 @@ func (t ProxyTotals) RunBytes(ctx context.Context, runID string) (int64, error) 
 		hc = &http.Client{Timeout: 10 * time.Second}
 	}
 	var sum int64
+	var notReady []string
 	for i := range pods.Items {
 		p := &pods.Items[i]
+		if podGone(p) {
+			continue
+		}
 		if !podReady(p) {
+			notReady = append(notReady, p.Name)
 			continue
 		}
 		u := url.URL{Scheme: "http", Host: net.JoinHostPort(p.Status.PodIP, strconv.Itoa(t.Port)),
@@ -96,12 +116,20 @@ func (t ProxyTotals) RunBytes(ctx context.Context, runID string) (int64, error) 
 		}
 		sum += n
 	}
+	if len(notReady) > 0 {
+		return sum, &PartialTotalsError{Pods: notReady}
+	}
 	return sum, nil
 }
 
-// podReady is true for a running pod with an IP, no deletion timestamp and the condition Ready.
+// podGone is true for a pod with a deletion timestamp, or a pod that ended. Its totals are lost.
+func podGone(p *corev1.Pod) bool {
+	return p.DeletionTimestamp != nil || p.Status.Phase == corev1.PodSucceeded || p.Status.Phase == corev1.PodFailed
+}
+
+// podReady is true for a running pod with an IP and the condition Ready.
 func podReady(p *corev1.Pod) bool {
-	if p.Status.Phase != corev1.PodRunning || p.Status.PodIP == "" || p.DeletionTimestamp != nil {
+	if p.Status.Phase != corev1.PodRunning || p.Status.PodIP == "" {
 		return false
 	}
 	for _, c := range p.Status.Conditions {

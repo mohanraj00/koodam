@@ -342,3 +342,74 @@ func TestRunEnv(t *testing.T) {
 		t.Fatalf("span %+v, %v", sp, err)
 	}
 }
+
+// A run with no ended connection for more than the TTL keeps its total and its cap while its pod is
+// in the index. After its last pod leaves, the meter keeps the total for the TTL.
+func TestRunMeterKeepsActiveRun(t *testing.T) {
+	now := time.Unix(1_000_000, 0)
+	x := NewPodIndex()
+	m := NewRunMeter()
+	m.TTL, m.Now = time.Hour, func() time.Time { return now }
+	m.Active, x.RunGone = x.HasRun, m.Gone
+	p := agentPod(pod1, podA)
+	p.Spec.Containers = []corev1.Container{{Name: agentContainer,
+		Env: []corev1.EnvVar{{Name: RunIDEnv, Value: testRunID}, {Name: RunCapEnv, Value: "100"}}}}
+	x.Set(p)
+	m.Add(&Span{RunID: testRunID, BytesIn: 60, BytesOut: 40})
+	other := func() { m.Add(&Span{RunID: otherRun, BytesIn: 1}) }
+
+	// 2 prunes, each after more than the TTL with no connection of the run.
+	for range 2 {
+		now = now.Add(3 * time.Hour)
+		other()
+	}
+	sp, err := identify(t, x, podA, nil)
+	if err != nil || m.Total(testRunID) != 100 || m.Admit(&sp) {
+		t.Fatalf("the total is %d, the span is %+v, %v: want the total and the cap", m.Total(testRunID), sp, err)
+	}
+
+	// The pod leaves after a long time with no prune. The TTL starts then.
+	now = now.Add(3 * time.Hour)
+	x.Set(func() *corev1.Pod { q := p.DeepCopy(); q.Status.Phase = corev1.PodSucceeded; return q }())
+	if x.HasRun(testRunID) {
+		t.Fatal("an ended pod keeps its run in the index")
+	}
+	now = now.Add(2 * time.Minute)
+	other()
+	if m.Total(testRunID) != 100 {
+		t.Fatalf("the total is %d after the pod left, want 100", m.Total(testRunID))
+	}
+	now = now.Add(time.Hour)
+	other()
+	if m.Total(testRunID) != 0 {
+		t.Fatalf("the total is %d after the TTL, want 0", m.Total(testRunID))
+	}
+}
+
+// The index counts the pods of each run, also a pod with no IP, until the last pod leaves.
+func TestPodIndexRuns(t *testing.T) {
+	x := NewPodIndex()
+	var gone []string
+	x.RunGone = func(id string) { gone = append(gone, id) }
+	withRun := func(name, ip string) *corev1.Pod {
+		p := agentPod(name, ip)
+		p.Spec.Containers = []corev1.Container{{Name: agentContainer, Env: []corev1.EnvVar{{Name: RunIDEnv, Value: testRunID}}}}
+		return p
+	}
+	pending := withRun("a1-run-pending", "")
+	pending.Status.Phase = corev1.PodPending
+	x.Set(pending)
+	x.Set(withRun(pod1, podA))
+	x.Set(withRun(pod1, podA))
+	if !x.HasRun(testRunID) || x.HasRun(otherRun) {
+		t.Fatal("the index does not have the run")
+	}
+	x.Delete(ns, pod1)
+	if !x.HasRun(testRunID) || len(gone) != 0 {
+		t.Fatalf("the run left with a pod in the index: %v", gone)
+	}
+	x.Delete(ns, "a1-run-pending")
+	if x.HasRun(testRunID) || len(gone) != 1 || gone[0] != testRunID {
+		t.Fatalf("got %v, want the run to leave one time", gone)
+	}
+}

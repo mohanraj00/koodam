@@ -18,6 +18,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
@@ -416,7 +417,7 @@ func (r *AgentReconciler) settle(ctx context.Context, a *corev1beta1.Agent) erro
 	if b.Spec.EgressBytes != nil && r.EgressTotals != nil {
 		// The key is blocked and the run pods stopped. A connection that is open at this read
 		// does not count in the ledger. The span log of the proxy has it.
-		n, err := r.EgressTotals.RunBytes(ctx, string(a.UID))
+		n, err := r.runEgressBytes(ctx, a)
 		if err != nil {
 			return err
 		}
@@ -424,6 +425,40 @@ func (r *AgentReconciler) settle(ctx context.Context, a *corev1beta1.Agent) erro
 	}
 	b.Status.Reservations = slices.Delete(b.Status.Reservations, i, i+1)
 	return r.writeLedger(ctx, b, before, r.now())
+}
+
+// egressTotalsWait is the time after the end of a run that settle waits for the proxy pods that are
+// not ready. After it, settle counts the totals of the ready proxy pods only.
+const egressTotalsWait = 5 * time.Minute
+
+// reasonEgressTotalsPartial is the reason of the event of a run whose egress bytes in the ledger do
+// not include the totals of the proxy pods that were not ready.
+const reasonEgressTotalsPartial = "EgressTotalsPartial"
+
+// runEgressBytes reads the egress bytes of the run from the proxy. If a proxy pod is not ready, it
+// returns the error until egressTotalsWait after the end of the run. The end is completedAt, or
+// revokedAt if the Job has no end time. The revoke sets revokedAt before settle. After the wait, it
+// returns the totals of the ready proxy pods and records a Warning event.
+func (r *AgentReconciler) runEgressBytes(ctx context.Context, a *corev1beta1.Agent) (int64, error) {
+	n, err := r.EgressTotals.RunBytes(ctx, string(a.UID))
+	var partial *PartialTotalsError
+	if !errors.As(err, &partial) {
+		return n, err
+	}
+	end := a.Status.CompletedAt
+	if end == nil {
+		end = a.Status.RevokedAt
+	}
+	if end != nil && r.now().Before(end.Add(egressTotalsWait)) {
+		return 0, err
+	}
+	if r.Recorder != nil {
+		r.Recorder.Eventf(a, nil, corev1.EventTypeWarning, reasonEgressTotalsPartial, "Settle", "%s",
+			eventNote(fmt.Sprintf("The egress bytes of the run in the SpendBudget do not include the "+
+				"proxy pods %s, because they were not ready for %s after the end of the run.",
+				strings.Join(partial.Pods, ", "), egressTotalsWait)))
+	}
+	return n, nil
 }
 
 // reasonKeyBeforeLedger is the reason for a run that got its key hash from a version before the
