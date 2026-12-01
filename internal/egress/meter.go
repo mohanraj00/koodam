@@ -24,6 +24,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	authenticationv1 "k8s.io/api/authentication/v1"
@@ -39,20 +40,39 @@ const (
 	RunIDEnv = "KOODAM_RUN_ID"
 	// RunCapEnv has the egress byte cap of the run, as a decimal integer.
 	RunCapEnv = "KOODAM_EGRESS_BYTES_CAP"
+	// RunAtCapEnv has the action of the proxy at the cap of the run. With the value AtCapClose, the
+	// proxy closes the open connections of the run at the cap. With each other value, and with no
+	// value, the open connections continue.
+	RunAtCapEnv = "KOODAM_EGRESS_AT_CAP"
+	// AtCapClose is the value of RunAtCapEnv that closes the open connections of a run at its cap.
+	AtCapClose = "Close"
+	// RunCapSplitEnv says how the proxy replicas apply the cap of the run. With the value
+	// CapSplitReplicas, each replica applies the cap divided by the count of the replicas. With each
+	// other value, and with no value, each replica applies the full cap.
+	RunCapSplitEnv = "KOODAM_EGRESS_CAP_SPLIT"
+	// CapSplitReplicas is the value of RunCapSplitEnv that divides the cap of a run between the
+	// proxy replicas.
+	CapSplitReplicas = "Replicas"
 	// agentContainer is the name of the agent container of a run pod.
 	agentContainer = "agent"
 )
 
-// ReasonEgressBytesCap is the reason of a connection that the proxy refuses, because the egress
-// bytes of the run are at the cap of the run or more.
+// ReasonEgressBytesCap is the reason of a connection that the proxy refuses or closes, because the
+// egress bytes of the run are at the cap of the run or more.
 const ReasonEgressBytesCap = "EgressBytesCap"
 
 // DefaultTotalTTL is the time that the meter keeps the total of a run after its last change.
 const DefaultTotalTTL = 24 * time.Hour
 
-// RunMeter counts the egress bytes of each Agent run, by the run ID of the identified pod. A
-// connection counts when it ends. Its methods are safe for concurrent use. A nil meter counts
-// nothing and refuses nothing.
+// copyChunk is the maximum of the bytes that the proxy moves for a connection of a run in one
+// step of a copy: the buffer of io.Copy and of httputil.ReverseProxy. The meter counts a step
+// after the step, and no step starts after the meter stopped the connection. Thus a run can go
+// above its cap by at most copyChunk for each direction of each open connection.
+const copyChunk = 32 << 10
+
+// RunMeter counts the egress bytes of each Agent run, by the run ID of the identified pod. It
+// counts the bytes of a connection during the copy. Its methods are safe for concurrent use. A nil
+// meter counts nothing and refuses nothing.
 type RunMeter struct {
 	// TTL is the time that the meter keeps a total after its last change. The default is
 	// DefaultTotalTTL.
@@ -63,6 +83,11 @@ type RunMeter struct {
 	// active run, because a run can have no connection for longer than the TTL. Gone starts the
 	// TTL when the run has no pod. If Active is nil, the TTL starts at the last change of the total.
 	Active func(runID string) bool
+	// Replicas is the count of the proxy replicas. Each replica counts only its own connections.
+	// For a run that divides its cap between the replicas, each replica applies the cap divided by
+	// Replicas. Then the sum of the replicas is not more than the cap. For each other run, each
+	// replica applies the full cap. A value less than 1 is 1.
+	Replicas int
 
 	mu     sync.Mutex
 	totals map[string]*runTotal
@@ -72,7 +97,33 @@ type RunMeter struct {
 type runTotal struct {
 	bytes int64
 	seen  time.Time
+	// open are the open connections of the run on this proxy.
+	open map[*runConn]struct{}
 }
+
+// errEgressCap is the error of a copy step after the meter stopped the connection at the cap.
+var errEgressCap = errors.New("the egress bytes of the run are at the cap")
+
+// runConn is one open connection of a run. The meter mutex guards counted.
+type runConn struct {
+	m *RunMeter
+	t *runTotal
+	// limit is the part of the cap of the run for this proxy. It is -1 for a run with no cap.
+	limit int64
+	// closeAtCap is true if the proxy closes the connection when the total of the run is at limit.
+	closeAtCap bool
+	// stop ends the connection.
+	stop func()
+	// counted are the bytes of the connection that are in the total of the run.
+	counted int64
+	// cut is true after the meter stopped the connection at the cap.
+	cut atomic.Bool
+}
+
+// stopped is true after the meter stopped the connection at the cap. The proxy then moves no more
+// bytes of the connection: a copy step that starts after the stop fails with errEgressCap. The
+// close of the connection comes later, in a different goroutine.
+func (c *runConn) stopped() bool { return c != nil && c.cut.Load() }
 
 // NewRunMeter returns an empty meter.
 func NewRunMeter() *RunMeter { return &RunMeter{totals: map[string]*runTotal{}} }
@@ -84,20 +135,29 @@ func (m *RunMeter) now() time.Time {
 	return time.Now()
 }
 
-// Admit is false if the run of sp has a cap, and the total of the run is at the cap or more. The
-// proxy then refuses the new connection. An open connection of the run continues.
-func (m *RunMeter) Admit(sp *Span) bool {
-	if m == nil || sp.RunID == "" || !sp.capped {
-		return true
+// Limit is the part of the cap of the run of sp for this proxy. For a run that divides its cap
+// between the replicas, it is the cap divided by Replicas. For each other run, it is the full cap.
+// It is -1 if the run has no cap.
+func (m *RunMeter) Limit(sp *Span) int64 {
+	switch {
+	case !sp.capped:
+		return -1
+	case sp.splitCap:
+		return sp.runCap / int64(max(m.Replicas, 1))
 	}
-	return m.Total(sp.RunID) < sp.runCap
+	return sp.runCap
 }
 
-// Add adds the bytes of sp in the two directions to the total of its run. It writes the new total
-// of the run to sp.RunBytes, so that the span log has the totals after a restart of the proxy.
-func (m *RunMeter) Add(sp *Span) {
+// Open starts the count of a new connection of the run of sp. If ok is false, the total of the run
+// is at Limit or more, and the proxy must refuse the connection. If not, the proxy counts the bytes
+// with sp.count during the copy, and calls end when the connection ends, before it writes the
+// span. If the run closes its connections at the cap, the meter calls stop when the total of the
+// run comes to Limit. Then end gives the span the result denied and the reason
+// ReasonEgressBytesCap. With each result, sp.RunBytes gets the total of the run, so that the span
+// log has the totals after a restart of the proxy.
+func (m *RunMeter) Open(sp *Span, stop func()) (end func(), ok bool) {
 	if m == nil || sp.RunID == "" {
-		return
+		return func() {}, true
 	}
 	now := m.now()
 	m.mu.Lock()
@@ -105,12 +165,59 @@ func (m *RunMeter) Add(sp *Span) {
 	m.prune(now)
 	t := m.totals[sp.RunID]
 	if t == nil {
-		t = &runTotal{}
+		t = &runTotal{open: map[*runConn]struct{}{}}
 		m.totals[sp.RunID] = t
 	}
-	t.bytes += max(sp.BytesIn, 0) + max(sp.BytesOut, 0)
 	t.seen = now
-	sp.RunBytes = t.bytes
+	limit := m.Limit(sp)
+	if limit >= 0 && t.bytes >= limit {
+		sp.RunBytes = t.bytes
+		return func() {}, false
+	}
+	c := &runConn{m: m, t: t, limit: limit, closeAtCap: sp.closeAtCap && limit >= 0, stop: stop}
+	t.open[c] = struct{}{}
+	sp.conn = c
+	return func() { c.end(sp) }, true
+}
+
+// count adds n bytes of the connection to the total of its run. If the total is then at the limit
+// of a connection of the run that closes at the cap, count stops that connection.
+func (c *runConn) count(n int) {
+	if c == nil || n <= 0 {
+		return
+	}
+	c.m.mu.Lock()
+	c.t.bytes += int64(n)
+	c.counted += int64(n)
+	var stops []func()
+	for o := range c.t.open {
+		if o.closeAtCap && !o.cut.Load() && c.t.bytes >= o.limit {
+			o.cut.Store(true)
+			stops = append(stops, o.stop)
+		}
+	}
+	c.m.mu.Unlock()
+	for _, stop := range stops {
+		stop()
+	}
+}
+
+// end removes the connection from the meter. It sets the part of the connection in the total to
+// the bytes of sp, and writes the total of the run to sp.RunBytes. Thus after end, the total of
+// the run is the sum of the bytes of its spans, also for bytes that count did not get.
+func (c *runConn) end(sp *Span) {
+	now := c.m.now()
+	c.m.mu.Lock()
+	defer c.m.mu.Unlock()
+	d := max(sp.BytesIn, 0) + max(sp.BytesOut, 0) - c.counted
+	c.t.bytes = max(c.t.bytes+d, 0)
+	c.counted += d
+	delete(c.t.open, c)
+	c.t.seen = now
+	sp.RunBytes = c.t.bytes
+	if c.cut.Load() {
+		sp.Result, sp.Reason = ResultDenied, ReasonEgressBytesCap
+	}
 }
 
 // Gone starts the TTL of the total of the run again. The pod index calls it when the last pod of
@@ -141,7 +248,7 @@ func (m *RunMeter) Total(runID string) int64 {
 }
 
 // prune removes the totals with no change in the TTL, at most one time each minute. A total of an
-// active run stays, and its TTL starts again. The caller holds m.mu.
+// active run or of a run with an open connection stays, and its TTL starts again. The caller holds m.mu.
 func (m *RunMeter) prune(now time.Time) {
 	if now.Sub(m.pruned) < time.Minute {
 		return
@@ -152,7 +259,7 @@ func (m *RunMeter) prune(now time.Time) {
 		ttl = DefaultTotalTTL
 	}
 	for id, t := range m.totals {
-		if m.Active != nil && m.Active(id) {
+		if len(t.open) > 0 || m.Active != nil && m.Active(id) {
 			t.seen = now
 			continue
 		}

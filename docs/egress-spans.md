@@ -35,7 +35,7 @@ The egress proxy writes 1 JSON line to its stdout for each call from an Agent po
 | `workspace` | string | no | The value of the pod label `koodam.dev/workspace`. |
 | `run` | string | no | The value of the pod label `koodam.dev/run`. |
 | `runID` | string | no | The run ID of an Agent run pod, which is the UID of the Agent. Not for a Workspace or App pod. |
-| `runBytes` | number | no | The egress bytes of the run on this proxy pod after the call, in the 2 directions. Not for an `llm` call. A restart of the proxy sets the count to 0. |
+| `runBytes` | number | no | The egress bytes of the run on this proxy pod after the call, in the 2 directions, with the bytes of the open connections of the run. Not for an `llm` call. A restart of the proxy sets the count to 0. |
 | `user` | string | no | The value of the pod label `koodam.dev/user`, or `unknown`. |
 | `app` | string | no | The value of the pod label `koodam.dev/app`. Only for an App pod. |
 | `appVersion` | string | no | The value of the pod label `koodam.dev/app-version`. Only for an App pod. |

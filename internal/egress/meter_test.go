@@ -18,6 +18,7 @@ package egress
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/tls"
 	"encoding/json"
@@ -26,6 +27,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -54,6 +56,18 @@ func withRun(m *RunMeter, runCap int64) func(*Proxy) {
 	}
 }
 
+// add counts the bytes of sp in m as one connection that ended.
+func add(m *RunMeter, sp *Span) {
+	end, _ := m.Open(sp, func() {})
+	end()
+}
+
+// admit is true if m permits a new connection of the run of sp.
+func admit(m *RunMeter, sp *Span) bool {
+	_, ok := m.Open(sp, func() {})
+	return ok
+}
+
 // get sends one HTTP/1.1 request on the TLS connection c and reads the full answer.
 func get(t *testing.T, c *tls.Conn) {
 	t.Helper()
@@ -71,7 +85,8 @@ func get(t *testing.T, c *tls.Conn) {
 	}
 }
 
-// At the cap, the proxy refuses a new CONNECT of the run. A tunnel that was open before continues.
+// The proxy counts the bytes during the copy. Thus it refuses a new CONNECT of the run while a
+// tunnel above the cap is still open. The open tunnel continues.
 func TestConnectEgressBytesCap(t *testing.T) {
 	up := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = io.WriteString(w, "hello")
@@ -81,7 +96,7 @@ func TestConnectEgressBytesCap(t *testing.T) {
 	pu, sink := start(t, false, port(t, up.URL), nil, withRun(m, 100))
 	target := net.JoinHostPort(testHost, port(t, up.URL))
 
-	// The first tunnel stays open. It counts only when it ends.
+	// The tunnel stays open. Its bytes are in the total of the run before it ends.
 	c1, code := connect(t, pu, target)
 	if code != http.StatusOK {
 		t.Fatalf("status %d", code)
@@ -89,39 +104,356 @@ func TestConnectEgressBytesCap(t *testing.T) {
 	//nolint:gosec // The test server has a self-signed certificate.
 	open := tls.Client(c1, &tls.Config{ServerName: testHost, InsecureSkipVerify: true})
 	get(t, open)
-
-	// The second tunnel ends, and the run total passes the cap.
-	c2, code := connect(t, pu, target)
-	if code != http.StatusOK {
-		t.Fatalf("status %d", code)
-	}
-	//nolint:gosec // The test server has a self-signed certificate.
-	tc2 := tls.Client(c2, &tls.Config{ServerName: testHost, InsecureSkipVerify: true})
-	get(t, tc2)
-	_ = tc2.Close()
-	sp := sink.next(t)
-	if sp.Result != ResultOK || sp.RunID != testRunID || sp.RunBytes != sp.BytesIn+sp.BytesOut || sp.RunBytes <= 100 {
-		t.Fatalf("span %+v", sp)
-	}
-	if got := m.Total(testRunID); got != sp.RunBytes {
-		t.Fatalf("the meter has %d, the span has %d", got, sp.RunBytes)
+	if live := m.Total(testRunID); live <= 100 {
+		t.Fatalf("the live total is %d, want more than the cap", live)
 	}
 
 	// The proxy refuses the next tunnel.
 	if _, code := connect(t, pu, target); code != http.StatusForbidden {
 		t.Fatalf("got the status %d, want 403", code)
 	}
-	if sp := sink.next(t); sp.Result != ResultDenied || sp.Reason != ReasonEgressBytesCap || sp.RunID != testRunID {
+	sp := sink.next(t)
+	if sp.Result != ResultDenied || sp.Reason != ReasonEgressBytesCap || sp.RunID != testRunID || sp.RunBytes <= 100 {
 		t.Fatalf("span %+v", sp)
 	}
 
-	// The open tunnel continues. Its bytes count when it ends.
-	before := m.Total(testRunID)
+	// The open tunnel continues. After it ends, the total is the bytes of its span.
 	get(t, open)
 	_ = open.Close()
 	sp = sink.next(t)
-	if sp.Result != ResultOK || sp.RunBytes != before+sp.BytesIn+sp.BytesOut {
-		t.Fatalf("span %+v, the total before is %d", sp, before)
+	if sp.Result != ResultOK || sp.RunBytes != sp.BytesIn+sp.BytesOut {
+		t.Fatalf("span %+v", sp)
+	}
+	if got := m.Total(testRunID); got != sp.RunBytes {
+		t.Fatalf("the meter has %d, the span has %d", got, sp.RunBytes)
+	}
+}
+
+const (
+	// bigAnswer is the size of the answer of bigHandler. It is much more than closeCap.
+	bigAnswer = 4 << 20
+	// closeCap is the cap of the run in the tests of the close at the cap. A TLS handshake is less.
+	closeCap = 256 << 10
+)
+
+func bigHandler(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(make([]byte, bigAnswer)) }
+
+// withClose is withRun for a run that closes its open connections at the cap.
+func withClose(m *RunMeter) func(*Proxy) {
+	return func(p *Proxy) {
+		withRun(m, closeCap)(p)
+		identify := p.Identify
+		p.Identify = func(r *http.Request, sp *Span) error {
+			sp.closeAtCap = true
+			return identify(r, sp)
+		}
+	}
+}
+
+// cutSpans reads n spans of connections that the meter closed at the cap. The total of the run is
+// then at the cap, and above it by at most the copy steps in progress of the n connections.
+func cutSpans(t *testing.T, m *RunMeter, sink chanSink, kind string, n int) {
+	t.Helper()
+	for range n {
+		if sp := sink.next(t); sp.Kind != kind || sp.Result != ResultDenied || sp.Reason != ReasonEgressBytesCap {
+			t.Fatalf("span %+v", sp)
+		}
+	}
+	if got, most := m.Total(testRunID), int64(closeCap+n*2*copyChunk); got < closeCap || got > most {
+		t.Fatalf("the total is %d, want from %d to %d", got, closeCap, most)
+	}
+}
+
+// download asks for the big answer on the TLS connection c, and returns the bytes that came.
+func download(t *testing.T, c *tls.Conn) int64 {
+	t.Helper()
+	_ = c.SetDeadline(time.Now().Add(10 * time.Second))
+	if _, err := io.WriteString(c, "GET / HTTP/1.1\r\nHost: "+testHost+"\r\n\r\n"); err != nil {
+		t.Fatal(err)
+	}
+	n, _ := io.Copy(io.Discard, c)
+	return n
+}
+
+// closed fails the test if the connection c is still open.
+func closed(t *testing.T, c net.Conn) {
+	t.Helper()
+	_ = c.SetReadDeadline(time.Now().Add(5 * time.Second))
+	if _, err := c.Read(make([]byte, 1)); err == nil || errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatalf("the connection is open: %v", err)
+	}
+}
+
+// With the close at the cap, the proxy closes each open CONNECT tunnel of the run when the live
+// total comes to the cap. Then it refuses a new tunnel.
+func TestConnectClosesAtTheCap(t *testing.T) {
+	up := httptest.NewTLSServer(http.HandlerFunc(bigHandler))
+	defer up.Close()
+	m := NewRunMeter()
+	pu, sink := start(t, false, port(t, up.URL), nil, withClose(m))
+	target := net.JoinHostPort(testHost, port(t, up.URL))
+	dial := func() *tls.Conn {
+		c, code := connect(t, pu, target)
+		if code != http.StatusOK {
+			t.Fatalf("status %d", code)
+		}
+		//nolint:gosec // The test server has a self-signed certificate.
+		tc := tls.Client(c, &tls.Config{ServerName: testHost, InsecureSkipVerify: true})
+		if err := tc.Handshake(); err != nil {
+			t.Fatal(err)
+		}
+		return tc
+	}
+	idle, busy := dial(), dial()
+	if n := download(t, busy); n >= bigAnswer {
+		t.Fatalf("the tunnel moved %d bytes, the full answer", n)
+	}
+	closed(t, idle)
+	cutSpans(t, m, sink, KindConnect, 2)
+	if _, code := connect(t, pu, target); code != http.StatusForbidden {
+		t.Fatalf("got the status %d, want 403", code)
+	}
+}
+
+// With the close at the cap, the proxy closes each open transparent TLS connection of the run.
+func TestTransparentTLSClosesAtTheCap(t *testing.T) {
+	up := httptest.NewTLSServer(http.HandlerFunc(bigHandler))
+	defer up.Close()
+	m := NewRunMeter()
+	addr, sink := startTLS(t, false, port(t, up.URL), withClose(m))
+	dial := func() *tls.Conn {
+		c, err := net.Dial("tcp", addr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = c.Close() })
+		//nolint:gosec // The test server has a self-signed certificate.
+		tc := tls.Client(c, &tls.Config{ServerName: testHost, InsecureSkipVerify: true})
+		if err := tc.Handshake(); err != nil {
+			t.Fatal(err)
+		}
+		return tc
+	}
+	idle, busy := dial(), dial()
+	if n := download(t, busy); n >= bigAnswer {
+		t.Fatalf("the connection moved %d bytes, the full answer", n)
+	}
+	closed(t, idle)
+	cutSpans(t, m, sink, KindTLS, 2)
+}
+
+// With the close at the cap, the proxy ends each open HTTP call of the run: a download, an upload
+// and a call that waits for its answer.
+func TestHTTPClosesAtTheCap(t *testing.T) {
+	hold := make(chan struct{})
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/wait":
+			select {
+			case <-hold:
+			case <-r.Context().Done():
+			}
+		case "/upload":
+			_, _ = io.Copy(io.Discard, r.Body)
+		default:
+			bigHandler(w, r)
+		}
+	}))
+	defer up.Close()
+	defer close(hold)
+	base := "http://" + net.JoinHostPort(testHost, port(t, up.URL))
+
+	t.Run("a download ends, and a call that waits ends", func(t *testing.T) {
+		m := NewRunMeter()
+		pu, sink := start(t, false, port(t, up.URL), nil, withClose(m))
+		c := &http.Client{Transport: &http.Transport{Proxy: http.ProxyURL(pu)}, Timeout: 10 * time.Second}
+		waited := make(chan error, 1)
+		started := make(chan struct{})
+		go func() {
+			close(started)
+			resp, err := c.Get(base + "/wait")
+			if err == nil {
+				_ = resp.Body.Close()
+				if resp.StatusCode == http.StatusOK {
+					err = errors.New("the call that waits got the status 200")
+				} else {
+					err = nil
+				}
+			} else {
+				err = nil
+			}
+			waited <- err
+		}()
+		<-started
+		eventually(t, "the open call", func() bool {
+			m.mu.Lock()
+			defer m.mu.Unlock()
+			tot := m.totals[testRunID]
+			return tot != nil && len(tot.open) == 1
+		})
+		resp, err := c.Get(base + "/big")
+		if err != nil {
+			t.Fatal(err)
+		}
+		n, err := io.Copy(io.Discard, resp.Body)
+		_ = resp.Body.Close()
+		if err == nil || n >= bigAnswer {
+			t.Fatalf("the call moved %d bytes with the error %v", n, err)
+		}
+		if err := <-waited; err != nil {
+			t.Fatal(err)
+		}
+		cutSpans(t, m, sink, KindHTTP, 2)
+		resp, err = c.Get(base + "/big")
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusForbidden {
+			t.Fatalf("got the status %d, want 403", resp.StatusCode)
+		}
+	})
+
+	t.Run("an upload ends", func(t *testing.T) {
+		m := NewRunMeter()
+		pu, sink := start(t, false, port(t, up.URL), nil, withClose(m))
+		c := &http.Client{Transport: &http.Transport{Proxy: http.ProxyURL(pu)}, Timeout: 10 * time.Second}
+		resp, err := c.Post(base+"/upload", "application/octet-stream", bytes.NewReader(make([]byte, bigAnswer)))
+		if err == nil {
+			_ = resp.Body.Close()
+			if resp.StatusCode == http.StatusOK {
+				t.Fatal("the upload got the status 200")
+			}
+		}
+		cutSpans(t, m, sink, KindHTTP, 1)
+	})
+}
+
+// After a 101 answer, the bytes of the upgraded connection count in the span and in the meter, and
+// the proxy closes the connection at the cap.
+func TestHTTPUpgradeCountsAndClosesAtTheCap(t *testing.T) {
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		c, buf, err := http.NewResponseController(w).Hijack()
+		if err != nil {
+			return
+		}
+		defer func() { _ = c.Close() }()
+		_, _ = buf.WriteString("HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: echo\r\n\r\n")
+		_ = buf.Flush()
+		_, _ = io.Copy(c, c)
+	}))
+	defer up.Close()
+	m := NewRunMeter()
+	pu, sink := start(t, false, port(t, up.URL), nil, withClose(m))
+	c, err := net.Dial("tcp", pu.Host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = c.Close() }()
+	_ = c.SetDeadline(time.Now().Add(10 * time.Second))
+	target := net.JoinHostPort(testHost, port(t, up.URL))
+	_, _ = io.WriteString(c, "GET http://"+target+"/ HTTP/1.1\r\nHost: "+target+
+		"\r\nConnection: Upgrade\r\nUpgrade: echo\r\n\r\n")
+	br := bufio.NewReader(c)
+	resp, err := http.ReadResponse(br, nil)
+	if err != nil || resp.StatusCode != http.StatusSwitchingProtocols {
+		t.Fatalf("got %v and the error %v, want 101", resp, err)
+	}
+	// The echo of each block comes back before the next block, so the count is exact.
+	block := make([]byte, 1024)
+	sent := 0
+	for ; sent < bigAnswer; sent += len(block) {
+		if _, err := c.Write(block); err != nil {
+			break
+		}
+		if _, err := io.ReadFull(br, block); err != nil {
+			break
+		}
+	}
+	if sent >= bigAnswer {
+		t.Fatal("the upgraded connection moved all the bytes")
+	}
+	sp := sink.next(t)
+	if sp.Kind != KindHTTP || sp.Result != ResultDenied || sp.Reason != ReasonEgressBytesCap ||
+		sp.BytesIn+sp.BytesOut != sp.RunBytes || sp.RunBytes < closeCap || sp.RunBytes > closeCap+int64(2*len(block)) {
+		t.Fatalf("span %+v after %d bytes", sp, sent)
+	}
+}
+
+// For a run that divides its cap between the replicas, each proxy replica applies its part: the
+// cap divided by the count of the replicas. For each other run, each replica applies the full cap.
+func TestRunMeterReplicas(t *testing.T) {
+	m := NewRunMeter()
+	m.Replicas = 2
+	add(m, &Span{RunID: testRunID, BytesIn: 49})
+	sp := Span{RunID: testRunID, runCap: 100, capped: true, splitCap: true}
+	full := Span{RunID: testRunID, runCap: 100, capped: true}
+	if m.Limit(&sp) != 50 || !admit(m, &sp) {
+		t.Fatalf("the part is %d, and the meter refuses 49 bytes", m.Limit(&sp))
+	}
+	add(m, &Span{RunID: testRunID, BytesOut: 1})
+	if admit(m, &sp) {
+		t.Fatal("the meter permits a connection at the part of the cap")
+	}
+	// The same run with no division of the cap gets the full cap on this replica.
+	if m.Limit(&full) != 100 || !admit(m, &full) {
+		t.Fatalf("the limit is %d, and the meter refuses 50 bytes with the full cap", m.Limit(&full))
+	}
+	add(m, &Span{RunID: testRunID, BytesOut: 50})
+	if admit(m, &full) {
+		t.Fatal("the meter permits a connection at the full cap")
+	}
+	// A cap that is less than the count of the replicas gives a part of 0.
+	if one := (Span{RunID: otherRun, runCap: 1, capped: true, splitCap: true}); m.Limit(&one) != 0 || admit(m, &one) {
+		t.Fatal("the meter permits a connection with a part of 0")
+	}
+	if m.Limit(&Span{RunID: testRunID}) != -1 {
+		t.Fatal("a run with no cap has a part")
+	}
+}
+
+// The meter stops each open connection of a run that closes at the cap, one time, and only then.
+// A connection of the run that does not close at the cap continues.
+func TestRunMeterStopsAtTheCap(t *testing.T) {
+	m := NewRunMeter()
+	stops := map[string]int{}
+	open := func(name string, closeAtCap bool) (*Span, func()) {
+		sp := &Span{RunID: testRunID, runCap: 100, capped: true, closeAtCap: closeAtCap}
+		end, ok := m.Open(sp, func() { stops[name]++ })
+		if !ok {
+			t.Fatalf("the meter refuses %s", name)
+		}
+		return sp, end
+	}
+	a, endA := open("a", true)
+	b, endB := open("b", true)
+	c, endC := open("c", false)
+	a.count(99)
+	if len(stops) != 0 {
+		t.Fatalf("the meter stopped %v under the cap", stops)
+	}
+	c.count(1)
+	b.count(5)
+	if stops["a"] != 1 || stops["b"] != 1 || stops["c"] != 0 {
+		t.Fatalf("got the stops %v, want one for a and one for b", stops)
+	}
+	a.BytesIn, b.BytesOut, c.BytesIn = 99, 5, 1
+	endA()
+	endB()
+	endC()
+	if a.Result != ResultDenied || a.Reason != ReasonEgressBytesCap || b.Result != ResultDenied || c.Result != "" {
+		t.Fatalf("got the results %q, %q and %q", a.Result, b.Result, c.Result)
+	}
+	if c.RunBytes != 105 || m.Total(testRunID) != 105 {
+		t.Fatalf("got %d and %d, want 105", c.RunBytes, m.Total(testRunID))
+	}
+	// A run with no cap never closes.
+	free := &Span{RunID: otherRun, closeAtCap: true}
+	end, _ := m.Open(free, func() { stops["free"]++ })
+	free.count(1 << 30)
+	end()
+	if stops["free"] != 0 || free.Result != "" {
+		t.Fatal("the meter stopped a run with no cap")
 	}
 }
 
@@ -130,7 +462,7 @@ func TestTransparentTLSEgressBytesCap(t *testing.T) {
 	up := httptest.NewTLSServer(http.NotFoundHandler())
 	defer up.Close()
 	m := NewRunMeter()
-	m.Add(&Span{RunID: testRunID, BytesIn: 60, BytesOut: 40})
+	add(m, &Span{RunID: testRunID, BytesIn: 60, BytesOut: 40})
 	addr, sink := startTLS(t, false, port(t, up.URL), withRun(m, 100))
 	c, err := net.Dial("tcp", addr)
 	if err != nil {
@@ -149,7 +481,7 @@ func TestTransparentTLSEgressBytesCap(t *testing.T) {
 // A run with no cap, or a pod with no run, is never refused.
 func TestRunMeterAdmit(t *testing.T) {
 	m := NewRunMeter()
-	m.Add(&Span{RunID: testRunID, BytesIn: 10})
+	add(m, &Span{RunID: testRunID, BytesIn: 10})
 	tests := []struct {
 		name string
 		sp   Span
@@ -162,13 +494,13 @@ func TestRunMeterAdmit(t *testing.T) {
 		{"no run", Span{runCap: 0, capped: true}, true},
 	}
 	for _, tc := range tests {
-		if got := m.Admit(&tc.sp); got != tc.want {
+		if got := admit(m, &tc.sp); got != tc.want {
 			t.Errorf("%s: got %v, want %v", tc.name, got, tc.want)
 		}
 	}
 	var none *RunMeter
-	none.Add(&Span{RunID: testRunID, BytesIn: 10})
-	if !none.Admit(&Span{RunID: testRunID, capped: true}) || none.Total(testRunID) != 0 {
+	add(none, &Span{RunID: testRunID, BytesIn: 10})
+	if !admit(none, &Span{RunID: testRunID, capped: true}) || none.Total(testRunID) != 0 {
 		t.Fatal("a nil meter counts or refuses")
 	}
 }
@@ -179,18 +511,18 @@ func TestRunMeterAdd(t *testing.T) {
 	m := NewRunMeter()
 	m.TTL, m.Now = time.Hour, func() time.Time { return now }
 	sp := Span{RunID: testRunID, BytesIn: 7, BytesOut: 5}
-	m.Add(&sp)
+	add(m, &sp)
 	sp2 := Span{RunID: testRunID, BytesIn: -1, BytesOut: 3}
-	m.Add(&sp2)
+	add(m, &sp2)
 	if sp.RunBytes != 12 || sp2.RunBytes != 15 || m.Total(testRunID) != 15 {
 		t.Fatalf("got %d, %d and %d", sp.RunBytes, sp2.RunBytes, m.Total(testRunID))
 	}
-	m.Add(&Span{BytesIn: 9})
+	add(m, &Span{BytesIn: 9})
 	if m.Total("") != 0 {
 		t.Fatal("the meter counts a span with no run")
 	}
 	now = now.Add(2 * time.Hour)
-	m.Add(&Span{RunID: otherRun, BytesIn: 1})
+	add(m, &Span{RunID: otherRun, BytesIn: 1})
 	if m.Total(testRunID) != 0 || m.Total(otherRun) != 1 {
 		t.Fatalf("got %d and %d after the TTL", m.Total(testRunID), m.Total(otherRun))
 	}
@@ -198,7 +530,7 @@ func TestRunMeterAdd(t *testing.T) {
 
 func TestTotalsHandler(t *testing.T) {
 	m := NewRunMeter()
-	m.Add(&Span{RunID: testRunID, BytesIn: 30, BytesOut: 12})
+	add(m, &Span{RunID: testRunID, BytesIn: 30, BytesOut: 12})
 	h := m.Handler(func(_ context.Context, token string) error {
 		if token != "good" {
 			return errTokenRefused
@@ -321,9 +653,34 @@ func TestRunEnv(t *testing.T) {
 	for _, tc := range tests {
 		p := agentPod(pod1, podA)
 		p.Spec.Containers = tc.containers
-		id, c, capped := runEnv(p)
-		if id != tc.runID || c != tc.runCap || capped != tc.capped {
-			t.Errorf("%s: got %q, %d, %v", tc.name, id, c, capped)
+		id, c, capped, atCap, split := runEnv(p)
+		if id != tc.runID || c != tc.runCap || capped != tc.capped || atCap || split {
+			t.Errorf("%s: got %q, %d, %v, %v, %v", tc.name, id, c, capped, atCap, split)
+		}
+	}
+	// Only the last value Close of a run with a cap closes at the cap. Only the last value Replicas
+	// of a run with a cap divides the cap between the replicas.
+	for _, tc := range []struct {
+		name         string
+		env          []corev1.EnvVar
+		close, split bool
+	}{
+		{"close", env(RunIDEnv, "u1", RunCapEnv, "500", RunAtCapEnv, AtCapClose), true, false},
+		{"the last close value applies",
+			env(RunIDEnv, "u1", RunCapEnv, "500", RunAtCapEnv, AtCapClose, RunAtCapEnv, "Refuse"), false, false},
+		{"a different case", env(RunIDEnv, "u1", RunCapEnv, "500", RunAtCapEnv, "close"), false, false},
+		{"close with no cap", env(RunIDEnv, "u1", RunAtCapEnv, AtCapClose), false, false},
+		{"split", env(RunIDEnv, "u1", RunCapEnv, "500", RunCapSplitEnv, CapSplitReplicas), false, true},
+		{"the last split value applies",
+			env(RunIDEnv, "u1", RunCapEnv, "500", RunCapSplitEnv, "None", RunCapSplitEnv, CapSplitReplicas), false, true},
+		{"split with no cap", env(RunIDEnv, "u1", RunCapSplitEnv, CapSplitReplicas), false, false},
+		{"close and split", env(RunIDEnv, "u1", RunCapEnv, "500", RunAtCapEnv, AtCapClose, RunCapSplitEnv,
+			CapSplitReplicas), true, true},
+	} {
+		p := agentPod(pod1, podA)
+		p.Spec.Containers = []corev1.Container{{Name: agentContainer, Env: tc.env}}
+		if _, _, _, atCap, split := runEnv(p); atCap != tc.close || split != tc.split {
+			t.Errorf("%s: got %v and %v, want %v and %v", tc.name, atCap, split, tc.close, tc.split)
 		}
 	}
 
@@ -355,8 +712,8 @@ func TestRunMeterKeepsActiveRun(t *testing.T) {
 	p.Spec.Containers = []corev1.Container{{Name: agentContainer,
 		Env: []corev1.EnvVar{{Name: RunIDEnv, Value: testRunID}, {Name: RunCapEnv, Value: "100"}}}}
 	x.Set(p)
-	m.Add(&Span{RunID: testRunID, BytesIn: 60, BytesOut: 40})
-	other := func() { m.Add(&Span{RunID: otherRun, BytesIn: 1}) }
+	add(m, &Span{RunID: testRunID, BytesIn: 60, BytesOut: 40})
+	other := func() { add(m, &Span{RunID: otherRun, BytesIn: 1}) }
 
 	// 2 prunes, each after more than the TTL with no connection of the run.
 	for range 2 {
@@ -364,7 +721,7 @@ func TestRunMeterKeepsActiveRun(t *testing.T) {
 		other()
 	}
 	sp, err := identify(t, x, podA, nil)
-	if err != nil || m.Total(testRunID) != 100 || m.Admit(&sp) {
+	if err != nil || m.Total(testRunID) != 100 || admit(m, &sp) {
 		t.Fatalf("the total is %d, the span is %+v, %v: want the total and the cap", m.Total(testRunID), sp, err)
 	}
 

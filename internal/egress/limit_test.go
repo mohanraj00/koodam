@@ -111,7 +111,7 @@ func TestPipeIdle(t *testing.T) {
 			}()
 			idle := 200 * time.Millisecond
 			start := time.Now()
-			in, _ := pipe(client, client, upstream, idle)
+			in, _ := pipe(client, client, upstream, idle, nil)
 			took := time.Since(start)
 			<-stop
 			switch {

@@ -126,9 +126,13 @@ func (p *Proxy) transparentTLS(ctx context.Context, client net.Conn) {
 		sp.Result, sp.Reason = ResultDenied, ReasonQuarantined
 		return
 	}
+	// The context ends when the meter closes the connections of the run at the cap.
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	done, ok := p.Meter.Open(&sp, cancel)
 	// This deferred call runs before the span write, so that the span has the run total.
-	defer p.Meter.Add(&sp)
-	if !p.Meter.Admit(&sp) {
+	defer done()
+	if !ok {
 		sp.Result, sp.Reason = ResultDenied, ReasonEgressBytesCap
 		return
 	}
@@ -166,7 +170,8 @@ func (p *Proxy) transparentTLS(ctx context.Context, client net.Conn) {
 		sp.Result, sp.Reason = ResultError, "upstream write"
 		return
 	}
-	sp.BytesIn, sp.BytesOut = pipe(client, client, upstream, p.idle())
+	sp.count(len(hello))
+	sp.BytesIn, sp.BytesOut = pipe(client, client, upstream, p.idle(), sp.conn)
 	sp.BytesOut += int64(len(hello))
 	sp.Result = ResultOK
 }
