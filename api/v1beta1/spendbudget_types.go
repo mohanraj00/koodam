@@ -50,6 +50,17 @@ const (
 	SpendPeriodMonth SpendPeriod = "Month"
 )
 
+// EgressAtCap is the action of the egress proxy when the egress bytes of a run are at its cap.
+// +kubebuilder:validation:Enum=Refuse;Close
+type EgressAtCap string
+
+const (
+	// EgressAtCapRefuse refuses each new connection of the run. The open connections continue.
+	EgressAtCapRefuse EgressAtCap = "Refuse"
+	// EgressAtCapClose refuses each new connection of the run and closes its open connections.
+	EgressAtCapClose EgressAtCap = "Close"
+)
+
 // PeriodLimits is the spend limit for each period. The SpendBudget uses it, and a later budget of
 // a different scope can use it too.
 type PeriodLimits struct {
@@ -65,17 +76,33 @@ type PeriodLimits struct {
 	Spend resource.Quantity `json:"spend"`
 	// EgressBytes is the maximum of egress bytes in one period. The egress proxy counts the bytes
 	// in the two directions of each egress connection of a run. The model calls to the gateway do
-	// not count. A run starts only if the egress bytes of the period are less than the limit. The
-	// run gets the remaining bytes of the period as its cap. The proxy refuses each new connection
-	// of a run at its cap, and the open connections continue. If it is absent, there is no egress
-	// limit. The limit needs the egress proxy.
+	// not count. A run starts only if the egress bytes of the period are less than the limit. With
+	// no egressBytesPerRun, the run gets the remaining bytes of the period as its cap. The proxy
+	// refuses each new connection of a run at its cap. If it is absent, there is no egress limit.
+	// The limit needs the egress proxy.
 	// +optional
 	// +kubebuilder:validation:XValidation:rule="quantity(string(self)).isGreaterThan(quantity('0'))",message="egressBytes must be more than zero"
 	EgressBytes *resource.Quantity `json:"egressBytes,omitempty"`
+	// EgressBytesPerRun is the egress bytes that the ledger reserves for each run. It is also the
+	// egress byte cap of the run. A run starts only if the egress bytes of the period, the egress
+	// reservations of the active runs and this value are together not more than egressBytes. If it
+	// is absent, the ledger reserves no egress bytes, and concurrent runs can together go above
+	// egressBytes. With this field, each egress proxy replica applies the cap of a run divided by
+	// the count of the replicas. Without it, each replica applies the full cap. It needs
+	// egressBytes. It must be more than zero and not more than egressBytes.
+	// +optional
+	// +kubebuilder:validation:XValidation:rule="quantity(string(self)).isGreaterThan(quantity('0'))",message="egressBytesPerRun must be more than zero"
+	EgressBytesPerRun *resource.Quantity `json:"egressBytesPerRun,omitempty"`
+	// EgressAtCap is the action of the egress proxy when the egress bytes of a run are at its cap.
+	// Refuse refuses each new connection of the run, and the open connections continue. Close also
+	// closes each open connection of the run. If it is absent, the action is Refuse.
+	// +optional
+	EgressAtCap EgressAtCap `json:"egressAtCap,omitempty"`
 }
 
 // SpendBudgetSpec is the period budget of the Agent runs of one namespace. Only an admin writes
 // it: the roles of Koodam give the users of a namespace only get, list and watch.
+// +kubebuilder:validation:XValidation:rule="!has(self.egressBytesPerRun) || (has(self.egressBytes) && !quantity(string(self.egressBytesPerRun)).isGreaterThan(quantity(string(self.egressBytes))))",message="egressBytesPerRun needs egressBytes, and it must not be more than egressBytes"
 type SpendBudgetSpec struct {
 	PeriodLimits `json:",inline"`
 }
@@ -97,6 +124,11 @@ type SpendReservation struct {
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=64
 	Budget string `json:"budget"`
+	// EgressBytes is the egress byte reservation of the run, which is its egress byte cap. A run
+	// with no egress reservation does not have it.
+	// +optional
+	// +kubebuilder:validation:Minimum=0
+	EgressBytes int64 `json:"egressBytes,omitempty"`
 }
 
 // SpendBudgetStatus is the ledger of the current period. Only the Agent runs of the namespace
@@ -127,6 +159,11 @@ type SpendBudgetStatus struct {
 	// +optional
 	// +kubebuilder:validation:Minimum=0
 	EgressBytes int64 `json:"egressBytes,omitempty"`
+	// EgressReserved is the sum of the egress byte reservations of the active runs that started
+	// in the current period. Only a SpendBudget with spec.egressBytesPerRun reserves egress bytes.
+	// +optional
+	// +kubebuilder:validation:Minimum=0
+	EgressReserved int64 `json:"egressReserved,omitempty"`
 	// Reservations are the active runs that the ledger holds. A run that cannot get a place in
 	// this list waits.
 	// +listType=map

@@ -208,6 +208,10 @@ egressProxy:
   # proxy accepts only a token of the controller ServiceAccount for the proxy audience. The
   # controller reads the total of a run at the revoke, for a SpendBudget with egressBytes.
   totalsPort: 8082
+  # The count of the proxy pods. The chart gives it to the proxy with --replicas. For a run of a
+  # SpendBudget with egressBytesPerRun, each replica applies the egress byte cap of the run
+  # divided by this count. Change the count only here. A scale of the Deployment without the
+  # chart gives each replica an incorrect part of the cap of such a run.
   replicas: 2
   resources:
     limits:

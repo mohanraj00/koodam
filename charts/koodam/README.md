@@ -247,7 +247,7 @@ connects in the pod network namespace. These connections work with an empty `ssh
 | `egressProxy.totalsPort` | `8082` | The private port where the controller reads the egress bytes of a run. The Service does not have it. The proxy NetworkPolicy permits only the controller pods to it. See [Egress bytes](../../docs/spend-budgets.md#egress-bytes). |
 | `egressProxy.httpPorts`, `.connectPorts` | `["80"]`, `["443"]` | The permitted ports for plain HTTP and for CONNECT. Each list must have items. |
 | `egressProxy.dns.clusterDNS`, `.clusterDomain` | `kube-dns.kube-system.svc.cluster.local:53`, `cluster.local` | The proxy sends a name in `clusterDomain` to `clusterDNS`, and answers each other name with `clusterIP`. |
-| `egressProxy.replicas` | `2` | The number of proxy pods. |
+| `egressProxy.replicas` | `2` | The number of proxy pods. For a run of a SpendBudget with `egressBytesPerRun`, each pod applies the egress byte cap of the run divided by this number. Change the number only with the chart. |
 | `egressProxy.resources` | 50m and 64Mi requests, 1 CPU and 256Mi limits | The resources of a proxy pod. |
 | `egressProxy.affinity` | empty | The affinity of the proxy pods. The top-level `affinity` does not apply to the proxy pods. |
 | `egressProxy.topologySpreadConstraints` | 1 item: `maxSkew: 1`, `topologyKey: kubernetes.io/hostname`, `whenUnsatisfiable: ScheduleAnyway` | Spread the proxy pods across the nodes. All the pods can start on 1 node. If an item has no `labelSelector`, the chart adds the labels of the proxy pods of the release. Set `[]` for no spread. |

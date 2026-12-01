@@ -2,6 +2,27 @@
 
 This page has the upgrade steps of each release. The newest release is first.
 
+## Upgrade to v0.7.2
+
+v0.7.2 is a patch release of v0.7.0. The API stays `v1beta1`, and the storage version of each CRD does not change. Run `helm upgrade` with the chart version `0.7.2`. Read the items below before the upgrade.
+
+### The SpendBudget CRD
+
+The SpendBudget CRD gets the optional fields `spec.egressBytesPerRun`, `spec.egressAtCap`, `status.egressReserved` and `status.reservations[].egressBytes`, in `v1alpha1` and `v1beta1`. `helm upgrade` changes the CRD. The change adds fields only. A SpendBudget with none of the new fields keeps its ledger behavior.
+
+### The egress proxy
+
+- The proxy now counts the egress bytes of a run during the copy. A new connection of a run gets the refusal while a connection of the run above the cap is still open. Before, the refusal came only after that connection ended.
+- The chart gives the proxy the new flag `--replicas`, from `egressProxy.replicas`. The flag has an effect only for a SpendBudget with `egressBytesPerRun`. With only `egressBytes`, each proxy pod applies the full cap of a run, as before.
+- The upgrade starts new proxy pods, which have no totals. The span log keeps the totals of the old pods.
+
+### The hard egress byte limit
+
+To make the egress byte limit a hard limit, set `spec.egressBytesPerRun` and `spec.egressAtCap: Close` in the SpendBudget. [spend-budgets.md](spend-budgets.md#the-hard-limit) has the rules and the bound. The fields apply to the runs that start after the change.
+
+- With `egressBytesPerRun`, each proxy pod applies the cap of a run divided by `egressProxy.replicas`. A proxy pod can thus refuse a connection when the total of the run on all the proxy pods is between its cap divided by the count and its cap.
+- Change the count of the proxy pods only with `egressProxy.replicas`. A scale of the proxy Deployment without the chart gives each proxy pod an incorrect part of the cap.
+
 ## Upgrade to v0.7.1
 
 v0.7.1 is a patch release of v0.7.0. The API stays `v1beta1`. The storage version of each CRD does not change, so you do not run `hack/migrate-storage.sh` again. If you upgrade from a release before v0.7.0, first do the steps of [Upgrade to v0.7.0](#upgrade-to-v070).

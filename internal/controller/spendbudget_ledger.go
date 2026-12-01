@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -162,6 +163,19 @@ func (r *AgentReconciler) roll(ctx context.Context, b *corev1beta1.SpendBudget, 
 	}
 	var kept resource.Quantity
 	var keptEgress int64
+	// A rebuild cannot read the egress reservation of a run from the Agent. It takes the reservation
+	// from the old status. A run that the old status does not have gets the current reservation size.
+	held := map[string]int64{}
+	for _, res := range s.Reservations {
+		held[res.RunID] = res.EgressBytes
+	}
+	perRun := r.egressPerRun(b)
+	egress := func(uid types.UID) int64 {
+		if n, ok := held[string(uid)]; ok {
+			return n
+		}
+		return perRun
+	}
 	if s.PeriodStart != nil && s.PeriodEnd != nil && s.PeriodStart.Before(&metav1.Time{Time: end}) &&
 		start.Before(s.PeriodEnd.Time) {
 		kept = quantity(s.Spend)
@@ -169,7 +183,7 @@ func (r *AgentReconciler) roll(ctx context.Context, b *corev1beta1.SpendBudget, 
 		keptEgress = s.EgressBytes
 	}
 	s.PeriodStart, s.PeriodEnd = &metav1.Time{Time: start}, &metav1.Time{Time: end}
-	s.Spend, s.Reserved, s.Reservations, s.EgressBytes = "0", "0", nil, keptEgress
+	s.Spend, s.Reserved, s.Reservations, s.EgressBytes, s.EgressReserved = "0", "0", nil, keptEgress, 0
 	meta.SetStatusCondition(&s.Conditions, metav1.Condition{Type: corev1beta1.SpendBudgetReady,
 		Status: metav1.ConditionTrue, Reason: "PeriodStarted", ObservedGeneration: b.Generation,
 		Message: "The ledger counts the Agent runs that start in the period."})
@@ -182,7 +196,7 @@ func (r *AgentReconciler) roll(ctx context.Context, b *corev1beta1.SpendBudget, 
 	if err := r.APIReader.List(ctx, list, client.InNamespace(b.Namespace)); err != nil {
 		return err
 	}
-	rebuildLedger(s, list.Items, start, end, b.Spec.Spend, maxReservations)
+	rebuildLedger(s, list.Items, start, end, b.Spec.Spend, maxReservations, egress)
 	if kept.Cmp(quantity(s.Spend)) > 0 {
 		s.Spend = decimal(kept)
 	}
@@ -194,9 +208,9 @@ func (r *AgentReconciler) roll(ctx context.Context, b *corev1beta1.SpendBudget, 
 // in reserved too, with no reservation, so the limit check counts it until the period ends. A run
 // with a key and no valid status.budget got its key before the ledger existed. Its spec.budget can have
 // changed after the key, so the rebuild counts the limit for that run: no other run starts until
-// it ends.
+// it ends. egress gives the egress byte reservation of an active run.
 func rebuildLedger(s *corev1beta1.SpendBudgetStatus, runs []corev1beta1.Agent, start, end time.Time,
-	limit resource.Quantity, maxRuns int) {
+	limit resource.Quantity, maxRuns int, egress func(types.UID) int64) {
 	slices.SortFunc(runs, olderFirst)
 	var spend, reserved resource.Quantity
 	for _, o := range runs {
@@ -209,11 +223,14 @@ func rebuildLedger(s *corev1beta1.SpendBudgetStatus, runs []corev1beta1.Agent, s
 		}
 		// An ended run keeps its reservation until the revoke blocked its key and read its usage.
 		if !agentEnded(&o) || o.Status.RevokedAt == nil {
+			held := egress(o.UID)
 			if len(s.Reservations) < maxRuns {
 				s.Reservations = append(s.Reservations, corev1beta1.SpendReservation{
-					RunID: string(o.UID), Agent: o.Name, Budget: decimal(admitted)})
+					RunID: string(o.UID), Agent: o.Name, Budget: decimal(admitted), EgressBytes: held})
 			}
 			reserved.Add(admitted)
+			// The sum stays in the int64 range, so the status stays valid.
+			s.EgressReserved += min(max(held, 0), math.MaxInt64-s.EgressReserved)
 			continue
 		}
 		began := o.CreationTimestamp.Time
@@ -261,13 +278,7 @@ func (r *AgentReconciler) reserve(ctx context.Context, a *corev1beta1.Agent) (ti
 		}
 		// The run budget changed before the key exists. Drop the old reservation and check the new
 		// budget, because the key gets the new budget.
-		held, reserved := quantity(b.Status.Reservations[i].Budget), quantity(b.Status.Reserved)
-		reserved.Sub(held)
-		if reserved.Sign() < 0 {
-			reserved = resource.Quantity{}
-		}
-		b.Status.Reserved = decimal(reserved)
-		b.Status.Reservations = slices.Delete(b.Status.Reservations, i, i+1)
+		release(&b.Status, i)
 	}
 	waiting, err := r.waitingRuns(ctx, a.Namespace, b)
 	if err != nil {
@@ -282,6 +293,7 @@ func (r *AgentReconciler) reserve(ctx context.Context, a *corev1beta1.Agent) (ti
 		return o.UID != a.UID && olderFirst(o, *a) < 0 && o.Spec.Budget.Cmp(limit) <= 0
 	})
 	end := b.Status.PeriodEnd.UTC().Format(time.RFC3339)
+	perRun := r.egressPerRun(b)
 	var msg string
 	switch {
 	case budget.Cmp(limit) > 0:
@@ -296,7 +308,11 @@ func (r *AgentReconciler) reserve(ctx context.Context, a *corev1beta1.Agent) (ti
 			decimal(reserved), decimal(budget), decimal(limit), b.Name, end)
 	case len(b.Status.Reservations) >= maxReservations:
 		msg = fmt.Sprintf("The SpendBudget %s has the maximum of %d active runs.", b.Name, maxReservations)
-	case r.egressCap(b) == 0:
+	case perRun > 0 && perRun > r.egressRoom(b):
+		msg = fmt.Sprintf("The egress bytes %d and the egress reservations %d of the period, with the egress "+
+			"reservation %d of the run, are more than the limit %d of the SpendBudget %s. The period ends at %s.",
+			b.Status.EgressBytes, b.Status.EgressReserved, perRun, b.Spec.EgressBytes.Value(), b.Name, end)
+	case perRun == 0 && r.egressLimited(b) && b.Status.EgressBytes >= b.Spec.EgressBytes.Value():
 		msg = fmt.Sprintf("The egress bytes %d of the period are at the limit %d of the SpendBudget %s. The "+
 			"period ends at %s.", b.Status.EgressBytes, b.Spec.EgressBytes.Value(), b.Name, end)
 	}
@@ -312,9 +328,10 @@ func (r *AgentReconciler) reserve(ctx context.Context, a *corev1beta1.Agent) (ti
 		cond.Message = fmt.Sprintf("At least one run waits for the budget. The period ends at %s.", end)
 	} else {
 		b.Status.Reservations = append(b.Status.Reservations, corev1beta1.SpendReservation{
-			RunID: string(a.UID), Agent: a.Name, Budget: decimal(budget)})
+			RunID: string(a.UID), Agent: a.Name, Budget: decimal(budget), EgressBytes: perRun})
 		reserved.Add(budget)
 		b.Status.Reserved = decimal(reserved)
+		b.Status.EgressReserved += perRun
 	}
 	b.Status.WaitingRuns = int32(count)
 	meta.SetStatusCondition(&b.Status.Conditions, cond)
@@ -352,32 +369,91 @@ func (r *AgentReconciler) waitForBudget(ctx context.Context, a *corev1beta1.Agen
 	return budgetWait{after: after}
 }
 
-// egressCap is the egress byte cap of a new run: the remaining egress bytes of the period. It is -1
-// if the run has no cap: the SpendBudget has no egressBytes, or the controller has no egress proxy.
-func (r *AgentReconciler) egressCap(b *corev1beta1.SpendBudget) int64 {
-	if b == nil || b.Spec.EgressBytes == nil || r.Egress.IP == "" {
+// release removes the reservation i from the ledger, with its budget and its egress bytes. It
+// returns the budget of the reservation.
+func release(s *corev1beta1.SpendBudgetStatus, i int) resource.Quantity {
+	res := s.Reservations[i]
+	held, reserved := quantity(res.Budget), quantity(s.Reserved)
+	reserved.Sub(held)
+	if reserved.Sign() < 0 {
+		reserved = resource.Quantity{}
+	}
+	s.Reserved = decimal(reserved)
+	s.EgressReserved = max(s.EgressReserved-res.EgressBytes, 0)
+	s.Reservations = slices.Delete(s.Reservations, i, i+1)
+	return held
+}
+
+// egressLimited is true if the runs of b get an egress byte cap: the SpendBudget has egressBytes,
+// and the controller has the egress proxy.
+func (r *AgentReconciler) egressLimited(b *corev1beta1.SpendBudget) bool {
+	return b != nil && b.Spec.EgressBytes != nil && r.Egress.IP != ""
+}
+
+// egressPerRun is the egress byte reservation of a new run of b. It is 0 if the ledger reserves no
+// egress bytes: the runs have no cap, or the SpendBudget has no egressBytesPerRun.
+func (r *AgentReconciler) egressPerRun(b *corev1beta1.SpendBudget) int64 {
+	if !r.egressLimited(b) || b.Spec.EgressBytesPerRun == nil {
+		return 0
+	}
+	return max(b.Spec.EgressBytesPerRun.Value(), 0)
+}
+
+// egressRoom is the egress bytes of the period that are not counted and not reserved. The caller
+// makes sure that b has egressBytes.
+func (r *AgentReconciler) egressRoom(b *corev1beta1.SpendBudget) int64 {
+	room := max(b.Spec.EgressBytes.Value()-b.Status.EgressBytes, 0)
+	return max(room-b.Status.EgressReserved, 0)
+}
+
+// egressCap is the egress byte cap of the run a. It is -1 if the run has no cap: the SpendBudget
+// has no egressBytes, or the controller has no egress proxy. The cap is the egress reservation of
+// the run in the ledger. With no egressBytesPerRun, the ledger reserves no egress bytes, and the cap
+// is the remaining egress bytes of the period. A run can have a key and no egress reservation, for
+// example if its period ended before its Job started. Such a run gets the reservation size, but
+// not more than the bytes of the period that are not counted and not reserved.
+func (r *AgentReconciler) egressCap(b *corev1beta1.SpendBudget, a *corev1beta1.Agent) int64 {
+	if !r.egressLimited(b) {
 		return -1
+	}
+	if i := reservation(b, a.UID); i >= 0 && b.Status.Reservations[i].EgressBytes > 0 {
+		return b.Status.Reservations[i].EgressBytes
+	}
+	if perRun := r.egressPerRun(b); perRun > 0 {
+		return min(perRun, r.egressRoom(b))
 	}
 	return max(b.Spec.EgressBytes.Value()-b.Status.EgressBytes, 0)
 }
 
-// setEgressCap gives the agent container of the run the egress byte cap of the period budget. It
-// first removes each value of the name from the container, so only the controller sets the cap.
-// A run with no cap gets no value.
+// setEgressCap gives the agent container of the run the egress byte cap of the period budget, and
+// the action of the proxy at the cap. With egressBytesPerRun, the cap is a reservation of the
+// ledger, so the proxy replicas must divide it: together they must not permit more than the cap.
+// With no egressBytesPerRun, each replica applies the full cap, as before the reservations. It
+// first removes each value of these names from the container, so only the controller sets them. A
+// run with no cap gets no value.
 func (r *AgentReconciler) setEgressCap(ctx context.Context, a *corev1beta1.Agent, pod *corev1.PodSpec) error {
 	b, err := r.spendBudget(ctx, a.Namespace)
 	if err != nil {
 		return err
 	}
-	limit := r.egressCap(b)
+	limit := r.egressCap(b, a)
 	for i := range pod.Containers {
 		c := &pod.Containers[i]
 		if c.Name != agentContainer {
 			continue
 		}
-		c.Env = slices.DeleteFunc(c.Env, func(e corev1.EnvVar) bool { return e.Name == egressCapEnv })
-		if limit >= 0 {
-			c.Env = append(c.Env, corev1.EnvVar{Name: egressCapEnv, Value: strconv.FormatInt(limit, 10)})
+		c.Env = slices.DeleteFunc(c.Env, func(e corev1.EnvVar) bool {
+			return e.Name == egressCapEnv || e.Name == egressAtCapEnv || e.Name == egressCapSplitEnv
+		})
+		if limit < 0 {
+			continue
+		}
+		c.Env = append(c.Env, corev1.EnvVar{Name: egressCapEnv, Value: strconv.FormatInt(limit, 10)})
+		if r.egressPerRun(b) > 0 {
+			c.Env = append(c.Env, corev1.EnvVar{Name: egressCapSplitEnv, Value: egressCapSplitReplicas})
+		}
+		if b.Spec.EgressAtCap == corev1beta1.EgressAtCapClose {
+			c.Env = append(c.Env, corev1.EnvVar{Name: egressAtCapEnv, Value: egressAtCapClose})
 		}
 	}
 	return nil
@@ -387,7 +463,8 @@ func (r *AgentReconciler) setEgressCap(ctx context.Context, a *corev1beta1.Agent
 // settle, the usage can be low, so settle counts the full run budget: the gateway stops the run at
 // that budget. It does nothing if the ledger has no reservation for the run, for example after the
 // end of the period. If the SpendBudget has egressBytes, settle also adds the egress bytes of the
-// run from the egress proxy. If the proxy does not answer, settle fails and the revoke tries again.
+// run from the egress proxy, in the place of the egress reservation of the run. If the proxy does
+// not answer, settle fails and the revoke tries again.
 func (r *AgentReconciler) settle(ctx context.Context, a *corev1beta1.Agent) error {
 	b, err := r.spendBudget(ctx, a.Namespace)
 	if b == nil || err != nil {
@@ -398,12 +475,7 @@ func (r *AgentReconciler) settle(ctx context.Context, a *corev1beta1.Agent) erro
 		return nil
 	}
 	before := b.Status.DeepCopy()
-	held := quantity(b.Status.Reservations[i].Budget)
-	reserved := quantity(b.Status.Reserved)
-	reserved.Sub(held)
-	if reserved.Sign() < 0 {
-		reserved = resource.Quantity{}
-	}
+	held := release(&b.Status, i)
 	// With no usage, the run had no key at the gateway, so it has no spend.
 	var used resource.Quantity
 	if a.Status.Usage != nil {
@@ -413,7 +485,7 @@ func (r *AgentReconciler) settle(ctx context.Context, a *corev1beta1.Agent) erro
 	}
 	spend := quantity(b.Status.Spend)
 	spend.Add(used)
-	b.Status.Spend, b.Status.Reserved = decimal(spend), decimal(reserved)
+	b.Status.Spend = decimal(spend)
 	if b.Spec.EgressBytes != nil && r.EgressTotals != nil {
 		// The key is blocked and the run pods stopped. The proxy counts during the copy, so a
 		// connection that is open at this read counts with its bytes before the read. The span
@@ -424,7 +496,6 @@ func (r *AgentReconciler) settle(ctx context.Context, a *corev1beta1.Agent) erro
 		}
 		b.Status.EgressBytes += n
 	}
-	b.Status.Reservations = slices.Delete(b.Status.Reservations, i, i+1)
 	return r.writeLedger(ctx, b, before, r.now())
 }
 
