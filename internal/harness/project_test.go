@@ -81,6 +81,78 @@ func TestWrap(t *testing.T) {
 	}
 }
 
+// TestCodexWrap runs the Codex wrapper with a fake binary. The wrapper must add --no-daemon only
+// when the command opens the Codex screen, and keep the other arguments unchanged.
+func TestCodexWrap(t *testing.T) {
+	dir := t.TempDir()
+	fake := "#!/bin/sh\nprintf '%s|' \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(dir, realName(Codex)), []byte(fake), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := wrap(dir, Codex); err != nil {
+		t.Fatal(err)
+	}
+	screen := []string{
+		"",
+		"fix the bug|",
+		"-m|gpt-5|",
+		"-c|model=\"o3\"|-m|exec|",
+		"--model=o3|explain exec|",
+		"-i|a.png|b.png|describe|",
+		"--yolo|-C|/tmp|",
+		"resume|",
+		"resume|--last|",
+		"resume|0199-abc|",
+		"fork|--last|",
+		"agents|",
+		"--|--help|",
+	}
+	unchanged := []string{
+		"exec|fix it|",
+		"e|fix it|",
+		"-m|o3|exec|--json|fix it|",
+		"exec|resume|--last|",
+		"review|",
+		"login|status|",
+		"mcp|list|",
+		"app-server|",
+		"remote-control|",
+		"help|",
+		"--help|",
+		"-h|",
+		"--version|",
+		"resume|--help|",
+		"--no-daemon|",
+		"resume|--last|--no-daemon|",
+		"--remote|ws://127.0.0.1:9|",
+		"resume|--remote=ws://127.0.0.1:9|",
+	}
+	run := func(args string) string {
+		t.Helper()
+		var a []string
+		if args != "" {
+			a = strings.Split(strings.TrimSuffix(args, "|"), "|")
+		}
+		cmd := exec.Command(filepath.Join(dir, Codex), a...)
+		cmd.Dir = t.TempDir()
+		out, err := cmd.Output()
+		if err != nil {
+			t.Fatalf("the wrapper with %q: %v", args, err)
+		}
+		return string(out)
+	}
+	for _, args := range screen {
+		if got := run(args); got != "--no-daemon|"+args {
+			t.Errorf("the wrapper with %q gave %q, want --no-daemon first", args, got)
+		}
+	}
+	for _, args := range unchanged {
+		if got := run(args); got != args {
+			t.Errorf("the wrapper with %q gave %q, want the same arguments", args, got)
+		}
+	}
+}
+
 func TestQuote(t *testing.T) {
 	out, err := exec.Command("/bin/sh", "-c", "printf %s "+quote(`a'b "$c" \d`)).Output()
 	if err != nil || string(out) != `a'b "$c" \d` {

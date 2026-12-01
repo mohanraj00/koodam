@@ -43,10 +43,55 @@ func wrap(dir, bin string) error {
 		return err
 	}
 	w := "#!/bin/sh\n# Koodam: make the project files for the harness, then run the harness.\n" +
-		quote(filepath.Join(abs, projectScript)) + " \"$PWD\"\n" +
-		"exec " + quote(filepath.Join(abs, realName(bin))) + " \"$@\"\n"
+		quote(filepath.Join(abs, projectScript)) + " \"$PWD\"\n"
+	if bin == Codex {
+		w += codexScreen
+	}
+	w += "exec " + quote(filepath.Join(abs, realName(bin))) + " \"$@\"\n"
 	return writeExec(filepath.Join(abs, bin), []byte(w))
 }
+
+// codexScreen is the part of the Codex wrapper that adds --no-daemon when the command opens the
+// Codex screen (TUI). The Codex screen otherwise needs a complete local package and starts a
+// background server. That server updates itself from a script, without the installer checks
+// (see docs/codex-sandbox.md). The block mirrors the root command line of Codex: it skips the
+// values of the root options and finds the first word that is not an option. If there is no word,
+// or the word is resume, fork, agents or a prompt, the command opens the screen. Each other
+// subcommand, --help, --version, an explicit --no-daemon and --remote (Codex rejects --no-daemon
+// with --remote) keep the arguments unchanged. The block stops at "--". If a later Codex adds a
+// subcommand, the block reads it as a prompt. Codex accepts the root --no-daemon with each
+// subcommand, and only the screen uses it.
+const codexScreen = `# Koodam: run the Codex screen without the background server.
+koodam_mode=screen koodam_skip= koodam_sub=
+for koodam_a do
+	if [ "$koodam_skip" = one ]; then koodam_skip=; continue; fi
+	if [ "$koodam_skip" = many ]; then
+		case $koodam_a in -*) koodam_skip= ;; *) continue ;; esac
+	fi
+	case $koodam_a in
+	--) break ;;
+	--no-daemon | --remote | --remote=* | -h | --help | -V | --version) koodam_mode=; break ;;
+	-i | --image) koodam_skip=many ;;
+	-c | --config | -m | --model | -p | --profile | -s | --sandbox | -a | --ask-for-approval | \
+	-C | --cd | --add-dir | --enable | --disable | --local-provider | --remote-auth-token-env) koodam_skip=one ;;
+	-*) ;;
+	*)
+		[ -n "$koodam_sub" ] && continue
+		case $koodam_a in
+		resume | fork | agents) koodam_sub=$koodam_a ;;
+		exec | e | review | login | logout | git-credential | mcp | plugin | app-server | \
+		remote-control | app | completion | update | doctor | sandbox | debug | execpolicy | \
+		apply | a | queue | archive | delete | migrate-rollouts | migrate-nfs-db | unarchive | \
+		cloud | cloud-tasks | responses-api-proxy | exec-server | features | tcp-tunnel | help)
+			koodam_mode=; break ;;
+		*) break ;;
+		esac
+		;;
+	esac
+done
+if [ -n "$koodam_mode" ]; then set -- --no-daemon "$@"; fi
+unset koodam_mode koodam_skip koodam_sub koodam_a
+`
 
 // writeExec writes b to a temporary file, makes it executable and renames it to dst.
 func writeExec(dst string, b []byte) error {

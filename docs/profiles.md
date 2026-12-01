@@ -260,7 +260,7 @@ Codex reads these files. Claude Code reads `CLAUDE.md` and `.claude/skills`. The
 - If `.agents/skills` exists and `.claude/skills` does not exist, it links `.claude/skills` to `../.agents/skills`.
 - In a git work tree, it adds each file that it made to the git exclude file.
 
-It never replaces a file and never fails. In a Workspace, the script runs at each login, in each direct child folder of the home with `AGENTS.md` or `.agents/skills`. To run it in a different folder, run `koodam-project <folder>`. In an Agent run with a harness, the harness wrapper runs the script in the current folder first.
+It never replaces a file and never fails. In a Workspace, the script runs at each login, in each direct child folder of the home with `AGENTS.md` or `.agents/skills`. To run it in a different folder, run `koodam-project <folder>`. In an Agent run with a harness, the harness wrapper runs the script in the current folder first. The Codex wrapper also adds `--no-daemon` for the Codex screen (see [The Codex sandbox](codex-sandbox.md#the-codex-screen-and-the-background-server)).
 
 ## The memory
 
