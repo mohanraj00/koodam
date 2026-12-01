@@ -294,6 +294,13 @@ ssh koodam-main.dev-sample
 
 The host entry uses the user `dev`, the key `~/.ssh/koodam_ed25519`, the file `~/.ssh/koodam_known_hosts` and `ProxyCommand koodam tunnel <namespace>/<workspace>`.
 
+The `ProxyCommand` pins the kube context. It also pins the kubeconfig file if the path is known, so that the entry works in each shell and in a desktop app. `koodam ssh setup` selects the kubeconfig path with these rules:
+
+1. If you give `--kubeconfig`, the entry uses that path.
+2. If you do not give `--kubeconfig` and `KUBECONFIG` has exactly 1 path, the entry uses that path, made absolute. Empty list items do not count.
+3. If `KUBECONFIG` has more than 1 path, the entry has no kubeconfig path, and the command prints a warning. The entry then works only in a shell with the same `KUBECONFIG`. Run the command again with `--kubeconfig` to pin 1 file.
+4. If you give no `--kubeconfig` and no `KUBECONFIG`, the entry has no kubeconfig path. The tunnel reads `~/.kube/config`.
+
 ## Use tmux
 
 `koodam ssh` always attaches to the session `main`. Start the harness in tmux. If the connection stops, the harness continues in the pod. To attach to the same session again, run `koodam ssh main -n dev-sample`.
