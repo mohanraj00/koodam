@@ -58,7 +58,8 @@ func wrap(dir, bin string) error {
 // values of the root options and finds the first word that is not an option. If there is no word,
 // or the word is resume, fork, agents or a prompt, the command opens the screen. Each other
 // subcommand, --help, --version, an explicit --no-daemon and --remote (Codex rejects --no-daemon
-// with --remote) keep the arguments unchanged. The block stops at "--". If a later Codex adds a
+// with --remote) keep the arguments unchanged. The block reads these options also after the
+// first word, for example after a prompt. The block stops at "--". If a later Codex adds a
 // subcommand, the block reads it as a prompt. Codex accepts the root --no-daemon with each
 // subcommand, and only the screen uses it.
 const codexScreen = `# Koodam: run the Codex screen without the background server.
@@ -84,7 +85,7 @@ for koodam_a do
 		apply | a | queue | archive | delete | migrate-rollouts | migrate-nfs-db | unarchive | \
 		cloud | cloud-tasks | responses-api-proxy | exec-server | features | tcp-tunnel | help)
 			koodam_mode=; break ;;
-		*) break ;;
+		*) koodam_sub=prompt ;;
 		esac
 		;;
 	esac

@@ -34,7 +34,7 @@ The Codex screen (TUI) does not use the Codex background server in a Workspace. 
 - `codex` with no subcommand, with or without a prompt;
 - `codex resume`, `codex fork` and `codex agents`.
 
-The wrapper does not change the arguments of `codex exec` and the other subcommands. It also does not change them for `--help`, `-h`, `--version`, `-V`, an explicit `--no-daemon` or `--remote`. Codex does not accept `--no-daemon` together with `--remote`. The wrapper reads the arguments only until `--`.
+The wrapper does not change the arguments of `codex exec` and the other subcommands. It also does not change them for `--help`, `-h`, `--version`, `-V`, an explicit `--no-daemon` or `--remote`. Codex does not accept `--no-daemon` together with `--remote`. The wrapper reads these options also after a prompt, but only until `--`.
 
 Reason: since Codex 0.172.0, the screen without `--no-daemon` needs a complete local Codex package. The screen copies that package into `CODEX_HOME` and starts a background app server. By default, this server updates itself: it downloads and runs the Codex install script from a different host. That update does not do the installer checks (signature, workflow identity, Rekor entry and sha256). Thus the Koodam installer installs only the single verified binaries, and the screen uses its embedded server.
 

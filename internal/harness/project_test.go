@@ -106,6 +106,8 @@ func TestCodexWrap(t *testing.T) {
 		"fork|--last|",
 		"agents|",
 		"--|--help|",
+		"fix it|-m|exec|",
+		"fix it|--|--no-daemon|",
 	}
 	unchanged := []string{
 		"exec|fix it|",
@@ -125,6 +127,10 @@ func TestCodexWrap(t *testing.T) {
 		"--no-daemon|",
 		"resume|--last|--no-daemon|",
 		"--remote|ws://127.0.0.1:9|",
+		"fix it|--no-daemon|",
+		"fix it|--remote|ws://127.0.0.1:9|",
+		"fix it|--help|",
+		"-m|o3|fix it|-c|x=1|--no-daemon|",
 		"resume|--remote=ws://127.0.0.1:9|",
 	}
 	run := func(args string) string {
