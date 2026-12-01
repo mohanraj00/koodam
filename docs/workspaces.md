@@ -101,8 +101,34 @@ spec:
 - If `version` is empty, the pod gets the latest version at each start. Set `version` to keep the same version after a restart.
 - A change to `spec.harnesses` restarts the pod. The home PVC stays.
 - If the download or the sha256 check fails, the pod does not start. Read the log with `kubectl logs -n dev-sample main-0 -c harness-claude-code`.
+- The install needs egress to the vendor hosts on port 443. The Workspace uses the same installer as an [Agent run](agent-runs.md#harnesses), thus the hosts are the same:
+
+  | Harness | Hosts |
+  |---|---|
+  | `claude-code` | `downloads.claude.ai` |
+  | `codex` | `github.com`, `release-assets.githubusercontent.com` (the download redirect of a release asset) and `rekor.sigstore.dev` (the Sigstore transparency log, for the signature check) |
 - In a login shell, a harness that you install in `~/.local/bin` has priority, because `~/.profile` puts `~/.local/bin` first.
 - If the controller has no installer image, the condition `Harnesses` is `False` with the reason `NoInstallerImage`, and the pod has no harness.
+
+If the egress proxy is on and the Profile has a [host list](profiles.md#egress-host-list), put these hosts in `spec.egress.allowHosts`. If a host is not on the list, the init container stops, and the pod stays in `Init:CrashLoopBackOff`. This example permits the install of both harnesses:
+
+```yaml
+apiVersion: core.koodam.dev/v1beta1
+kind: Profile
+metadata:
+  name: profile-sample
+spec:
+  namespaces:
+  - dev-sample
+  egress:
+    allowHosts:
+    - downloads.claude.ai:443
+    - github.com:443
+    - release-assets.githubusercontent.com:443
+    - rekor.sigstore.dev:443
+```
+
+These hosts are for the install only. Add the other hosts that the developer uses, for example the git server and the package registries.
 
 ## The pod template
 
@@ -360,5 +386,6 @@ To use more sessions, run `tmux` commands in the pod. sshd permits 10 sessions o
 | `Ready=False`, `Held` or `Quarantined` | A [Hold](holds.md) stopped or quarantined the Workspace. |
 | `GatewayKey=False`, `RenewFailed` | The controller cannot renew the gateway key. |
 | `Harnesses=False`, `NoInstallerImage` | The controller has no installer image. The pod has no harness. |
+| `Ready=False`, `PodNotReady`, and the log of the init container `harness-<name>` has `EOF` after a vendor URL | Usually, the Profile host list does not permit the host. The egress proxy closes a TLS connection to a host that is not on the list, thus the installer gets only `EOF`. The installer error names the host and the port to permit. Add the host to `spec.egress.allowHosts` (see [The harnesses](#the-harnesses)). |
 
 The API server refuses an image in `spec.image` and in the pod template together, and `model` with `models`. `koodam ssh` stops with `no SSH entry for Workspace NS/NAME` before `koodam ssh setup`.

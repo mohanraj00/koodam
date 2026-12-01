@@ -28,6 +28,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	neturl "net/url"
 	"os"
@@ -313,13 +314,36 @@ func (in *Installer) doOnce(ctx context.Context, hc *http.Client, url string, re
 	resp, err := hc.Do(req)
 	if err != nil {
 		// A url.Error has the URL of the last redirect, which can have a signed query. Show the
-		// first URL only.
+		// first URL only. The hint shows only the host and the port of the last URL.
+		hint := ""
 		if ue, ok := errors.AsType[*neturl.Error](err); ok {
 			err = ue.Err
+			hint = eofHint(err, ue.URL)
 		}
-		return nil, fmt.Errorf("GET %s: %w", url, err)
+		return nil, fmt.Errorf("GET %s: %w%s", url, err, hint)
 	}
 	return resp, nil
+}
+
+// eofHint returns a hint for an EOF before the response. The egress proxy closes a TLS connection
+// to a host that the Profile host list does not permit, thus the client gets only an EOF.
+func eofHint(err error, last string) string {
+	if !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
+		return ""
+	}
+	u, perr := neturl.Parse(last)
+	if perr != nil || u.Hostname() == "" {
+		return ""
+	}
+	port := u.Port()
+	if port == "" {
+		port = "443"
+		if u.Scheme == "http" {
+			port = "80"
+		}
+	}
+	return fmt.Sprintf(" (if the egress proxy is on, check that the Profile permits %s)",
+		net.JoinHostPort(u.Hostname(), port))
 }
 
 func retryable(code int) bool { return code == http.StatusTooManyRequests || code/100 == 5 }
