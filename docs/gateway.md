@@ -55,6 +55,8 @@ helm install koodam oci://ghcr.io/mohanraj00/charts/koodam --version "$VERSION" 
   -f "https://raw.githubusercontent.com/mohanraj00/koodam/v$VERSION/charts/koodam/values-bundled.yaml"
 ```
 
+With the bundled gateway, the LiteLLM pod waits for PostgreSQL before LiteLLM starts. Its init container `wait-for-postgres` runs `pg_isready` on the PostgreSQL Service until the server accepts TCP connections. The first init of PostgreSQL uses a temporary server with no TCP port, so the LiteLLM migration does not start during that init. While the pod waits, its status is `Init:0/1`, and the log of `wait-for-postgres` shows each attempt.
+
 For an existing gateway, do not use `values-bundled.yaml`. Use `--set gateway.url=<address>`. If the agent pods use a different address to get to the gateway, set `gateway.agentUrl` also.
 
 ## Configure the models

@@ -116,6 +116,14 @@ spec:
         # The controller reads the egress bytes of a run from each proxy pod at the revoke.
         - --egress-proxy-totals-port={{ int64 .Values.egressProxy.totalsPort }}
         - --egress-proxy-token-file=/var/run/secrets/koodam/egress-proxy/token
+        # The totals reader and the NetworkPolicy of each AppVersion select these pods. The totals
+        # need them also with apps.enabled false (#616).
+        - --egress-proxy-namespace={{ .Release.Namespace }}
+        {{- $labels := list }}
+        {{- range $k, $v := include "koodam.gatewaySelector" (list . "egress-proxy") | fromYaml }}
+        {{- $labels = append $labels (printf "%s=%s" $k $v) }}
+        {{- end }}
+        - "--egress-proxy-pod-labels={{ join "," $labels }}"
         {{- end }}
         {{- if .Values.apps.enabled }}
         - --apps-enabled
@@ -139,13 +147,6 @@ spec:
         {{- end }}
         {{- end }}
         {{- if .Values.egressProxy.enabled }}
-        # The NetworkPolicy of each AppVersion permits egress to these pods.
-        - --egress-proxy-namespace={{ .Release.Namespace }}
-        {{- $labels := list }}
-        {{- range $k, $v := include "koodam.gatewaySelector" (list . "egress-proxy") | fromYaml }}
-        {{- $labels = append $labels (printf "%s=%s" $k $v) }}
-        {{- end }}
-        - "--egress-proxy-pod-labels={{ join "," $labels }}"
         {{- with .Values.apps.ingressNamespaces }}
         - "--app-ingress-namespaces={{ join "," . }}"
         {{- end }}
