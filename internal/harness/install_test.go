@@ -26,6 +26,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -434,6 +435,54 @@ func TestRetryAfter(t *testing.T) {
 	} {
 		if got := retryAfter(c.v, 3*time.Second, now); got != c.want {
 			t.Errorf("retryAfter(%q) = %v, want %v", c.v, got, c.want)
+		}
+	}
+}
+
+// TestEOFHint checks the Profile hint when a server closes the connection before the response,
+// as the egress proxy does for a host that the Profile does not permit. The hint names the host of
+// the last redirect, and the error shows no query of that redirect.
+func TestEOFHint(t *testing.T) {
+	closer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		c, _, err := http.NewResponseController(w).Hijack()
+		if err == nil {
+			_ = c.Close()
+		}
+	}))
+	t.Cleanup(closer.Close)
+	redirect := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, closer.URL+"/asset?sig=secret", http.StatusFound)
+	}))
+	t.Cleanup(redirect.Close)
+	in := &Installer{HTTP: redirect.Client(), ClaudeBase: redirect.URL + "/claude", Arch: amd64}
+	_, err := in.Install(context.Background(), ClaudeCode, "", "", t.TempDir())
+	if err == nil {
+		t.Fatal("install passed, want an EOF error")
+	}
+	want := "check that the Profile permits " + closer.Listener.Addr().String()
+	if !strings.Contains(err.Error(), want) || !strings.Contains(err.Error(), redirect.URL+"/claude/latest") {
+		t.Fatalf("install error = %v, want the first URL and %q", err, want)
+	}
+	if strings.Contains(err.Error(), "secret") {
+		t.Fatalf("install error = %v, has the redirect query", err)
+	}
+}
+
+func TestEOFHintCases(t *testing.T) {
+	const pre = " (if the egress proxy is on, check that the Profile permits "
+	for _, c := range []struct {
+		err  error
+		last string
+		want string
+	}{
+		{io.EOF, "https://rekor.example.test/api", pre + "rekor.example.test:443)"},
+		{io.ErrUnexpectedEOF, "http://a.example.test/x", pre + "a.example.test:80)"},
+		{fmt.Errorf("tls: %w", io.EOF), "https://[2001:db8::1]:8443/x", pre + "[2001:db8::1]:8443)"},
+		{errors.New("connection refused"), "https://a.example.test/x", ""},
+		{io.EOF, "::bad", ""},
+	} {
+		if got := eofHint(c.err, c.last); got != c.want {
+			t.Errorf("eofHint(%v, %q) = %q, want %q", c.err, c.last, got, c.want)
 		}
 	}
 }
