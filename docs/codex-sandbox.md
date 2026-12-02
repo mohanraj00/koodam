@@ -1,6 +1,6 @@
 # The Codex sandbox in a Workspace
 
-Release: v0.7.1.
+Release: v0.7.2.
 
 The Codex bubblewrap sandbox did not start with the tested restricted pod settings, under either runc or gVisor. Codex itself started and printed its version. Do not treat a running Codex process as proof that its tool sandbox works.
 

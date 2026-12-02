@@ -1,6 +1,6 @@
 # koodam - AI Agent Guide
 
-Release: v0.7.1.
+Release: v0.7.2.
 
 ## Project Structure
 

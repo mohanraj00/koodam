@@ -1,6 +1,6 @@
 # One trace for a run (design)
 
-Release: v0.7.1.
+Release: v0.7.2.
 
 > Status: design for v0.6. No code uses these rules yet. The build is [#446](https://github.com/mohanraj00/koodam/issues/446). The decision is in [#188](https://github.com/mohanraj00/koodam/issues/188).
 

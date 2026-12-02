@@ -1,6 +1,6 @@
 # Spend budgets
 
-Release: v0.7.1.
+Release: v0.7.2.
 
 A `SpendBudget` gives one namespace a spend limit for each period. It is for the Agent runs of the namespace. Each run keeps its own `spec.budget`, which the gateway applies to the key of the run.
 
