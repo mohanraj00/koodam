@@ -19,7 +19,7 @@ This test was a long Workspace session, not a run of the e2e suite. A coding age
 | RBAC of the cloud login (cluster admin or a narrower role) | Not recorded |
 | CNI, and NetworkPolicy enforcement (yes or no) | Cilium. The NetworkPolicies of the chart were present. This session did not test the enforcement directly. The test of 2026-11-30 on the same provider found yes. |
 | 20 MiB upload through `koodam tunnel` at the full rate (pass, or fail and the `--max-upload-rate` value that passes) | Not tested at the full rate. With `--max-upload-rate 900K`, the session had 0 tunnel drops. |
-| Cost (from the provider bill, with its date) | Estimate: $1.94 for 16.0 hours at $0.121 an hour for 2 nodes, plus the volume. Bill: to be added |
+| Cost (from the provider bill, with its date) | Bill (2026-12-02): $2.07 in total, VAT $0.00. The 2 Large nodes were billed for 17 hours, at $1.011908 each. The 20 GB volume was billed for 16 hours, at $0.047680. The cluster time was 16.0 hours. Estimate: $1.94 for 16.0 hours at $0.121 an hour for 2 nodes, plus the volume. The cost was below the spend cap of $20 for this test. |
 
 Notes:
 
