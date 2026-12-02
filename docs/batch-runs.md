@@ -1,6 +1,6 @@
 # Batch runs
 
-Release: v0.7.1.
+Release: v0.7.2.
 
 A batch run is work that is not an agent, for example a job that converts files, builds a search index or exports a report. You can run this work as an [Agent](agent-runs.md). The run then gets the controls of an Agent run: the egress proxy, the zone rule and the spend budget of the namespace.
 

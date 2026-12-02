@@ -2,6 +2,41 @@
 
 This file records the changes for each Koodam version. The newest version is first.
 
+## v0.7.2 (2026-12-01)
+
+v0.7.2 is a patch release of v0.7.1. The API stays `v1beta1`, and the storage version of each CRD does not change. [Upgrade notes for v0.7.2](#upgrade-notes-for-v072) lists the changes that need a step, and [docs/upgrade.md](docs/upgrade.md#upgrade-to-v072) has the steps.
+
+### Upgrade notes for v0.7.2
+
+- **The hard egress byte limit of a SpendBudget.** The new fields `spec.egressBytesPerRun` and `spec.egressAtCap` are optional. With none of the new fields, the ledger does not change. `helm upgrade` changes the SpendBudget CRD. If you apply the CRDs without the chart, apply the SpendBudget CRD before the new controller starts ([docs/upgrade.md](docs/upgrade.md#the-spendbudget-crd)).
+- **The `--replicas` argument of the egress proxy.** The chart gives the proxy `--replicas` from `egressProxy.replicas`. For a SpendBudget with `egressBytesPerRun`, each proxy pod applies the cap of a run divided by this count. Change the count of the proxy pods only with `egressProxy.replicas`, not with a scale of the Deployment ([docs/upgrade.md](docs/upgrade.md#the-egress-proxy)).
+- **Workspace restart.** The default Workspace image and the harness installer image are the images of v0.7.2. Each running Workspace pod with no `spec.image` or with a harness starts again one time after the upgrade. The home PVC stays ([docs/upgrade.md](docs/upgrade.md#the-workspace-restart)).
+- **The bundled gateway.** With `values-bundled.yaml`, the LiteLLM pod gets an init container and starts again one time after the upgrade ([docs/upgrade.md](docs/upgrade.md#the-bundled-gateway)).
+
+### Spend budgets
+
+- The egress proxy counts the egress bytes of a run during the copy. It refuses a new connection of a run at the cap while an older connection is still open ([#610](https://github.com/mohanraj00/koodam/pull/610)).
+- A SpendBudget can make the egress byte limit a hard limit: `egressBytesPerRun` reserves the egress bytes of each run at admission, and `egressAtCap: Close` closes the open connections of a run at the cap. The egress proxy gets the argument `--replicas`, and each replica applies `cap / N` to a run under the hard limit ([#599](https://github.com/mohanraj00/koodam/issues/599), [#612](https://github.com/mohanraj00/koodam/pull/612)).
+
+### Workspaces
+
+- The Codex wrapper adds `--no-daemon` when the command opens the Codex screen. Thus the screen uses its embedded server, and it does not start the Codex background server, which updates itself with no installer check ([#595](https://github.com/mohanraj00/koodam/issues/595)).
+- [docs/workspaces.md](docs/workspaces.md) gives the egress hosts of each harness install and a Profile example, and the installer adds a hint with the host and the port to an `EOF` before the response ([#619](https://github.com/mohanraj00/koodam/issues/619)).
+- [docs/workspaces.md](docs/workspaces.md) gives the git identity steps for a Workspace pod (`git config --global` in the home PVC) and an Errors row for `Author identity unknown` ([#625](https://github.com/mohanraj00/koodam/issues/625)).
+
+### Chart
+
+- Write `--egress-proxy-namespace` and `--egress-proxy-pod-labels` in the controller Deployment when `egressProxy.enabled` is true, also with `apps.enabled: false`. Before, the controller of this combination did not start, because `--egress-proxy-totals-port` needs the 2 flags ([#616](https://github.com/mohanraj00/koodam/issues/616)).
+- The LiteLLM pod of the bundled gateway has the init container `wait-for-postgres`. It runs `pg_isready` on the PostgreSQL Service until the server accepts TCP connections, so the LiteLLM migration does not start during the first PostgreSQL init and does not stop each restart with Prisma P3009 ([#618](https://github.com/mohanraj00/koodam/issues/618)).
+
+### Evidence gate
+
+- The seam test of the approval source pins Entelos v1.1.0 (commit 742bd142). The signed record vectors have the same bytes as at v1.0.0, so the copy in testdata does not change ([#626](https://github.com/mohanraj00/koodam/pull/626)).
+
+### Docs
+
+- Add [docs/batch-runs.md](docs/batch-runs.md): a batch run as an Agent with the egress proxy, the zone rule and a `SpendBudget` with `egressBytes`, the smallest model and budget, and the placement of Agent pods. The e2e spec "Batch run" tests it on kind ([#600](https://github.com/mohanraj00/koodam/issues/600)).
+
 ## v0.7.1 (2026-12-01)
 
 v0.7.1 is a patch release of v0.7.0. The API stays `v1beta1`, and the storage version of each CRD does not change. [Upgrade notes for v0.7.1](#upgrade-notes-for-v071) lists the changes that need a step, and [docs/upgrade.md](docs/upgrade.md#upgrade-to-v071) has the steps.

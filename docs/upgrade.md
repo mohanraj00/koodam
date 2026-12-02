@@ -4,11 +4,15 @@ This page has the upgrade steps of each release. The newest release is first.
 
 ## Upgrade to v0.7.2
 
-v0.7.2 is a patch release of v0.7.0. The API stays `v1beta1`, and the storage version of each CRD does not change. Run `helm upgrade` with the chart version `0.7.2`. Read the items below before the upgrade.
+v0.7.2 is a patch release of v0.7.1. The API stays `v1beta1`. The storage version of each CRD does not change, so you do not run `hack/migrate-storage.sh` again. If you upgrade from a release before v0.7.1, first do the steps of [Upgrade to v0.7.1](#upgrade-to-v071).
+
+Run `helm upgrade` with the chart version `0.7.2`. Read the items below before the upgrade.
 
 ### The SpendBudget CRD
 
-The SpendBudget CRD gets the optional fields `spec.egressBytesPerRun`, `spec.egressAtCap`, `status.egressReserved` and `status.reservations[].egressBytes`, in `v1alpha1` and `v1beta1`. `helm upgrade` changes the CRD. The change adds fields only. A SpendBudget with none of the new fields keeps its ledger behavior.
+The SpendBudget CRD gets the optional fields `spec.egressBytesPerRun`, `spec.egressAtCap`, `status.egressReserved` and `status.reservations[].egressBytes`, in `v1alpha1` and `v1beta1`. `helm upgrade` changes the CRD. The change adds fields only. A SpendBudget with none of the new fields keeps its ledger behavior. The other CRDs do not change.
+
+If you apply the CRDs without the chart, apply the SpendBudget CRD of v0.7.2 before the new controller starts. The new controller writes the new status fields, and the API server removes the fields that the old CRD does not have.
 
 ### The egress proxy
 
@@ -22,6 +26,20 @@ To make the egress byte limit a hard limit, set `spec.egressBytesPerRun` and `sp
 
 - With `egressBytesPerRun`, each proxy pod applies the cap of a run divided by `egressProxy.replicas`. A proxy pod can thus refuse a connection when the total of the run on all the proxy pods is between its cap divided by the count and its cap.
 - Change the count of the proxy pods only with `egressProxy.replicas`. A scale of the proxy Deployment without the chart gives each proxy pod an incorrect part of the cap.
+
+### The Workspace restart
+
+The default Workspace image changes to the image of v0.7.2. The harness init containers use the manager image, which also changes. Thus each running Workspace pod with no `spec.image` or with a harness starts again one time after the upgrade. The home PVC stays. Close the open SSH sessions before the upgrade.
+
+After the restart, the Codex wrapper adds `--no-daemon` when the command opens the Codex screen ([codex-sandbox.md](codex-sandbox.md#the-codex-screen-and-the-background-server)).
+
+### The bundled gateway
+
+With `values-bundled.yaml`, the LiteLLM pod gets the init container `wait-for-postgres`, and it starts again one time after the upgrade. While PostgreSQL is not ready, the pod status is `Init:0/1` ([gateway.md](gateway.md)).
+
+### The egress proxy without Apps
+
+In v0.7.1, the controller did not start with `egressProxy.enabled: true` and `apps.enabled: false`. The v0.7.2 chart writes the 2 missing flags, so no step is necessary for this combination.
 
 ## Upgrade to v0.7.1
 

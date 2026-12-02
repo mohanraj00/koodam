@@ -1,6 +1,6 @@
 # Tenants
 
-Release: v0.7.1.
+Release: v0.7.2.
 
 A tenant is a client group of an App. The tenant label comes from the signed claim that the claim check of the App verifies ([apps.md](apps.md#the-signed-claim-check)). A tenant label has scope within one namespace. A `TenantQuota` gives the label in its namespace a quota for each period and a rate limit. The label identifies the quota, the rate limit and the spend group. The application isolates the data of its tenants.
 
