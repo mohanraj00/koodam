@@ -121,6 +121,7 @@ The spec "uploads data through koodam tunnel with an upload rate limit" in `test
 ## Results
 
 - [2026-11-30, Civo, v0.7.0](results/cloud-test-civo-2026-11-30.md). Run 1 used v0.7.0 as released: 2 specs passed, check 2 failed because `~/.codex` had mode `2700` (#588), and check 3 was skipped. Run 2 used a local test change that was not committed. In run 2, checks 2 and 3 passed.
+- [2026-12-01, Civo, v0.7.1](results/cloud-test-civo-2026-12-01.md). A Workspace session of 14.5 hours in one pod, with `--max-upload-rate 900K`. Check 2 passed, with 0 disconnects and 0 tunnel drops. Checks 1 and 3 were not run. The test found #616, #618, #619, #620 and #625.
 
 ## Results template
 
