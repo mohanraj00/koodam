@@ -223,6 +223,23 @@ func TestAgentKeyAtRetirement(t *testing.T) {
 	}
 }
 
+// A change of the spec after the key exists does not add a model to the key: the narrowing uses
+// the models of the run Secret.
+func TestAgentSpecChangeAddsNoModel(t *testing.T) {
+	a := ingAgent()
+	a.Spec.Model, a.Spec.Models = "", []string{mSmall, mBig}
+	secret := ingEnroll(t, a, corev1beta1.AgentRunning)
+	a.Spec.Models = []string{mSmall, mFree}
+	c, g := ingWorld(t, a, secret, ingJob(a)), &modelGateway{}
+	r := &AgentReconciler{Client: c, Scheme: c.Scheme(), APIReader: c, Gateway: g, GatewayURL: testGatewayURL,
+		Grace: time.Minute, Now: func() time.Time { return modelRetire },
+		Models: modelPolicy(t, onlyIn(mSmall, "other"))}
+	ingReconcile(t, r)
+	if len(g.set) != 1 || !slices.Equal(g.set[0], []string{mBig}) {
+		t.Fatalf("the key got %v, not the models of the key without %s", g.set, mSmall)
+	}
+}
+
 // versionModelWorld gives back a fake API with one AppVersion of the models small and big.
 func versionModelWorld(t *testing.T) (client.WithWatch, *corev1beta1.AppVersion) {
 	t.Helper()
@@ -391,6 +408,28 @@ var _ = Describe("Model registry", func() {
 			Expect(ws.Status.KeyHash).To(BeEmpty())
 			Expect(ws.Status.Phase).To(Equal(corev1beta1.WorkspaceFailed))
 			Expect(meta.FindStatusCondition(ws.Status.Conditions, condGatewayKey).Reason).To(Equal(reasonModelRetired))
+		})
+
+		It("revokes the live key of a Workspace with a pod template that is not valid at the retirement", func() {
+			rec.Models = modelPolicy(GinkgoT(), retiring(mSmall, modelRetire))
+			mustReconcile()
+			ws := workspace()
+			Expect(ws.Status.KeyHash).NotTo(BeEmpty())
+			ws.Spec.PodTemplate = &corev1beta1.PodTemplate{Spec: corev1.PodSpec{
+				Volumes: []corev1.Volume{{Name: "globals", VolumeSource: corev1.VolumeSource{
+					EmptyDir: &corev1.EmptyDirVolumeSource{}}}},
+			}}
+			Expect(k8sClient.Update(ctx, ws)).To(Succeed())
+			mustReconcile()
+			Expect(gw.order).NotTo(ContainElement(opBlock))
+			Expect(workspace().Status.KeyHash).NotTo(BeEmpty())
+			now = modelRetire
+			mustReconcile()
+			ws = workspace()
+			Expect(gw.order).To(ContainElement(opBlock))
+			Expect(ws.Status.KeyHash).To(BeEmpty())
+			Expect(meta.FindStatusCondition(ws.Status.Conditions, condGatewayKey).Reason).To(Equal(reasonModelRetired))
+			Expect(meta.FindStatusCondition(ws.Status.Conditions, condReady).Reason).To(Equal(reasonInvalidPodTemplate))
 		})
 	})
 

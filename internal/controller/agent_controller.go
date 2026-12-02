@@ -18,6 +18,7 @@ package controller
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -590,20 +591,27 @@ func (r *AgentReconciler) provision(ctx context.Context, a *corev1beta1.Agent) e
 // it refuses each model of the key, the run stops with the reason of the refusal, and stop is true.
 // The result requeues the Agent at the next retirement of a model of the key.
 func (r *AgentReconciler) narrowKey(ctx context.Context, a *corev1beta1.Agent) (ctrl.Result, bool, error) {
-	models, now := a.Spec.ModelList(), r.now()
+	if r.Models == nil {
+		return ctrl.Result{}, false, nil
+	}
+	// The spec can change after the key exists. Thus the check uses the models of the key, from
+	// the run Secret, and a change of the spec cannot add a model to the key.
+	s := &corev1.Secret{}
+	found, err := r.getOwned(ctx, a, s)
+	key := string(s.Data[keyField])
+	switch {
+	case errors.Is(err, errNotOwned) || (err == nil && (!found || gateway.HashKey(key) != a.Status.KeyHash)):
+		return ctrl.Result{}, true, r.fail(ctx, a, corev1beta1.AgentFailed, "SecretLost")
+	case err != nil:
+		return ctrl.Result{}, true, err
+	}
+	models, now := keyModels(s), r.now()
 	permitted, reason, _ := r.Models.Check(a.Namespace, models, now)
 	if len(permitted) == 0 && reason != "" {
 		// The gateway reads an empty models list as each model, so the revoke blocks the key.
 		return ctrl.Result{}, true, r.fail(ctx, a, corev1beta1.AgentFailed, reason)
 	}
 	if r.Models.mustSend(a.Status.KeyHash, models, permitted) {
-		key, err := r.runKey(ctx, a)
-		switch {
-		case errors.Is(err, errNotOwned) || (err == nil && gateway.HashKey(key) != a.Status.KeyHash):
-			return ctrl.Result{}, true, r.fail(ctx, a, corev1beta1.AgentFailed, "SecretLost")
-		case err != nil:
-			return ctrl.Result{}, true, err
-		}
 		if err := r.Gateway.SetKeyModels(ctx, key, permitted); err != nil {
 			return ctrl.Result{}, true, agentGatewayError("SetKeyModels", err)
 		}
@@ -643,9 +651,13 @@ func keyMetadata(a *corev1beta1.Agent) map[string]string {
 }
 
 // secret has the env for the harnesses.
+// The spec can change after the key exists, so the annotation keeps the models of the key.
 func (r *AgentReconciler) secret(a *corev1beta1.Agent, key string) *corev1.Secret {
-	return &corev1.Secret{ObjectMeta: runMeta(a), Immutable: new(true),
+	s := &corev1.Secret{ObjectMeta: runMeta(a), Immutable: new(true),
 		StringData: gatewayEnv(r.GatewayURL, a.Spec.ModelList()[0], key)}
+	list, _ := json.Marshal(a.Spec.ModelList()) // A []string always gives JSON.
+	metav1.SetMetaDataAnnotation(&s.ObjectMeta, modelsAnnotation, string(list))
+	return s
 }
 
 // gatewayEnv is the env of the harnesses for a gateway key. Stage 2 found that a missing model

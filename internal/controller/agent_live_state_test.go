@@ -23,6 +23,7 @@ package controller
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"slices"
 	"testing"
@@ -142,7 +143,11 @@ func ingEnroll(t *testing.T, a *corev1beta1.Agent, phase corev1beta1.AgentPhase)
 	if phase == corev1beta1.AgentRunning {
 		a.Status.Job = runName(a)
 	}
-	return &corev1.Secret{ObjectMeta: runMeta(a), Data: map[string][]byte{keyField: []byte(key)}}
+	om := runMeta(a)
+	if list, err := json.Marshal(a.Spec.ModelList()); err == nil && a.Spec.ModelList() != nil {
+		om.Annotations = map[string]string{modelsAnnotation: string(list)}
+	}
+	return &corev1.Secret{ObjectMeta: om, Data: map[string][]byte{keyField: []byte(key)}}
 }
 
 // ingJob returns the run Job of a. The Job did not end.

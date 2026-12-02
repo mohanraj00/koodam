@@ -279,6 +279,10 @@ func (r *WorkspaceReconciler) apply(ctx context.Context, ws *corev1beta1.Workspa
 		return "", "", "", err
 	}
 	if err != nil {
+		// The registry also applies to the live key of a Workspace with a template that is not valid.
+		if err := r.refuseLiveKey(ctx, ws); err != nil {
+			return "", "", "", err
+		}
 		return failed, reasonInvalidPodTemplate, err.Error(), nil
 	}
 	pub, err := r.hostKey(ctx, ws)

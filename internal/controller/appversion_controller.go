@@ -454,11 +454,13 @@ func (r *AppVersionReconciler) applyVersionKey(ctx context.Context, av *corev1be
 			return false, true, res, err
 		}
 	}
-	if permitted, reason, _ := r.Models.Check(av.Namespace, models, r.now()); reason != "" && len(permitted) == 0 {
+	// The renew uses the same check, so it gets one permitted model or more.
+	permitted, reason, _ := r.Models.Check(av.Namespace, models, r.now())
+	if reason != "" && len(permitted) == 0 {
 		// The gateway reads an empty models list as each model, so the revoke blocks the key.
 		return false, true, res, r.revoke(ctx, av, reason)
 	}
-	renewErr, err = r.applyKey(ctx, av, key, models)
+	renewErr, err = r.applyKey(ctx, av, key, models, permitted)
 	if errors.Is(err, gateway.ErrKeyNotFound) {
 		// The gateway lost a key that it had. The controller does not make the key again.
 		return false, true, res, r.revoke(ctx, av, "KeyLost")
@@ -696,15 +698,16 @@ func (r *AppVersionReconciler) appliedModels(ctx context.Context, av *corev1beta
 // after a CreateKey without error. Thus a missing key after that is a lost key, and applyKey
 // returns gateway.ErrKeyNotFound. A new budget is in the condition only after the gateway
 // accepted it. renewFailed is true if a renew failed and the key stays valid until its TTL ends.
+// permitted is the part of models that the registry permits, with one model or more.
 func (r *AppVersionReconciler) applyKey(ctx context.Context, av *corev1beta1.AppVersion, key string,
-	models []string) (renewFailed bool, err error) {
+	models, permitted []string) (renewFailed bool, err error) {
 	if av.Spec.BudgetPerDay == nil {
 		return false, errors.New("the AppVersion has a key and no spec.budgetPerDay")
 	}
 	// The registry can refuse a model of a live key after the key exists. The key keeps the
 	// permitted models only.
 	all := models
-	models = r.permittedModels(av, all)
+	models = permitted
 	narrow := r.Models.mustSend(av.Status.KeyHash, all, models)
 	spec := gateway.KeySpec{Value: key, Alias: av.Status.KeyAlias, Model: models[0], Models: models[1:],
 		Budget: av.Spec.BudgetPerDay.AsApproximateFloat64(), BudgetPeriod: 24 * time.Hour, TTL: r.keyTTL(),
@@ -751,12 +754,6 @@ func (r *AppVersionReconciler) applyKey(ctx context.Context, av *corev1beta1.App
 		Status: metav1.ConditionTrue, Reason: "Active",
 		Message: "The gateway key is ready with the budget of this generation.", ObservedGeneration: av.Generation})
 	return false, nil
-}
-
-// permittedModels gives the models of the list that the registry permits now for av.
-func (r *AppVersionReconciler) permittedModels(av *corev1beta1.AppVersion, models []string) []string {
-	permitted, _, _ := r.Models.Check(av.Namespace, models, r.now())
-	return permitted
 }
 
 // applyObjects makes the ServiceAccount, the Role, the RoleBinding, the Service and the
