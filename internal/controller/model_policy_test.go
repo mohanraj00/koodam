@@ -292,6 +292,50 @@ func TestAppVersionModelRefusal(t *testing.T) {
 	}
 }
 
+// versionSecretData copies the StringData of the version Secret to Data, as the API server does.
+// The fake API does not do this.
+func versionSecretData(t *testing.T, c client.Client, av *corev1beta1.AppVersion) {
+	t.Helper()
+	sec := &corev1.Secret{}
+	if err := c.Get(t.Context(), types.NamespacedName{Namespace: testTeam, Name: appVersionName(av)}, sec); err != nil {
+		t.Fatal(err)
+	}
+	sec.Data, sec.StringData = map[string][]byte{appKeyField: []byte(sec.StringData[appKeyField])}, nil
+	if err := c.Update(t.Context(), sec); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A key that stays Issuing across a retirement also gets only the permitted models. CreateKey does
+// not change a key that exists, so the controller renews it.
+func TestAppVersionIssuingKeyAtRetirement(t *testing.T) {
+	ctx := t.Context()
+	c, av := versionModelWorld(t)
+	g := &modelGateway{}
+	now := modelRetire.Add(-time.Minute)
+	r := &AppVersionReconciler{Client: c, Scheme: c.Scheme(), APIReader: c, Gateway: g, GatewayURL: testGatewayURL,
+		Now: func() time.Time { return now }, Models: modelPolicy(t, retiring(mSmall, modelRetire))}
+	key := client.ObjectKeyFromObject(av)
+	if _, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: key}); err != nil {
+		t.Fatal(err)
+	}
+	versionSecretData(t, c, av)
+	if err := c.Get(ctx, key, av); err != nil {
+		t.Fatal(err)
+	}
+	meta.FindStatusCondition(av.Status.Conditions, condGatewayKey).Reason = reasonIssuing
+	if err := c.Status().Update(ctx, av); err != nil {
+		t.Fatal(err)
+	}
+	now = modelRetire
+	if _, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: key}); err != nil {
+		t.Fatal(err)
+	}
+	if len(g.renewed) != 1 || !slices.Equal(g.renewed[0], []string{mBig}) {
+		t.Fatalf("the Issuing key got the renews %v and the creates %v", g.renewed, g.created)
+	}
+}
+
 // At the retirement time, the renew of the version key sends only the permitted models. A version
 // with no permitted model gets its revoke.
 func TestAppVersionKeyAtRetirement(t *testing.T) {
@@ -307,15 +351,7 @@ func TestAppVersionKeyAtRetirement(t *testing.T) {
 	if err != nil || res.RequeueAfter != time.Minute || len(g.created) != 1 || !slices.Equal(g.created[0], []string{mSmall, mBig}) {
 		t.Fatalf("before the retirement: %v, %v, %v", res, err, g.created)
 	}
-	// The fake API does not copy StringData to Data as the API server does.
-	sec := &corev1.Secret{}
-	if err := c.Get(ctx, types.NamespacedName{Namespace: testTeam, Name: appVersionName(av)}, sec); err != nil {
-		t.Fatal(err)
-	}
-	sec.Data, sec.StringData = map[string][]byte{appKeyField: []byte(sec.StringData[appKeyField])}, nil
-	if err := c.Update(ctx, sec); err != nil {
-		t.Fatal(err)
-	}
+	versionSecretData(t, c, av)
 	// A template with no model keeps the models of the key, and the retirement timer uses them.
 	if err := c.Get(ctx, key, av); err != nil {
 		t.Fatal(err)

@@ -726,8 +726,9 @@ func (r *AppVersionReconciler) applyKey(ctx context.Context, av *corev1beta1.App
 			return false, err
 		}
 		// CreateKey does not change a key that exists. If the spec changed after an earlier
-		// request that possibly made the key, send the budget of this generation.
-		if c != nil && c.ObservedGeneration != av.Generation {
+		// request that possibly made the key, send the budget of this generation. If the registry
+		// refuses a model now, send the permitted models.
+		if narrow || (c != nil && c.ObservedGeneration != av.Generation) {
 			if err := r.Gateway.RenewKey(ctx, spec); err != nil {
 				return false, err
 			}
