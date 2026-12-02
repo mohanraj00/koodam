@@ -75,6 +75,11 @@ func (g *tkGateway) CreateKey(_ context.Context, s gateway.KeySpec) error {
 func (g *tkGateway) RenewKey(context.Context, gateway.KeySpec) error { g.add(opRenew); return nil }
 func (g *tkGateway) BlockKey(context.Context, string) error          { g.add(opBlock); return nil }
 
+func (g *tkGateway) SetKeyModels(context.Context, string, []string) error {
+	g.add(opModels)
+	return nil
+}
+
 func (g *tkGateway) Usage(context.Context, string) (gateway.Usage, error) {
 	g.add(opUsage)
 	if g.missing {

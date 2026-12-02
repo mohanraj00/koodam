@@ -83,6 +83,11 @@ gateway:
   url: ""
   # The gateway address for the agent pods. If empty, the agent pods use the controller address.
   agentUrl: ""
+  # The model registry of an existing gateway (docs/model-registry.md). Each item has model_name
+  # and version, and optionally namespaces and retireAfter. It gives no route. The controller
+  # refuses a key for a model that is not permitted in the namespace (ModelNotPermitted) or that is
+  # retired (ModelRetired). In the bundled mode, set these keys on the items of modelList.
+  models: []
   # The Secret with the LiteLLM master key. You make this Secret before the install.
   # The chart does not make it and does not read it. In the bundled mode, LiteLLM also uses it.
   masterKeySecret:
@@ -103,6 +108,9 @@ gateway:
       # An item can have the key "zone". With zone.name, the route list has only the items with
       # no zone or with the zone of the install, and a call for a model name of a different zone
       # gets the status 403 (RouteOutOfZone). docs/zones.md has the rules.
+      # An item can also have the registry keys "version", "namespaces" and "retireAfter"
+      # (docs/gateway.md). The chart removes them from the route list and gives them to the
+      # controller. "version" must be equal to litellm_params.model.
       modelList: []
       # The env variables for the upstream provider keys. Each variable comes from a Secret
       # that you make. The chart does not make or read these Secrets. For example:

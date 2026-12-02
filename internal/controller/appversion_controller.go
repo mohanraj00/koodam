@@ -109,6 +109,8 @@ type AppVersionReconciler struct {
 	// APIReader reads the AppVersion, the App and the owned objects directly, not from the cache.
 	APIReader client.Reader
 	Gateway   gateway.Gateway
+	// Models is the model registry. If it is nil, each model is permitted.
+	Models *ModelPolicy
 	// GatewayURL is the gateway address for the app pods.
 	GatewayURL string
 	// Egress sends the egress of the app pods through the egress proxy.
@@ -391,6 +393,8 @@ func (r *AppVersionReconciler) apply(ctx context.Context, av *corev1beta1.AppVer
 	after := r.untilRenew(av.Status.KeyHash)
 	if av.Status.KeyHash == "" {
 		after = r.keyTTL() / 4
+	} else {
+		after = sooner(after, r.Models.untilRetire(av.Spec.Template.ModelList(), r.now()))
 	}
 	return ctrl.Result{RequeueAfter: after}, nil
 }
@@ -424,6 +428,13 @@ func (r *AppVersionReconciler) applyVersionKey(ctx context.Context, av *corev1be
 				Message: msg, ObservedGeneration: av.Generation})
 			return false, true, ctrl.Result{RequeueAfter: appLiveWait}, r.writeStatus(ctx, av, old)
 		}
+		if _, reason, msg := r.Models.Check(av.Namespace, models, r.now()); reason != "" {
+			// The registry refuses a model of the template. The version gets no key. A new
+			// template or a registry change starts the next check.
+			meta.SetStatusCondition(&av.Status.Conditions, metav1.Condition{Type: condGatewayKey,
+				Status: metav1.ConditionFalse, Reason: reason, Message: msg, ObservedGeneration: av.Generation})
+			return false, true, res, r.writeStatus(ctx, av, old)
+		}
 		full, err := r.liveFull(ctx, av, app)
 		if err != nil {
 			return false, true, res, err
@@ -442,6 +453,10 @@ func (r *AppVersionReconciler) applyVersionKey(ctx context.Context, av *corev1be
 		if models, err = r.appliedModels(ctx, av); err != nil {
 			return false, true, res, err
 		}
+	}
+	if permitted, reason, _ := r.Models.Check(av.Namespace, models, r.now()); reason != "" && len(permitted) == 0 {
+		// The gateway reads an empty models list as each model, so the revoke blocks the key.
+		return false, true, res, r.revoke(ctx, av, reason)
 	}
 	renewErr, err = r.applyKey(ctx, av, key, models)
 	if errors.Is(err, gateway.ErrKeyNotFound) {
@@ -686,6 +701,11 @@ func (r *AppVersionReconciler) applyKey(ctx context.Context, av *corev1beta1.App
 	if av.Spec.BudgetPerDay == nil {
 		return false, errors.New("the AppVersion has a key and no spec.budgetPerDay")
 	}
+	// The registry can refuse a model of a live key after the key exists. The key keeps the
+	// permitted models only.
+	all := models
+	models = r.permittedModels(av, all)
+	narrow := r.Models.mustSend(av.Status.KeyHash, all, models)
 	spec := gateway.KeySpec{Value: key, Alias: av.Status.KeyAlias, Model: models[0], Models: models[1:],
 		Budget: av.Spec.BudgetPerDay.AsApproximateFloat64(), BudgetPeriod: 24 * time.Hour, TTL: r.keyTTL(),
 		Metadata: map[string]string{metaUID: string(av.UID), metaNamespace: av.Namespace,
@@ -708,7 +728,7 @@ func (r *AppVersionReconciler) applyKey(ctx context.Context, av *corev1beta1.App
 		}
 		logf.FromContext(ctx).Info("Issued the version key", "keyAlias", av.Status.KeyAlias)
 	case c.Status == metav1.ConditionTrue && c.ObservedGeneration == av.Generation &&
-		r.untilRenew(av.Status.KeyHash) > 0:
+		!narrow && r.untilRenew(av.Status.KeyHash) > 0:
 		return false, nil
 	default:
 		err := r.Gateway.RenewKey(ctx, spec)
@@ -724,10 +744,19 @@ func (r *AppVersionReconciler) applyKey(ctx context.Context, av *corev1beta1.App
 		}
 	}
 	r.setRenewed(av.Status.KeyHash)
+	if len(models) < len(all) {
+		r.Models.setSent(av.Status.KeyHash, models)
+	}
 	meta.SetStatusCondition(&av.Status.Conditions, metav1.Condition{Type: condGatewayKey,
 		Status: metav1.ConditionTrue, Reason: "Active",
 		Message: "The gateway key is ready with the budget of this generation.", ObservedGeneration: av.Generation})
 	return false, nil
+}
+
+// permittedModels gives the models of the list that the registry permits now for av.
+func (r *AppVersionReconciler) permittedModels(av *corev1beta1.AppVersion, models []string) []string {
+	permitted, _, _ := r.Models.Check(av.Namespace, models, r.now())
+	return permitted
 }
 
 // applyObjects makes the ServiceAccount, the Role, the RoleBinding, the Service and the

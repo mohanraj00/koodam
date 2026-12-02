@@ -55,6 +55,10 @@ func TestLiteLLMLive(t *testing.T) {
 	if err := l.CreateKey(ctx, s); err != nil {
 		t.Fatalf("second create: %v", err)
 	}
+	// The retirement of a model sends a models list and no other field.
+	if err := l.SetKeyModels(ctx, s.Value, []string{s.Model}); err != nil {
+		t.Fatalf("set the models: %v", err)
+	}
 	if err := l.BlockKey(ctx, s.Value); err != nil {
 		t.Fatal(err)
 	}

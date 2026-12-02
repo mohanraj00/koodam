@@ -88,6 +88,10 @@ type Gateway interface {
 	// from spec. spec.Value is the key value. If the key is missing, it returns ErrKeyNotFound.
 	// RenewKey does not unblock a blocked key.
 	RenewKey(ctx context.Context, spec KeySpec) error
+	// SetKeyModels sets the models that the key permits, and changes no other setting of the key.
+	// key is the key value. models must have one model or more, because the gateway reads an
+	// empty list as each model. If the key is missing, it returns ErrKeyNotFound.
+	SetKeyModels(ctx context.Context, key string, models []string) error
 	// Usage waits until the spend is stable and returns the count for the key. key is the key
 	// value or its HashKey. If the spend does not settle, it returns the count and
 	// ErrSpendNotSettled. If the key is missing, it returns ErrKeyNotFound.

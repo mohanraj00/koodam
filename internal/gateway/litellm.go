@@ -245,12 +245,25 @@ func (l *LiteLLM) RenewKey(ctx context.Context, s KeySpec) error {
 	if s.Value == "" || s.Model == "" || s.TTL < time.Second {
 		return errors.New("litellm: key value, model and a TTL of 1s or more are required")
 	}
-	err := l.do(ctx, http.MethodPost, "/key/update", keyBody(s), s.Value, nil)
+	return l.update(ctx, s.Value, keyBody(s))
+}
+
+// SetKeyModels implements Gateway.
+func (l *LiteLLM) SetKeyModels(ctx context.Context, key string, models []string) error {
+	if key == "" || len(models) == 0 || slices.Contains(models, "") {
+		return errors.New("litellm: key value and one model or more are required")
+	}
+	return l.update(ctx, key, map[string]any{keyField: key, "models": models})
+}
+
+// update sends body to /key/update. LiteLLM changes only the fields of the body.
+func (l *LiteLLM) update(ctx context.Context, key string, body map[string]any) error {
+	err := l.do(ctx, http.MethodPost, "/key/update", body, key, nil)
 	if he, ok := errors.AsType[*HTTPError](err); ok &&
 		(he.Status == http.StatusBadRequest || he.Status == http.StatusNotFound) {
 		// LiteLLM gives 400 or 404 for a missing key, and the error body is not stable. Ask
 		// /key/info only for these codes. A 401, a 429 or a 5xx is not proof of a missing key.
-		if found, e := l.exists(ctx, s.Value); e == nil && !found {
+		if found, e := l.exists(ctx, key); e == nil && !found {
 			return fmt.Errorf("%w: %w", ErrKeyNotFound, err)
 		}
 	}

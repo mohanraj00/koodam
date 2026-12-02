@@ -1,0 +1,483 @@
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package controller
+
+import (
+	"context"
+	"encoding/json"
+	"slices"
+	"testing"
+	"time"
+
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+
+	corev1beta1 "github.com/mohanraj00/koodam/api/v1beta1"
+	"github.com/mohanraj00/koodam/internal/gateway"
+)
+
+// The model names and the namespace of the registry tests.
+const (
+	mSmall  = "small"
+	mBig    = "model-big"
+	mPinned = "model-pinned"
+	mFree   = "model-free"
+	mTeam   = "registry-team"
+)
+
+// modelRetire is the retirement time of the registry of the tests.
+var modelRetire = time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+
+// modelPolicy loads a registry with these entries, as the manager loads the file of the chart.
+func modelPolicy(t interface {
+	Helper()
+	Fatal(...any)
+}, entries ...ModelEntry) *ModelPolicy {
+	t.Helper()
+	data, err := json.Marshal(entries)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := LoadModelPolicy(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+// retiring gives a registry entry of the model with the retirement time at.
+func retiring(model string, at time.Time) ModelEntry {
+	return ModelEntry{Model: model, Version: "v/" + model, RetireAfter: &at}
+}
+
+// onlyIn gives a registry entry of the model that only the namespace ns can use.
+func onlyIn(model, ns string) ModelEntry {
+	return ModelEntry{Model: model, Version: "v/" + model, Namespaces: []string{ns}}
+}
+
+func TestModelPolicyCheck(t *testing.T) {
+	for name, data := range map[string]string{
+		"not JSON":         `{`,
+		"unknown field":    `[{"model":"m","version":"v/m","zone":"a"}]`,
+		"no version":       `[{"model":"m"}]`,
+		"two entries":      `[{"model":"m","version":"v/m"},{"model":"m","version":"v/n"}]`,
+		"empty namespaces": `[{"model":"m","version":"v/m","namespaces":[]}]`,
+		"bad time":         `[{"model":"m","version":"v/m","retireAfter":"soon"}]`,
+	} {
+		if _, err := LoadModelPolicy([]byte(data)); err == nil {
+			t.Errorf("the registry with %s is accepted", name)
+		}
+	}
+	small := onlyIn(mSmall, mTeam)
+	small.RetireAfter = &modelRetire
+	p := modelPolicy(t, small, ModelEntry{Model: mPinned, Version: "v/pinned"})
+	before := modelRetire.Add(-time.Hour)
+	for _, tc := range []struct {
+		ns            string
+		models        []string
+		now           time.Time
+		permitted     []string
+		reason, words string
+	}{
+		{mTeam, []string{mSmall, mPinned, mFree}, before, []string{mSmall, mPinned, mFree}, "", ""},
+		{"team-b", []string{mSmall, mFree}, before, []string{mFree}, reasonModelNotPermitted,
+			`The model "small" is not permitted in the namespace "team-b".`},
+		{mTeam, []string{mSmall}, modelRetire, nil, reasonModelRetired,
+			`The model "small" is retired since 2026-12-01T00:00:00Z.`},
+		{"team-b", []string{mSmall}, modelRetire, nil, reasonModelNotPermitted,
+			`The model "small" is not permitted in the namespace "team-b".`},
+	} {
+		permitted, reason, words := p.Check(tc.ns, tc.models, tc.now)
+		if !slices.Equal(permitted, tc.permitted) || reason != tc.reason || words != tc.words {
+			t.Errorf("Check(%s, %v) = %v, %q, %q", tc.ns, tc.models, permitted, reason, words)
+		}
+	}
+	if d := p.untilRetire([]string{mFree, mSmall}, before); d != time.Hour {
+		t.Errorf("the time until the retirement is %v", d)
+	}
+	if d := p.untilRetire([]string{mSmall}, modelRetire); d != 0 {
+		t.Errorf("a retired model gives the requeue %v", d)
+	}
+	ab, b := []string{"a", "b"}, []string{"b"}
+	if p.mustSend("h", ab, ab) || !p.mustSend("h", ab, b) {
+		t.Error("mustSend is not true only for a narrower list")
+	}
+	p.setSent("h", b)
+	if p.mustSend("h", ab, b) || !p.mustSend("other", ab, b) {
+		t.Error("mustSend is true for a list that the key has")
+	}
+	var none *ModelPolicy
+	if permitted, reason, _ := none.Check("team-b", ab, modelRetire); !slices.Equal(permitted, ab) || reason != "" ||
+		none.untilRetire(ab, before) != 0 || none.mustSend("h", ab, b) {
+		t.Error("no registry must permit each model")
+	}
+}
+
+// modelGateway records the models of each key call. It keeps no key value.
+type modelGateway struct {
+	created, renewed, set [][]string
+	blocked               int
+}
+
+func specModels(s gateway.KeySpec) []string { return append([]string{s.Model}, s.Models...) }
+
+func (g *modelGateway) CreateKey(_ context.Context, s gateway.KeySpec) error {
+	g.created = append(g.created, specModels(s))
+	return nil
+}
+
+func (g *modelGateway) RenewKey(_ context.Context, s gateway.KeySpec) error {
+	g.renewed = append(g.renewed, specModels(s))
+	return nil
+}
+
+func (g *modelGateway) SetKeyModels(_ context.Context, _ string, models []string) error {
+	g.set = append(g.set, models)
+	return nil
+}
+
+func (g *modelGateway) BlockKey(context.Context, string) error { g.blocked++; return nil }
+
+func (g *modelGateway) Usage(context.Context, string) (gateway.Usage, error) {
+	return gateway.Usage{Blocked: true}, nil
+}
+
+// An Agent gets no key for a model that the registry refuses.
+func TestAgentModelRefusal(t *testing.T) {
+	for _, tc := range []struct {
+		entry  ModelEntry
+		reason string
+	}{
+		{onlyIn(mSmall, "other"), reasonModelNotPermitted},
+		{retiring(mSmall, modelRetire.Add(-time.Second)), reasonModelRetired},
+	} {
+		a := ingAgent()
+		a.Spec.Model = mSmall
+		c, g := ingWorld(t, a), &modelGateway{}
+		r := &AgentReconciler{Client: c, Scheme: c.Scheme(), APIReader: c, Gateway: g, GatewayURL: testGatewayURL,
+			Grace: time.Minute, Models: modelPolicy(t, tc.entry), Now: func() time.Time { return modelRetire }}
+		ingReconcile(t, r)
+		a = ingLive(t, c)
+		cond := meta.FindStatusCondition(a.Status.Conditions, condProvisioned)
+		if a.Status.Phase != corev1beta1.AgentFailed || cond == nil || cond.Reason != tc.reason ||
+			len(g.created) != 0 || a.Status.KeyHash != "" || ingHas(t, c, &corev1.Secret{}) {
+			t.Errorf("%s: the Agent is %s with the condition %v, and the gateway got %v", tc.reason,
+				a.Status.Phase, cond, g.created)
+		}
+	}
+}
+
+// At the retirement time, the key of a running Agent loses the retired model. A run with no
+// permitted model stops, and the revoke blocks its key.
+func TestAgentKeyAtRetirement(t *testing.T) {
+	a := ingAgent()
+	a.Spec.Model, a.Spec.Models = "", []string{mSmall, mBig}
+	secret := ingEnroll(t, a, corev1beta1.AgentRunning)
+	c, g := ingWorld(t, a, secret, ingJob(a)), &modelGateway{}
+	now := modelRetire.Add(-time.Minute)
+	r := &AgentReconciler{Client: c, Scheme: c.Scheme(), APIReader: c, Gateway: g, GatewayURL: testGatewayURL,
+		Grace: time.Minute, Now: func() time.Time { return now },
+		Models: modelPolicy(t, retiring(mSmall, modelRetire), retiring(mBig, modelRetire.Add(time.Hour)))}
+	res, err := r.Reconcile(t.Context(), reconcile.Request{NamespacedName: ingKey})
+	if err != nil || res.RequeueAfter != time.Minute || len(g.set) != 0 {
+		t.Fatalf("before the retirement: %v, %v, %v", res, err, g.set)
+	}
+	now = modelRetire
+	for range 2 {
+		ingReconcile(t, r)
+	}
+	if len(g.set) != 1 || !slices.Equal(g.set[0], []string{mBig}) || ingLive(t, c).Status.Phase != corev1beta1.AgentRunning {
+		t.Fatalf("at the retirement, the key got %v", g.set)
+	}
+	now = modelRetire.Add(time.Hour)
+	ingReconcile(t, r)
+	a = ingLive(t, c)
+	cond := meta.FindStatusCondition(a.Status.Conditions, condRevoked)
+	if a.Status.Phase != corev1beta1.AgentFailed || cond == nil || cond.Reason != reasonModelRetired || g.blocked == 0 ||
+		len(g.set) != 1 {
+		t.Fatalf("with no permitted model, the Agent is %s with %v, and %d blocks", a.Status.Phase, cond, g.blocked)
+	}
+}
+
+// versionModelWorld gives back a fake API with one AppVersion of the models small and big.
+func versionModelWorld(t *testing.T) (client.WithWatch, *corev1beta1.AppVersion) {
+	t.Helper()
+	app, av, p := versionCostGroupObjects(testTeam, nil)
+	av.UID, app.UID = "model-version-uid", "model-app-uid"
+	av.Spec.Template.Model, av.Spec.Template.Models = "", []string{mSmall, mBig}
+	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: testTeam,
+		Labels: map[string]string{corev1beta1.ProfileLabel: p.Name}}}
+	c := fake.NewClientBuilder().WithScheme(ingWorld(t).Scheme()).WithObjects(ns, app, av, p).
+		WithStatusSubresource(&corev1beta1.AppVersion{}).Build()
+	return c, av
+}
+
+func TestAppVersionModelRefusal(t *testing.T) {
+	c, av := versionModelWorld(t)
+	g := &modelGateway{}
+	r := &AppVersionReconciler{Client: c, Scheme: c.Scheme(), APIReader: c, Gateway: g, GatewayURL: testGatewayURL,
+		Models: modelPolicy(t, onlyIn(mBig, "other")), Now: func() time.Time { return modelRetire }}
+	key := client.ObjectKeyFromObject(av)
+	if _, err := r.Reconcile(t.Context(), reconcile.Request{NamespacedName: key}); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Get(t.Context(), key, av); err != nil {
+		t.Fatal(err)
+	}
+	cond := meta.FindStatusCondition(av.Status.Conditions, condGatewayKey)
+	if cond == nil || cond.Reason != reasonModelNotPermitted || av.Status.KeyHash != "" || len(g.created) != 0 {
+		t.Fatalf("the version has the condition %v, and the gateway got %v", cond, g.created)
+	}
+}
+
+// At the retirement time, the renew of the version key sends only the permitted models. A version
+// with no permitted model gets its revoke.
+func TestAppVersionKeyAtRetirement(t *testing.T) {
+	ctx := t.Context()
+	c, av := versionModelWorld(t)
+	g := &modelGateway{}
+	now := modelRetire.Add(-time.Minute)
+	r := &AppVersionReconciler{Client: c, Scheme: c.Scheme(), APIReader: c, Gateway: g, GatewayURL: testGatewayURL,
+		Now:    func() time.Time { return now },
+		Models: modelPolicy(t, retiring(mSmall, modelRetire), retiring(mBig, modelRetire.Add(time.Hour)))}
+	key := client.ObjectKeyFromObject(av)
+	res, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+	if err != nil || res.RequeueAfter != time.Minute || len(g.created) != 1 || !slices.Equal(g.created[0], []string{mSmall, mBig}) {
+		t.Fatalf("before the retirement: %v, %v, %v", res, err, g.created)
+	}
+	// The fake API does not copy StringData to Data as the API server does.
+	sec := &corev1.Secret{}
+	if err := c.Get(ctx, types.NamespacedName{Namespace: testTeam, Name: appVersionName(av)}, sec); err != nil {
+		t.Fatal(err)
+	}
+	sec.Data, sec.StringData = map[string][]byte{appKeyField: []byte(sec.StringData[appKeyField])}, nil
+	if err := c.Update(ctx, sec); err != nil {
+		t.Fatal(err)
+	}
+	now = modelRetire
+	for range 2 {
+		if _, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: key}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(g.renewed) != 1 || !slices.Equal(g.renewed[0], []string{mBig}) {
+		t.Fatalf("at the retirement, the renews are %v", g.renewed)
+	}
+	now = modelRetire.Add(time.Hour)
+	if _, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: key}); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Get(ctx, key, av); client.IgnoreNotFound(err) != nil {
+		t.Fatal(err)
+	}
+	cond := meta.FindStatusCondition(av.Status.Conditions, corev1beta1.AppVersionRevoking)
+	if g.blocked == 0 || (err == nil && (cond == nil || cond.Reason != reasonModelRetired)) {
+		t.Fatalf("with no permitted model, the version has %v and %d blocks", cond, g.blocked)
+	}
+}
+
+var _ = Describe("Model registry", func() {
+	var (
+		ctx context.Context
+		now time.Time
+	)
+	BeforeEach(func() {
+		ctx = context.Background()
+		now = modelRetire.Add(-time.Minute)
+	})
+
+	Context("of a Workspace", func() {
+		var (
+			gw   *wsGateway
+			rec  *WorkspaceReconciler
+			name types.NamespacedName
+		)
+		workspace := func() *corev1beta1.Workspace {
+			ws := &corev1beta1.Workspace{}
+			Expect(k8sClient.Get(ctx, name, ws)).To(Succeed())
+			return ws
+		}
+		mustReconcile := func() reconcile.Result {
+			res, err := rec.Reconcile(ctx, reconcile.Request{NamespacedName: name})
+			Expect(err).NotTo(HaveOccurred())
+			return res
+		}
+		renews := func() int {
+			gw.mu.Lock()
+			defer gw.mu.Unlock()
+			return len(slices.DeleteFunc(slices.Clone(gw.order), func(op string) bool { return op != opRenew }))
+		}
+		BeforeEach(func() {
+			gw = &wsGateway{keys: map[string]bool{}}
+			rec = &WorkspaceReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), APIReader: k8sClient,
+				Image: testAgentImage, Gateway: gw, GatewayURL: testGatewayURL, KeyTTL: 2 * time.Hour,
+				Now: func() time.Time { return now }}
+			ws := &corev1beta1.Workspace{
+				ObjectMeta: metav1.ObjectMeta{GenerateName: "ws-models-", Namespace: metav1.NamespaceDefault},
+				Spec: corev1beta1.WorkspaceSpec{Storage: resource.MustParse("1Gi"),
+					Gateway: &corev1beta1.WorkspaceGateway{Models: []string{mSmall, mBig},
+						BudgetPerDay: resource.MustParse("5")}},
+			}
+			Expect(k8sClient.Create(ctx, ws)).To(Succeed())
+			name = client.ObjectKeyFromObject(ws)
+			DeferCleanup(func() {
+				w := &corev1beta1.Workspace{}
+				if k8sClient.Get(ctx, name, w) == nil && controllerutil.RemoveFinalizer(w, workspaceFinalizer) {
+					Expect(k8sClient.Update(ctx, w)).To(Succeed())
+				}
+				Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, w))).To(Succeed())
+			})
+		})
+
+		DescribeTable("refuses a new key", func(entry ModelEntry, reason string) {
+			rec.Models = modelPolicy(GinkgoT(), entry)
+			now = modelRetire
+			mustReconcile()
+			ws := workspace()
+			Expect(ws.Status.Phase).To(Equal(corev1beta1.WorkspaceFailed))
+			for _, t := range []string{condGatewayKey, condReady} {
+				c := meta.FindStatusCondition(ws.Status.Conditions, t)
+				Expect(c).NotTo(BeNil())
+				Expect(c.Reason).To(Equal(reason))
+			}
+			Expect(ws.Status.KeyHash).To(BeEmpty())
+			Expect(gw.order).NotTo(ContainElement(opCreate))
+			err := k8sClient.Get(ctx, types.NamespacedName{Namespace: name.Namespace, Name: gatewaySecretName(ws)}, &corev1.Secret{})
+			Expect(apierrors.IsNotFound(err)).To(BeTrue())
+		},
+			Entry("not permitted", onlyIn(mBig, "other"), reasonModelNotPermitted),
+			Entry("retired", retiring(mBig, modelRetire), reasonModelRetired),
+		)
+
+		It("renews the key with the permitted models at the retirement, and revokes it with none", func() {
+			rec.Models = modelPolicy(GinkgoT(), retiring(mSmall, modelRetire), retiring(mBig, modelRetire.Add(time.Hour)))
+			Expect(mustReconcile().RequeueAfter).To(Equal(time.Minute))
+			Expect(gw.specs).To(HaveLen(1))
+			Expect(specModels(gw.specs[0])).To(Equal([]string{mSmall, mBig}))
+			// The last renew is 1 minute old, so only the retirement makes this renew.
+			now = modelRetire
+			mustReconcile()
+			mustReconcile()
+			Expect(renews()).To(Equal(1))
+			Expect(specModels(gw.specs[len(gw.specs)-1])).To(Equal([]string{mBig}))
+			now = modelRetire.Add(time.Hour)
+			mustReconcile()
+			ws := workspace()
+			Expect(gw.order).To(ContainElement(opBlock))
+			Expect(ws.Status.KeyHash).To(BeEmpty())
+			Expect(ws.Status.Phase).To(Equal(corev1beta1.WorkspaceFailed))
+			Expect(meta.FindStatusCondition(ws.Status.Conditions, condGatewayKey).Reason).To(Equal(reasonModelRetired))
+		})
+	})
+
+	Context("of a TestKey", func() {
+		var (
+			gw        *tkGateway
+			rec       *TestKeyReconciler
+			workspace *corev1beta1.Workspace
+			key       *corev1beta1.TestKey
+		)
+		reconcileKey := func() reconcile.Result {
+			res, err := rec.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(key)})
+			Expect(err).NotTo(HaveOccurred())
+			return res
+		}
+		active := func() *metav1.Condition {
+			got := &corev1beta1.TestKey{}
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(key), got)).To(Succeed())
+			return meta.FindStatusCondition(got.Status.Conditions, condActive)
+		}
+		count := func(op string) int {
+			return len(slices.DeleteFunc(gw.ops(), func(o string) bool { return o != op }))
+		}
+		BeforeEach(func() {
+			gw = &tkGateway{}
+			rec = &TestKeyReconciler{Client: k8sClient, APIReader: k8sClient, Gateway: gw,
+				GatewayURL: testGatewayURL, SingleInstanceGateway: true, RevokeWait: time.Minute,
+				Now: func() time.Time { return now }}
+			workspace = &corev1beta1.Workspace{
+				ObjectMeta: metav1.ObjectMeta{GenerateName: "tk-models-ws-", Namespace: metav1.NamespaceDefault},
+				Spec: corev1beta1.WorkspaceSpec{
+					Gateway: &corev1beta1.WorkspaceGateway{Models: []string{mSmall, mBig},
+						BudgetPerDay: resource.MustParse("5")},
+					TestKeys: &corev1beta1.WorkspaceTestKeys{
+						MaxBudget: resource.MustParse("1"), MaxTTL: metav1.Duration{Duration: time.Hour}},
+				},
+			}
+			createWorkspaceWithFinalizer(ctx, workspace)
+			markBound(ctx, workspace, metav1.ConditionTrue)
+			key = &corev1beta1.TestKey{
+				ObjectMeta: metav1.ObjectMeta{GenerateName: "tk-models-", Namespace: workspace.Namespace},
+				Spec: corev1beta1.TestKeySpec{
+					WorkspaceRef: corev1beta1.TestKeyWorkspaceRef{Name: workspace.Name, UID: workspace.UID},
+					TestRunID:    "models", Budget: resource.MustParse("0.5"),
+					TTL: metav1.Duration{Duration: 30 * time.Minute}, Models: []string{mSmall, mBig},
+				},
+			}
+			Expect(k8sClient.Create(ctx, key)).To(Succeed())
+			DeferCleanup(func() {
+				got := &corev1beta1.TestKey{}
+				if k8sClient.Get(ctx, client.ObjectKeyFromObject(key), got) == nil {
+					controllerutil.RemoveFinalizer(got, testKeyFinalizer)
+					_ = k8sClient.Update(ctx, got)
+					_ = k8sClient.Delete(ctx, got)
+				}
+				_ = k8sClient.Delete(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{
+					Namespace: workspace.Namespace, Name: testKeySecretName(workspace.Name)}})
+			})
+		})
+
+		DescribeTable("refuses a new key", func(entry ModelEntry, reason string) {
+			rec.Models = modelPolicy(GinkgoT(), entry)
+			now = modelRetire
+			reconcileKey()
+			c := active()
+			Expect(c).NotTo(BeNil())
+			Expect(c.Reason).To(Equal(reason))
+			Expect(gw.ops()).NotTo(ContainElement(opCreate))
+		},
+			Entry("not permitted", onlyIn(mSmall, "other"), reasonModelNotPermitted),
+			Entry("retired", retiring(mSmall, modelRetire), reasonModelRetired),
+		)
+
+		It("removes the retired model from the live key, and revokes it with none", func() {
+			rec.Models = modelPolicy(GinkgoT(), retiring(mSmall, modelRetire), retiring(mBig, modelRetire.Add(time.Hour)))
+			Expect(reconcileKey().RequeueAfter).To(Equal(time.Minute))
+			Expect(active().Reason).To(Equal(reasonIssued))
+			Expect(specModels(gw.specs[0])).To(Equal([]string{mSmall, mBig}))
+			now = modelRetire
+			reconcileKey()
+			reconcileKey()
+			Expect(count(opModels)).To(Equal(1))
+			Expect(active().Reason).To(Equal(reasonIssued))
+			now = modelRetire.Add(time.Hour)
+			reconcileKey()
+			Expect(count(opBlock)).To(Equal(1))
+			Expect(active().Reason).To(Equal(reasonTKBlocked))
+		})
+	})
+})

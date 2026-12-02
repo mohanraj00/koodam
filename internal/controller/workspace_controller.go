@@ -126,6 +126,8 @@ type WorkspaceReconciler struct {
 	PresetImages map[string]string
 	// Gateway makes, renews and blocks the gateway keys.
 	Gateway gateway.Gateway
+	// Models is the model registry. If it is nil, each model is permitted.
+	Models *ModelPolicy
 	// GatewayURL is the gateway address for the workspace pods.
 	GatewayURL string
 	// Egress sends the egress of the workspace pods through the egress proxy.
@@ -227,7 +229,8 @@ func (r *WorkspaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 		c.Reason == reasonRenewFailed {
 		keyErr = errRenewFailed
 	} else if bound && wantKey(ws) && ws.Status.KeyHash != "" {
-		res.RequeueAfter = max(time.Second, r.untilRenew(ws.Status.KeyHash))
+		res.RequeueAfter = sooner(max(time.Second, r.untilRenew(ws.Status.KeyHash)),
+			r.Models.untilRetire(ws.Spec.Gateway.ModelList(), r.now()))
 	}
 	// The controller does not watch the pods. Thus it reads the pod again until it is gone.
 	if releasingQuarantine(ws) && (res.RequeueAfter == 0 || res.RequeueAfter > podGoneRecheck) {
@@ -290,6 +293,7 @@ func (r *WorkspaceReconciler) apply(ctx context.Context, ws *corev1beta1.Workspa
 		err = r.applyServiceAccount(ctx, ws)
 	}
 	var sts *appsv1.StatefulSet
+	var refusal modelRefusal
 	if err == nil {
 		// The key comes before the StatefulSet: the pod mounts the Secret, and a suspend
 		// blocks the key before the pod stops.
@@ -310,6 +314,8 @@ func (r *WorkspaceReconciler) apply(ctx context.Context, ws *corev1beta1.Workspa
 		// A TestKey status change starts the next reconcile.
 		return corev1beta1.WorkspacePending, "TestKeysRevoking",
 			"The gateway removal completes after the revoke of each test key.", nil
+	case errors.As(err, &refusal):
+		return failed, refusal.reason, refusal.message, nil
 	case errors.Is(err, errNotOwned):
 		return failed, reasonNameConflict, "An object with a Workspace object name is not from this Workspace.", nil
 	case permanent(err):

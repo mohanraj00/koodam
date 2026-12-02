@@ -254,6 +254,43 @@ func TestRenewKeySetsTTLBudgetAndPeriod(t *testing.T) {
 	}
 }
 
+// SetKeyModels changes only the models of the key. It refuses an empty list, because the
+// gateway reads an empty list as each model.
+func TestSetKeyModelsChangesOnlyTheModels(t *testing.T) {
+	f := newFake()
+	l, stop := client(f)
+	defer stop()
+	ctx := context.Background()
+	s := spec(t)
+	const other = "model-other"
+	s.Models = []string{other}
+	if err := l.CreateKey(ctx, s); err != nil {
+		t.Fatal(err)
+	}
+	before := maps.Clone(f.keys[HashKey(s.Value)])
+	if err := l.SetKeyModels(ctx, s.Value, []string{other}); err != nil {
+		t.Fatal(err)
+	}
+	b := f.keys[HashKey(s.Value)]
+	if m := b["models"].([]any); !slices.Equal(m, []any{other}) {
+		t.Fatalf("models %v, want [%s]", m, other)
+	}
+	for _, k := range []string{"duration", "max_budget", "key_alias"} {
+		if b[k] != before[k] {
+			t.Errorf("%s changed from %v to %v", k, before[k], b[k])
+		}
+	}
+	for _, models := range [][]string{nil, {}, {""}} {
+		if err := l.SetKeyModels(ctx, s.Value, models); err == nil {
+			t.Errorf("the models %q are accepted", models)
+		}
+	}
+	err := l.SetKeyModels(ctx, "sk-kd-missing", []string{other})
+	if !errors.Is(err, ErrKeyNotFound) || strings.Contains(err.Error(), "sk-kd-missing") {
+		t.Fatalf("want ErrKeyNotFound with no key, got %v", err)
+	}
+}
+
 func TestRenewKeyReportsAMissingKeyWithoutTheKey(t *testing.T) {
 	l, stop := client(newFake())
 	defer stop()
