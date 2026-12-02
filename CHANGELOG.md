@@ -2,6 +2,12 @@
 
 This file records the changes for each Koodam version. The newest version is first.
 
+## Unreleased
+
+### Docs
+
+- Add the results of the Workspace session test on Civo for v0.7.1 in `docs/results/`, and a link to them in [docs/cloud-test.md](docs/cloud-test.md).
+
 ## v0.7.2 (2026-12-01)
 
 v0.7.2 is a patch release of v0.7.1. The API stays `v1beta1`, and the storage version of each CRD does not change. [Upgrade notes for v0.7.2](#upgrade-notes-for-v072) lists the changes that need a step, and [docs/upgrade.md](docs/upgrade.md#upgrade-to-v072) has the steps.
