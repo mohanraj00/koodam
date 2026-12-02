@@ -271,6 +271,12 @@ func TestSetKeyModelsChangesOnlyTheModels(t *testing.T) {
 	if err := l.SetKeyModels(ctx, s.Value, []string{other}); err != nil {
 		t.Fatal(err)
 	}
+	if m, err := l.KeyModels(ctx, s.Value); err != nil || !slices.Equal(m, []string{other}) {
+		t.Fatalf("KeyModels gave %v, %v, want [%s]", m, err, other)
+	}
+	if _, err := l.KeyModels(ctx, "sk-kd-missing"); !errors.Is(err, ErrKeyNotFound) {
+		t.Fatalf("KeyModels of a missing key gave %v", err)
+	}
 	b := f.keys[HashKey(s.Value)]
 	if m := b["models"].([]any); !slices.Equal(m, []any{other}) {
 		t.Fatalf("models %v, want [%s]", m, other)

@@ -605,7 +605,19 @@ func (r *AgentReconciler) narrowKey(ctx context.Context, a *corev1beta1.Agent) (
 	case err != nil:
 		return ctrl.Result{}, true, err
 	}
-	models, now := keyModels(s), r.now()
+	models := keyModels(s)
+	if _, ok := s.Annotations[modelsAnnotation]; !ok {
+		// A run Secret from before the annotation has only the first model of the key. The
+		// gateway has the full list.
+		if models, err = r.Gateway.KeyModels(ctx, key); err != nil {
+			return ctrl.Result{}, true, agentGatewayError("KeyModels", err)
+		}
+		if len(models) == 0 {
+			// The gateway reads an empty list as each model. Koodam does not make such a key.
+			return ctrl.Result{}, true, errors.New("the gateway key of the run has no model list")
+		}
+	}
+	now := r.now()
 	permitted, reason, _ := r.Models.Check(a.Namespace, models, now)
 	if len(permitted) == 0 && reason != "" {
 		// The gateway reads an empty models list as each model, so the revoke blocks the key.

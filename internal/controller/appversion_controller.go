@@ -394,7 +394,7 @@ func (r *AppVersionReconciler) apply(ctx context.Context, av *corev1beta1.AppVer
 	if av.Status.KeyHash == "" {
 		after = r.keyTTL() / 4
 	} else {
-		after = sooner(after, r.Models.untilRetire(av.Spec.Template.ModelList(), r.now()))
+		after = sooner(after, res.RequeueAfter)
 	}
 	return ctrl.Result{RequeueAfter: after}, nil
 }
@@ -455,7 +455,8 @@ func (r *AppVersionReconciler) applyVersionKey(ctx context.Context, av *corev1be
 		}
 	}
 	// The renew uses the same check, so it gets one permitted model or more.
-	permitted, reason, _ := r.Models.Check(av.Namespace, models, r.now())
+	now := r.now()
+	permitted, reason, _ := r.Models.Check(av.Namespace, models, now)
 	if reason != "" && len(permitted) == 0 {
 		// The gateway reads an empty models list as each model, so the revoke blocks the key.
 		return false, true, res, r.revoke(ctx, av, reason)
@@ -465,6 +466,8 @@ func (r *AppVersionReconciler) applyVersionKey(ctx context.Context, av *corev1be
 		// The gateway lost a key that it had. The controller does not make the key again.
 		return false, true, res, r.revoke(ctx, av, "KeyLost")
 	}
+	// The retirement timer uses the models of the key, also for a template that is not valid.
+	res.RequeueAfter = r.Models.untilRetire(permitted, now)
 	return renewErr, err != nil, res, err
 }
 

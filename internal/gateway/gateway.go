@@ -92,6 +92,9 @@ type Gateway interface {
 	// key is the key value. models must have one model or more, because the gateway reads an
 	// empty list as each model. If the key is missing, it returns ErrKeyNotFound.
 	SetKeyModels(ctx context.Context, key string, models []string) error
+	// KeyModels gives back the models of the key. It returns ErrKeyNotFound if the gateway has
+	// no key with this value.
+	KeyModels(ctx context.Context, key string) ([]string, error)
 	// Usage waits until the spend is stable and returns the count for the key. key is the key
 	// value or its HashKey. If the spend does not settle, it returns the count and
 	// ErrSpendNotSettled. If the key is missing, it returns ErrKeyNotFound.

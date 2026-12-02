@@ -256,6 +256,19 @@ func (l *LiteLLM) SetKeyModels(ctx context.Context, key string, models []string)
 	return l.update(ctx, key, map[string]any{keyField: key, "models": models})
 }
 
+// KeyModels implements Gateway.
+func (l *LiteLLM) KeyModels(ctx context.Context, key string) ([]string, error) {
+	var ki keyInfo
+	err := l.do(ctx, http.MethodGet, "/key/info?key="+url.QueryEscape(hashOf(key)), nil, key, &ki)
+	if keyMissing(err) || (err == nil && ki.Info.Status == "deleted") {
+		return nil, ErrKeyNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return ki.Info.Models, nil
+}
+
 // update sends body to /key/update. LiteLLM changes only the fields of the body.
 func (l *LiteLLM) update(ctx context.Context, key string, body map[string]any) error {
 	err := l.do(ctx, http.MethodPost, "/key/update", body, key, nil)

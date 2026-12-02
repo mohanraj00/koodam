@@ -96,6 +96,8 @@ func (g *wsGateway) SetKeyModels(context.Context, string, []string) error {
 	return nil
 }
 
+func (g *wsGateway) KeyModels(context.Context, string) ([]string, error) { return nil, nil }
+
 func (g *wsGateway) BlockKey(context.Context, string) error {
 	if g.atBlock != nil {
 		g.atBlock()

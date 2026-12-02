@@ -93,6 +93,8 @@ func (g *countGateway) RenewKey(context.Context, gateway.KeySpec) error { return
 
 func (g *countGateway) SetKeyModels(context.Context, string, []string) error { return nil }
 
+func (g *countGateway) KeyModels(context.Context, string) ([]string, error) { return nil, nil }
+
 func (g *countGateway) Usage(context.Context, string) (gateway.Usage, error) {
 	g.order = append(g.order, "usage")
 	return gateway.Usage{}, nil

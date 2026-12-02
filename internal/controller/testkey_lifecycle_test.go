@@ -80,6 +80,8 @@ func (g *tkGateway) SetKeyModels(context.Context, string, []string) error {
 	return nil
 }
 
+func (g *tkGateway) KeyModels(context.Context, string) ([]string, error) { return nil, nil }
+
 func (g *tkGateway) Usage(context.Context, string) (gateway.Usage, error) {
 	g.add(opUsage)
 	if g.missing {

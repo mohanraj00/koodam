@@ -141,6 +141,8 @@ func TestModelPolicyCheck(t *testing.T) {
 type modelGateway struct {
 	created, renewed, set [][]string
 	blocked               int
+	// keyModels is the answer of KeyModels.
+	keyModels []string
 }
 
 func specModels(s gateway.KeySpec) []string { return append([]string{s.Model}, s.Models...) }
@@ -159,6 +161,8 @@ func (g *modelGateway) SetKeyModels(_ context.Context, _ string, models []string
 	g.set = append(g.set, models)
 	return nil
 }
+
+func (g *modelGateway) KeyModels(context.Context, string) ([]string, error) { return g.keyModels, nil }
 
 func (g *modelGateway) BlockKey(context.Context, string) error { g.blocked++; return nil }
 
@@ -240,6 +244,23 @@ func TestAgentSpecChangeAddsNoModel(t *testing.T) {
 	}
 }
 
+// A run Secret from before the models annotation has only the first model. The narrowing reads the
+// models of the key from the gateway.
+func TestAgentOldSecretUsesGatewayModels(t *testing.T) {
+	a := ingAgent()
+	a.Spec.Model, a.Spec.Models = "", []string{mSmall, mBig}
+	secret := ingEnroll(t, a, corev1beta1.AgentRunning)
+	secret.Annotations = nil
+	c, g := ingWorld(t, a, secret, ingJob(a)), &modelGateway{keyModels: []string{mSmall, mBig}}
+	r := &AgentReconciler{Client: c, Scheme: c.Scheme(), APIReader: c, Gateway: g, GatewayURL: testGatewayURL,
+		Grace: time.Minute, Now: func() time.Time { return modelRetire },
+		Models: modelPolicy(t, retiring(mBig, modelRetire))}
+	ingReconcile(t, r)
+	if len(g.set) != 1 || !slices.Equal(g.set[0], []string{mSmall}) {
+		t.Fatalf("the key got %v, want [%s]", g.set, mSmall)
+	}
+}
+
 // versionModelWorld gives back a fake API with one AppVersion of the models small and big.
 func versionModelWorld(t *testing.T) (client.WithWatch, *corev1beta1.AppVersion) {
 	t.Helper()
@@ -294,6 +315,17 @@ func TestAppVersionKeyAtRetirement(t *testing.T) {
 	sec.Data, sec.StringData = map[string][]byte{appKeyField: []byte(sec.StringData[appKeyField])}, nil
 	if err := c.Update(ctx, sec); err != nil {
 		t.Fatal(err)
+	}
+	// A template with no model keeps the models of the key, and the retirement timer uses them.
+	if err := c.Get(ctx, key, av); err != nil {
+		t.Fatal(err)
+	}
+	av.Spec.Template.Models = nil
+	if err := c.Update(ctx, av); err != nil {
+		t.Fatal(err)
+	}
+	if res, err = r.Reconcile(ctx, reconcile.Request{NamespacedName: key}); err != nil || res.RequeueAfter != time.Minute {
+		t.Fatalf("with no model in the template: %v, %v", res, err)
 	}
 	now = modelRetire
 	for range 2 {
