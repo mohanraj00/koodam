@@ -2,6 +2,6 @@
 # "Seam test"). Change the 3 values together, with the copies in testdata and their README.
 # ENTELOS_TAG is the tag. ENTELOS_COMMIT is the commit of the tag. ENTELOS_VECTORS_SHA256 is the
 # SHA-256 of src/protocol/signed/vectors/signed-cases.json at the tag.
-ENTELOS_TAG=v1.0.0
-ENTELOS_COMMIT=90bc414b38bd9ccb8251dcfc1c1bfab3d7e5dc98
+ENTELOS_TAG=v1.1.0
+ENTELOS_COMMIT=742bd142b2e708e8635bb64f7b48c35d621c171b
 ENTELOS_VECTORS_SHA256=6bb2fab3f0c7235cb816c9839f958eea0d8ad396dbb7360f19cce80183cf4d04

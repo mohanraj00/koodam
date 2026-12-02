@@ -2,7 +2,9 @@
 
 `entelos-v1.0.0-signed-cases.json` comes from Entelos tag `v1.0.0`, commit
 `90bc414b38bd9ccb8251dcfc1c1bfab3d7e5dc98`, path
-`src/protocol/signed/vectors/signed-cases.json`. The source licence is Apache-2.0.
+`src/protocol/signed/vectors/signed-cases.json`. The source licence is Apache-2.0. The source
+file at Entelos tag `v1.1.0`, commit `742bd142b2e708e8635bb64f7b48c35d621c171b`, has the same
+bytes. Thus the copy and its name did not change when the pin moved to `v1.1.0`.
 
 The source file has the private key seeds of the test keys in its top-level `keys` object. This
 copy does not have that object. No other byte is changed.
@@ -80,7 +82,7 @@ An ed25519 signature has no random part, so each run gives the same bytes.
 
 # The pin of the seam job
 
-`../entelos.pin` pins the tag `v1.0.0`, its commit `90bc414b38bd9ccb8251dcfc1c1bfab3d7e5dc98` and the
+`../entelos.pin` pins the tag `v1.1.0`, its commit `742bd142b2e708e8635bb64f7b48c35d621c171b` and the
 SHA-256 of the signed record vectors of the tag (`src/protocol/signed/vectors/signed-cases.json`):
 `6bb2fab3f0c7235cb816c9839f958eea0d8ad396dbb7360f19cce80183cf4d04`. The copy above comes from these bytes. The seam job of CI checks out
 the tag, fails if the tag is not on the pinned commit, and compares the SHA-256 of the vectors
