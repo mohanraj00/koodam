@@ -2,7 +2,7 @@
 
 Release: v0.7.2.
 
-Status: decided design. The decision is on [#249](https://github.com/mohanraj00/koodam/issues/249). The registry keys and the controller refusal are built ([#408](https://github.com/mohanraj00/koodam/issues/408)). [gateway.md](gateway.md#the-model-registry) tells how to use them. The gateway hook and the response cache are not built.
+Status: decided design. The decision is on [#249](https://github.com/mohanraj00/koodam/issues/249). The registry keys and the controller refusal are built ([#408](https://github.com/mohanraj00/koodam/issues/408)). The downloadable model files are built ([#623](https://github.com/mohanraj00/koodam/issues/623)). [gateway.md](gateway.md#the-model-registry) tells how to use them. The gateway hook and the response cache are not built.
 
 ## Problem
 
@@ -23,6 +23,7 @@ The registry is a chart value: Koodam keys on each item of `gateway.bundled.lite
 | `version` | The exact provider model id |
 | `namespaces` | The namespaces that can use the model. No list means each namespace of the install. |
 | `retireAfter` | The time after which no key can use the model |
+| `download` | The file of the model for clients that run it locally: `digest`, `size`, `format` and `license` |
 
 Rules:
 

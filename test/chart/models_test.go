@@ -37,7 +37,7 @@ func registryOf(t *testing.T, out string) (string, appsv1.Deployment) {
 		if err := yaml.Unmarshal([]byte(doc), &cm); err != nil {
 			t.Fatal(err)
 		}
-		if cm.Name == "koodam-model-registry" {
+		if cm.Name == registryName {
 			data = cm.Data["registry.json"]
 		}
 	}
@@ -99,7 +99,7 @@ func TestModelRegistryBundled(t *testing.T) {
 	}
 	mounted := false
 	for _, v := range pod.Spec.Volumes {
-		mounted = mounted || (v.ConfigMap != nil && v.ConfigMap.Name == "koodam-model-registry")
+		mounted = mounted || (v.ConfigMap != nil && v.ConfigMap.Name == registryName)
 	}
 	if !mounted {
 		t.Error("the manager does not mount the registry ConfigMap")

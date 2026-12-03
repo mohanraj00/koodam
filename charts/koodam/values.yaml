@@ -84,9 +84,9 @@ gateway:
   # The gateway address for the agent pods. If empty, the agent pods use the controller address.
   agentUrl: ""
   # The model registry of an existing gateway (docs/model-registry.md). Each item has model_name
-  # and version, and optionally namespaces and retireAfter. It gives no route. The controller
-  # refuses a key for a model that is not permitted in the namespace (ModelNotPermitted) or that is
-  # retired (ModelRetired). In the bundled mode, set these keys on the items of modelList.
+  # and version, and optionally namespaces, retireAfter and download. It gives no route. The
+  # controller refuses a key for a model that is not permitted in the namespace (ModelNotPermitted)
+  # or that is retired (ModelRetired). In the bundled mode, set these keys on the items of modelList.
   models: []
   # The Secret with the LiteLLM master key. You make this Secret before the install.
   # The chart does not make it and does not read it. In the bundled mode, LiteLLM also uses it.
@@ -183,6 +183,34 @@ gateway:
         capabilities:
           drop:
           - ALL
+
+# The model file server (docs/model-registry.md). It serves the file of each registry item with a
+# download key by its digest, and a manifest of these files for each namespace, signed with your
+# Ed25519 key. It uses the manager image, and it has no Kubernetes access and no gateway key. The
+# routes have no caller check: each client that can connect to the Service can get each manifest
+# and each file that is not retired. Put your own access control in front of the Service.
+modelFiles:
+  enabled: false
+  # The Secret with the Ed25519 signing key, as a PKCS #8 PEM block. You make this Secret before
+  # the install. The chart does not make it and does not read it. Give the public key to the clients.
+  signingKeySecret:
+    name: ""
+    key: signing-key.pem
+  # The volume with the files, each at sha256/<hex digest>. The server mounts it read-only.
+  # For example: {persistentVolumeClaim: {claimName: model-files}}.
+  volume: {}
+  # The longest time that a manifest stays valid, from 1s to 720h. A manifest expires earlier at
+  # the first retireAfter of its items.
+  manifestValidity: 24h
+  port: 8080
+  replicas: 1
+  resources:
+    limits:
+      cpu: "1"
+      memory: 128Mi
+    requests:
+      cpu: 50m
+      memory: 32Mi
 
 # The time that the controller adds to deadlineSeconds for the key TTL.
 keyGrace: 1m

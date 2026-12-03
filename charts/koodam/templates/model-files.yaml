@@ -1,0 +1,144 @@
+{{- $mf := .Values.modelFiles | default dict -}}
+{{- if $mf.enabled }}
+{{- $registry := include "koodam.modelRegistry" . -}}
+{{- $downloads := 0 -}}
+{{- if $registry }}
+{{- range ($registry | fromJsonArray) }}
+{{- if hasKey . "download" }}
+{{- $downloads = add1 $downloads -}}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- if not $downloads }}
+{{- fail "modelFiles.enabled needs a registry item with a download key (docs/model-registry.md)." }}
+{{- end }}
+{{- $key := $mf.signingKeySecret | default dict -}}
+{{- if not (and (kindIs "string" $key.name) $key.name (kindIs "string" $key.key) $key.key) }}
+{{- fail "modelFiles.signingKeySecret.name and modelFiles.signingKeySecret.key are necessary if modelFiles.enabled is true." }}
+{{- end }}
+{{- if not (and (kindIs "map" $mf.volume) $mf.volume) }}
+{{- fail "modelFiles.volume is necessary if modelFiles.enabled is true, for example {persistentVolumeClaim: {claimName: model-files}}." }}
+{{- end }}
+{{- $validity := $mf.manifestValidity -}}
+{{- $seconds := 0 -}}
+{{- if and (kindIs "string" $validity) (regexMatch "^[1-9][0-9]{0,6}(s|m|h)$" $validity) }}
+{{- $unit := get (dict "s" 1 "m" 60 "h" 3600) (substr (int (sub (len $validity) 1)) (len $validity) $validity) -}}
+{{- $seconds = mul (atoi (trimSuffix "s" (trimSuffix "m" (trimSuffix "h" $validity)))) $unit -}}
+{{- end }}
+{{- if or (lt $seconds 1) (gt $seconds 2592000) }}
+{{- fail "modelFiles.manifestValidity must be a duration such as 24h, from 1s to 720h." }}
+{{- end }}
+{{- $name := printf "%s-model-files" (include "koodam.fullname" .) -}}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "koodam.labels" . | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "koodam.gatewaySelector" (list . "model-files") | nindent 4 }}
+  ports:
+  - name: http
+    protocol: TCP
+    port: {{ int $mf.port }}
+    targetPort: http
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "koodam.labels" . | nindent 4 }}
+    app.kubernetes.io/component: model-files
+spec:
+  replicas: {{ int $mf.replicas }}
+  selector:
+    matchLabels:
+      {{- include "koodam.gatewaySelector" (list . "model-files") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "koodam.gatewaySelector" (list . "model-files") | nindent 8 }}
+      annotations:
+        # A registry change starts new pods.
+        checksum/model-registry: {{ $registry | sha256sum }}
+    spec:
+      # The server has no Kubernetes access.
+      automountServiceAccountToken: false
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+      - name: model-files
+        image: "{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
+        imagePullPolicy: {{ .Values.image.pullPolicy }}
+        command:
+        - /model-files
+        args:
+        - "--listen=:{{ int $mf.port }}"
+        - --registry-file=/etc/koodam/models/registry.json
+        - --signing-key-file=/etc/koodam/signing-key/signing-key.pem
+        - --files-dir=/var/lib/koodam/model-files
+        - "--manifest-validity={{ $validity }}"
+        ports:
+        - containerPort: {{ int $mf.port }}
+          name: http
+          protocol: TCP
+        securityContext:
+          readOnlyRootFilesystem: true
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+            - ALL
+        livenessProbe:
+          httpGet:
+            path: /healthz
+            port: http
+          periodSeconds: 20
+        readinessProbe:
+          httpGet:
+            path: /healthz
+            port: http
+          periodSeconds: 5
+        resources:
+          {{- toYaml $mf.resources | nindent 10 }}
+        volumeMounts:
+        - name: model-registry
+          mountPath: /etc/koodam/models
+          readOnly: true
+        - name: signing-key
+          mountPath: /etc/koodam/signing-key
+          readOnly: true
+        - name: files
+          mountPath: /var/lib/koodam/model-files
+          readOnly: true
+      volumes:
+      - name: model-registry
+        configMap:
+          name: {{ include "koodam.fullname" . }}-model-registry
+      - name: signing-key
+        secret:
+          secretName: {{ $key.name }}
+          items:
+          - key: {{ $key.key }}
+            path: signing-key.pem
+      - name: files
+        {{- toYaml $mf.volume | nindent 8 }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+{{- end }}

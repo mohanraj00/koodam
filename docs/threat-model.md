@@ -20,7 +20,8 @@ The assets are:
 - the gateway key of each Agent run, Workspace, TestKey and AppVersion;
 - the login files, the SSH host key and the home PVC of a Workspace;
 - the spend data of the runs;
-- the identity of the caller of an App.
+- the identity of the caller of an App;
+- the signing key of the model file manifest, and the model files.
 
 The trust boundaries are:
 
@@ -163,6 +164,14 @@ An Agent with `spec.approval` waits for a signed approval record. A person with 
 - **Control.** The key set, the scope, the function and the maximum age are in the Profile, which only the admin writes. The Agent and the `ApprovalRecord` cannot name a key set. The controller checks a chain of exact hashes: the manifest has one item `request` with the digest of the request document of the run, the snapshot record names the plain SHA-256 of the manifest in a `content` candidate with the scope of the Profile, and the signed decision names the record reference of the snapshot. The request document has the namespace, the name and the UID of the Agent and the SHA-256 of its spec, so a decision does not fit a different Agent, a new Agent with the same name, or a changed spec. The controller checks this binding before the dates and the disposition. Thus only a signed decision for this run can give `Denied` or `Expired`. A record that fails a check keeps the run paused. The `spec.approval` of the Agent is immutable, and the controller does the check again at each start attempt until the Job exists.
 - **Test.** `internal/evidence/approval/binding_test.go`: `TestFixtureChains` and `TestBindingRefusals`, with the fixture set of the pinned release. `internal/controller/agent_approval_test.go`: "gives each state of the condition Approval", with "an old signed reject of a different run does not stop the run", "pauses the run again when the spec changes before the Job starts" and "gives the states of the fixture chains of the pinned release". `internal/controller/approval_crd_test.go`: "keeps the spec of an ApprovalRecord immutable". `test/chart/approvalrecord_test.go`, `TestApprovalRecordRoles`.
 - **Residual risk.** The check is offline. The controller cannot see a later reject or a suspension at the issuer ([#364](https://github.com/mohanraj00/koodam/issues/364)). After the Job starts, a later reject does not stop the run: use a Hold. A person who can write the Profile, or the status of an Agent, can approve a run. An Agent owner selects if the Agent has `spec.approval`: an admission policy of the platform team can require it. A writer of many `ApprovalRecord` objects for one Agent can keep a valid record out of the 64 records of a check, so the run stays paused: a `ResourceQuota` on `count/approvalrecords.core.koodam.dev` prevents this.
+
+## T15. A client runs a changed or retired model file
+
+The model file server serves the files of the registry items with a `download` key, and a signed manifest for each namespace ([gateway.md](gateway.md#downloadable-model-files)). A mirror, a cache or the network between the server and a client can change a file or give an old manifest.
+
+- **Control.** The operator makes the Ed25519 key and gives the public key to the clients. The server gets the private key from a Secret, and it has no ServiceAccount token, no Kubernetes access and no gateway key. The manifest has the namespace, the digest and the size of each file. It expires after the validity, or at the first `retireAfter` of its items. The reference client checks the signature, the namespace, the expiry, the size and the SHA-256 digest before it moves the file to its path. If a check fails, it keeps the old file and gives a typed reason. The file route accepts only 64 lowercase hex digits of a registry digest that is not retired, and it opens the file in the files directory with `os.Root`.
+- **Test.** `internal/modelfiles/modelfiles_test.go`: `TestValidManifest`, `TestWrongSignature`, `TestChangedFile`, `TestWrongSize`, `TestRetiredItem`, `TestManifestChecks` and `TestFileRoute`. `cmd/koodam/model_test.go`: `TestModelFetch` and `TestModelFetchRefusals`. `test/chart/model_files_test.go`: `TestModelFilesServer` and `TestModelFilesRefusals`.
+- **Residual risk.** The routes have no caller check. Each client that can connect to the Service can get each manifest and each file that is not retired, and the `namespaces` key limits only the items of a manifest. Put your own access control in front of the Service if a file is not for each caller. A person who can read the Secret can sign a manifest. A client can use a valid manifest until it expires, so a registry change that removes an item has an effect on the clients at most after `modelFiles.manifestValidity`. A key rotation needs a new public key on each client.
 
 ## Out of scope
 

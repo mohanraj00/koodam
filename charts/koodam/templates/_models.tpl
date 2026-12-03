@@ -1,6 +1,6 @@
 {{- /*
-koodam.registryEntry examines the Koodam registry keys of one model item: version, namespaces and
-retireAfter (docs/model-registry.md). It gives back the registry entry as JSON, or "{}" for an item
+koodam.registryEntry examines the Koodam registry keys of one model item: version, namespaces,
+retireAfter and download (docs/model-registry.md). It gives back the registry entry as JSON, or "{}" for an item
 with no registry key. The argument is a dict: "m" is the item, "item" is its value path, and
 "route" is true for an item of the bundled route list, which must route to its version.
 */ -}}
@@ -8,13 +8,13 @@ with no registry key. The argument is a dict: "m" is the item, "item" is its val
 {{- $m := .m -}}
 {{- $item := .item -}}
 {{- $e := dict -}}
-{{- if or (hasKey $m "version") (hasKey $m "namespaces") (hasKey $m "retireAfter") (not .route) -}}
+{{- if or (hasKey $m "version") (hasKey $m "namespaces") (hasKey $m "retireAfter") (hasKey $m "download") (not .route) -}}
 {{- if not (and (kindIs "string" $m.model_name) $m.model_name) -}}
 {{- fail (printf "%s.model_name is necessary for an item with a version." $item) -}}
 {{- end -}}
 {{- $version := get $m "version" -}}
 {{- if not (and (kindIs "string" $version) $version) -}}
-{{- fail (printf "%s.version is necessary for an item with namespaces or retireAfter, and it must be a string." $item) -}}
+{{- fail (printf "%s.version is necessary for an item with namespaces, retireAfter or download, and it must be a string." $item) -}}
 {{- end -}}
 {{- if and .route (ne (toString (dig "litellm_params" "model" "" $m)) $version) -}}
 {{- fail (printf "%s.litellm_params.model must be equal to %s.version." $item $item) -}}
@@ -39,8 +39,51 @@ with no registry key. The argument is a dict: "m" is the item, "item" is its val
 {{- end -}}
 {{- $_ := set $e "retireAfter" $t -}}
 {{- end -}}
+{{- if hasKey $m "download" -}}
+{{- $_ := set $e "download" (include "koodam.registryDownload" (dict "d" (get $m "download") "item" $item) | fromJson) -}}
+{{- end -}}
 {{- end -}}
 {{- $e | toJson -}}
+{{- end -}}
+
+{{- /*
+koodam.registryDownload examines the download key of one model item: the SHA-256 digest, the size
+in bytes, the runtime format and the SPDX license of the file. It gives back the key as JSON. The
+model file server serves the file (docs/model-registry.md). The argument is a dict: "d" is the key
+and "item" is the value path of the item.
+*/ -}}
+{{- define "koodam.registryDownload" -}}
+{{- $d := .d -}}
+{{- $item := printf "%s.download" .item -}}
+{{- if not (kindIs "map" $d) -}}
+{{- fail (printf "%s must be a map with digest, size, format and license." $item) -}}
+{{- end -}}
+{{- range $k, $_ := $d -}}
+{{- if not (has $k (list "digest" "size" "format" "license")) -}}
+{{- fail (printf "%s has the unknown key %s. The keys are digest, size, format and license." $item $k) -}}
+{{- end -}}
+{{- end -}}
+{{- $digest := get $d "digest" -}}
+{{- if not (and (kindIs "string" $digest) (regexMatch "^sha256:[0-9a-f]{64}$" $digest)) -}}
+{{- fail (printf "%s.digest must be sha256: and 64 lowercase hex digits." $item) -}}
+{{- end -}}
+{{- $size := get $d "size" -}}
+{{- $sizeOK := false -}}
+{{- if or (kindIs "int" $size) (kindIs "int64" $size) (kindIs "float64" $size) -}}
+{{- $sizeOK = and (eq (float64 (int64 $size)) (float64 $size)) (gt (int64 $size) 0) (le (int64 $size) 9007199254740991) -}}
+{{- end -}}
+{{- if not $sizeOK -}}
+{{- fail (printf "%s.size must be the file size in bytes: an integer from 1 to 9007199254740991." $item) -}}
+{{- end -}}
+{{- $format := get $d "format" -}}
+{{- if not (and (kindIs "string" $format) (regexMatch "^[a-z0-9][a-z0-9._-]{0,31}$" $format)) -}}
+{{- fail (printf "%s.format must be 1 to 32 lowercase letters, digits, '.', '_' or '-', for example gguf." $item) -}}
+{{- end -}}
+{{- $license := get $d "license" -}}
+{{- if not (and (kindIs "string" $license) (regexMatch "^[A-Za-z0-9][A-Za-z0-9.+-]{0,63}$" $license)) -}}
+{{- fail (printf "%s.license must be an SPDX license identifier, for example Apache-2.0." $item) -}}
+{{- end -}}
+{{- dict "digest" $digest "size" (int64 $size) "format" $format "license" $license | toJson -}}
 {{- end -}}
 
 {{- /*
@@ -52,7 +95,7 @@ zone of the install. In the existing mode, it comes from gateway.models.
 {{- $reg := list -}}
 {{- if eq .Values.gateway.mode "bundled" -}}
 {{- if .Values.gateway.models -}}
-{{- fail "gateway.models is for the existing mode. In the bundled mode, set version, namespaces and retireAfter on the items of gateway.bundled.litellm.modelList." -}}
+{{- fail "gateway.models is for the existing mode. In the bundled mode, set version, namespaces, retireAfter and download on the items of gateway.bundled.litellm.modelList." -}}
 {{- end -}}
 {{- $reg = (include "koodam.litellmRoutes" . | fromJson).registry -}}
 {{- else -}}

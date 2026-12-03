@@ -79,9 +79,10 @@ A registry item has these Koodam keys:
 | `version` | The exact provider model id. In the bundled mode, it must be equal to `litellm_params.model`. |
 | `namespaces` | The namespaces that can use the model. No list means each namespace of the install. |
 | `retireAfter` | An RFC 3339 time, for example `2026-12-01T00:00:00Z`. From this time, no key can use the model. |
+| `download` | A file that clients can download and run locally: `digest`, `size`, `format` and `license`. See [Downloadable model files](#downloadable-model-files). |
 
 - **Bundled gateway.** Set the keys on the items of `gateway.bundled.litellm.modelList`. The chart removes them from the route list.
-- **Existing gateway.** Set `gateway.models`. Each item has `model_name` and `version`, and can have `namespaces` and `retireAfter`. `gateway.models` gives no route: configure the routes in your gateway.
+- **Existing gateway.** Set `gateway.models`. Each item has `model_name` and `version`, and can have `namespaces`, `retireAfter` and `download`. `gateway.models` gives no route: configure the routes in your gateway.
 
 ```yaml
 gateway:
@@ -99,7 +100,8 @@ gateway:
 
 The chart refuses these values:
 
-- an item with `namespaces` or `retireAfter` and no `version`;
+- an item with `namespaces`, `retireAfter` or `download` and no `version`;
+- a `download` key with a missing key, an unknown key or a value that is not valid;
 - an item with a `litellm_params.model` that is not equal to its `version`;
 - 2 items of one model name with different registry keys;
 - `gateway.models` in the bundled mode.
@@ -138,6 +140,77 @@ If no model of the key stays, the controller revokes the key, because the gatewa
 - An AppVersion gets its revoke with the reason `ModelRetired`. This revoke is terminal.
 
 The same rules apply to a model that a registry change removes from a namespace. The controller examines each object at its start.
+
+#### Downloadable model files
+
+Some clients run a small model locally, for example a laptop with no network. The `download` key of a registry item names the file of the model. The model file server serves the file by its digest, and a manifest of the files for each namespace, signed with your key. The reference client `koodam model fetch` checks the signature, the size and the digest before it uses the file.
+
+| `download` key | Meaning |
+| --- | --- |
+| `digest` | The SHA-256 digest of the file: `sha256:` and 64 lowercase hex digits. |
+| `size` | The size of the file in bytes, an integer. |
+| `format` | The runtime format, for example `gguf`: 1 to 32 lowercase letters, digits, `.`, `_` or `-`. |
+| `license` | The SPDX identifier of the license of the file, for example `Apache-2.0`. |
+
+```yaml
+gateway:
+  bundled:
+    litellm:
+      modelList:
+      - model_name: small-local
+        version: local/small-2026-01
+        download:
+          digest: sha256:<64 hex digits>
+          size: 2147483648
+          format: gguf
+          license: Apache-2.0
+        litellm_params:
+          model: local/small-2026-01
+modelFiles:
+  enabled: true
+  signingKeySecret:
+    name: model-signing
+  volume:
+    persistentVolumeClaim:
+      claimName: model-files
+```
+
+Do these steps before the install:
+
+1. Make an Ed25519 key, for example with `openssl genpkey -algorithm ed25519 -out signing-key.pem`. Keep the private key out of the release values.
+2. Put the key in a Secret in the release namespace, with the key `signing-key.pem`. The chart does not make or read this Secret.
+3. Give the public key to the clients, for example with `openssl pkey -in signing-key.pem -pubout`. A client must get the public key from you, not from the server.
+4. Put each file on the volume at `sha256/<hex digest>`. The server mounts the volume read-only.
+
+The server has these routes:
+
+| Route | Result |
+| --- | --- |
+| `GET /v1/namespaces/<namespace>/manifest` | The signed manifest of the namespace. |
+| `GET /v1/files/sha256/<hex digest>` | The file. The route supports HTTP ranges. |
+
+The manifest has each item with a `download` key that the namespace can use and that is not retired. It has the namespace, the issue time and the expiry time. The manifest expires after `modelFiles.manifestValidity` (default 24h), or at the first `retireAfter` of its items if that is earlier. Thus a client cannot use an old manifest after a retirement. The file route gives 404 for a retired item, and 503 with the reason `file_not_ready` for a file that is missing or that has a different size.
+
+The server has no ServiceAccount token, no Kubernetes access and no gateway key. The routes have no caller check. Each client that can connect to the Service can get each manifest and each file that is not retired. If a file is not for each caller, put your own access control in front of the Service.
+
+The client gets the manifest and the file, and it changes the output file only after each check passes:
+
+```sh
+koodam model fetch small-local -n team-a --server https://models.example --public-key public.pem --out small.gguf
+```
+
+With `--mirror <address>`, the client downloads the file from `<address>/sha256/<hex digest>`, and it still checks the manifest of the server. If a check fails, the client keeps the old file and gives one of these reasons:
+
+| Reason | Cause |
+| --- | --- |
+| `download_failed` | The manifest or the file download failed. |
+| `manifest_invalid` | The manifest is not a valid manifest, or its issue time is more than 5 minutes in the future. |
+| `signature_invalid` | The signature does not agree with the public key. |
+| `manifest_expired` | The manifest expired. |
+| `namespace_mismatch` | The manifest is for a different namespace. |
+| `model_not_found` | The manifest has no file for the model, or the model is retired. |
+| `size_mismatch` | The file size is not the manifest size. |
+| `digest_mismatch` | The file digest is not the manifest digest. |
 
 ### Upstream keys for the bundled gateway
 
