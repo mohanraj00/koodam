@@ -203,12 +203,9 @@ func (r *WorkspaceReconciler) refuseLiveKey(ctx context.Context, ws *corev1beta1
 	if err != nil && !errors.Is(err, errNotOwned) {
 		return err
 	}
-	var models []string
-	switch {
-	case secret != nil:
-		models = keyModels(secret)
-	case hasGateway(ws):
-		models = ws.Spec.Gateway.ModelList()
+	models, err := r.liveKeyModels(ctx, ws, secret)
+	if err != nil {
+		return err
 	}
 	_, reason, message := r.Models.Check(ws.Namespace, models, r.now())
 	if reason == "" {
@@ -220,6 +217,38 @@ func (r *WorkspaceReconciler) refuseLiveKey(ctx context.Context, ws *corev1beta1
 	meta.SetStatusCondition(&ws.Status.Conditions, metav1.Condition{Type: condGatewayKey,
 		Status: metav1.ConditionFalse, Reason: reason, Message: message, ObservedGeneration: ws.Generation})
 	return nil
+}
+
+// liveKeyModels gives the models of the live key of ws. A namespace user can change the
+// annotation of the Secret, so the models come from memory or from the gateway (#632). If the
+// gateway has no key, or the Secret does not have the key, they come from the spec.
+func (r *WorkspaceReconciler) liveKeyModels(ctx context.Context, ws *corev1beta1.Workspace,
+	secret *corev1.Secret) ([]string, error) {
+	if models, ok := r.Models.knownKeyModels(ws.Status.KeyHash); ok {
+		return models, nil
+	}
+	if secret != nil {
+		if key := string(secret.Data[keyField]); gateway.HashKey(key) == ws.Status.KeyHash {
+			models, err := r.Models.keyModels(ctx, r.Gateway, ws.Status.KeyHash, key)
+			if !errors.Is(err, gateway.ErrKeyNotFound) {
+				return models, err
+			}
+		}
+	}
+	if hasGateway(ws) {
+		return ws.Spec.Gateway.ModelList(), nil
+	}
+	return nil, nil
+}
+
+// retireModels gives the models for the retirement timer of the key of ws at the time now: the
+// models of the key, or the models of the spec that the registry permits at now.
+func (r *WorkspaceReconciler) retireModels(ws *corev1beta1.Workspace, now time.Time) []string {
+	if models, ok := r.Models.knownKeyModels(ws.Status.KeyHash); ok {
+		return models
+	}
+	permitted, _, _ := r.Models.Check(ws.Namespace, ws.Spec.Gateway.ModelList(), now)
+	return permitted
 }
 
 // writeKeySecret makes the gateway Secret if key is empty, with a new key. The gateway URL
@@ -284,11 +313,14 @@ func (r *WorkspaceReconciler) renewKey(ctx context.Context, ws *corev1beta1.Work
 			"reason", err.Error())
 		cond.Status, cond.Reason = metav1.ConditionFalse, reasonRenewFailed
 		cond.Message = "The renew of the gateway key failed. The controller tries again."
+		// The gateway can have the old models or the new models.
+		r.Models.forgetKey(ws.Status.KeyHash)
 	} else {
 		r.setRenewed(ws.Status.KeyHash)
 		if len(models) < len(all) {
 			r.Models.setSent(ws.Status.KeyHash, models)
 		}
+		r.Models.setKeyModels(ws.Status.KeyHash, models)
 	}
 	meta.SetStatusCondition(&ws.Status.Conditions, cond)
 }
@@ -364,6 +396,7 @@ func (r *WorkspaceReconciler) revokeKey(ctx context.Context, ws *corev1beta1.Wor
 		return err
 	}
 	r.forgetRenewed(hash)
+	r.Models.forgetKey(hash)
 	cond.Reason, cond.Message = "Revoked", "The gateway key is blocked and its Secret is deleted."
 	u, err := r.Gateway.Usage(ctx, hash)
 	switch {
