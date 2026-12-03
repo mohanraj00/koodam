@@ -4,6 +4,10 @@ This file records the changes for each Koodam version. The newest version is fir
 
 ## Unreleased
 
+### Gateway
+
+- The model registry: the chart keys `version`, `namespaces` and `retireAfter` on the items of `gateway.bundled.litellm.modelList`, and `gateway.models` for an existing gateway. The controller refuses a key for a model that is not permitted in the namespace (`ModelNotPermitted`) or that is retired (`ModelRetired`), for an Agent, a Workspace, a TestKey and an AppVersion. At `retireAfter`, it removes the model from each live key ([#408](https://github.com/mohanraj00/koodam/issues/408)).
+
 ### Docs
 
 - Add the results of the Workspace session test on Civo for v0.7.1 in `docs/results/`, and a link to them in [docs/cloud-test.md](docs/cloud-test.md).

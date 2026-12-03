@@ -63,10 +63,81 @@ For an existing gateway, do not use `values-bundled.yaml`. Use `--set gateway.ur
 
 The `model` of an Agent is a model name in the LiteLLM config. The key permits only this model. To permit more than one model, use `models` and not `model`. `models` is a list of model names. The key permits each model of the list, and the gateway refuses a call to a different model. The first model of the list is the model of the harness. The list keeps its order: an apply replaces the full list. A model name can be in the list only one time.
 
-- With the bundled gateway, add your models to `gateway.bundled.litellm.modelList`. This value is the LiteLLM `model_list`. An item can also have a `zone`: [zones.md](zones.md) tells how an install refuses a route of a different zone (`RouteOutOfZone`).
-- With an existing gateway, add the model to the LiteLLM config of that gateway.
+- With the bundled gateway, add your models to `gateway.bundled.litellm.modelList`. This value is the LiteLLM `model_list`. An item can also have a `zone`: [zones.md](zones.md) tells how an install refuses a route of a different zone (`RouteOutOfZone`). An item can also have the registry keys of [The model registry](#the-model-registry).
+- With an existing gateway, add the model to the LiteLLM config of that gateway. To pin, limit or retire a model, set `gateway.models` ([The model registry](#the-model-registry)).
 
 If the model name is not in the LiteLLM config, the gateway refuses the calls.
+
+### The model registry
+
+The registry pins the provider version of a model name, limits a model to some namespaces, and retires a model. [model-registry.md](model-registry.md) has the design.
+
+A registry item has these Koodam keys:
+
+| Key | Meaning |
+| --- | --- |
+| `version` | The exact provider model id. In the bundled mode, it must be equal to `litellm_params.model`. |
+| `namespaces` | The namespaces that can use the model. No list means each namespace of the install. |
+| `retireAfter` | An RFC 3339 time, for example `2026-12-01T00:00:00Z`. From this time, no key can use the model. |
+
+- **Bundled gateway.** Set the keys on the items of `gateway.bundled.litellm.modelList`. The chart removes them from the route list.
+- **Existing gateway.** Set `gateway.models`. Each item has `model_name` and `version`, and can have `namespaces` and `retireAfter`. `gateway.models` gives no route: configure the routes in your gateway.
+
+```yaml
+gateway:
+  bundled:
+    litellm:
+      modelList:
+      - model_name: small
+        version: provider/small-2026-01
+        namespaces: [team-a]
+        retireAfter: "2026-12-01T00:00:00Z"
+        litellm_params:
+          model: provider/small-2026-01
+          api_key: os.environ/PROVIDER_API_KEY
+```
+
+The chart refuses these values:
+
+- an item with `namespaces` or `retireAfter` and no `version`;
+- an item with a `litellm_params.model` that is not equal to its `version`;
+- 2 items of one model name with different registry keys;
+- `gateway.models` in the bundled mode.
+
+The chart renders the registry in the ConfigMap `<fullname>-model-registry`. The controller reads it at its start, and a registry change starts the controller again. A change of the registry is a chart change, so `helm diff` shows it. A model name that is not in the registry is permitted in each namespace.
+
+#### The refusals
+
+Before the controller makes a key for an Agent, a Workspace, a TestKey or an AppVersion, it examines each model of the object. If a model is not permitted in the namespace of the object, or if the model is retired, the controller makes no key. It writes one of these condition reasons:
+
+| Reason | Cause |
+| --- | --- |
+| `ModelNotPermitted` | The namespace of the object is not in the `namespaces` of the model. |
+| `ModelRetired` | The `retireAfter` time of the model is past. |
+
+If a model has the 2 causes, the reason is `ModelNotPermitted`. The result for each kind:
+
+| Kind | Result |
+| --- | --- |
+| Agent | The phase is `Failed`. The condition `Provisioned` has the reason. |
+| Workspace | The phase is `Failed`. The conditions `GatewayKey` and `Ready` have the reason. |
+| TestKey | The condition `Active` is `False` with the reason. |
+| AppVersion | The condition `GatewayKey` is `False` with the reason. The version gets no key until its template or the registry changes. |
+
+A TestKey also gets `ModelNotPermitted` for a model that is not in the gateway of its Workspace.
+
+#### A live key at the retirement time
+
+The controller examines each object with a live key again at the next `retireAfter` of its models. Then it removes the retired model from the key with the gateway call `/key/update`. A Workspace and an AppVersion send the change in the renew of their key. The pod keeps the model names in its environment, and the gateway refuses a call for the removed model.
+
+If no model of the key stays, the controller revokes the key, because the gateway reads an empty models list as each model:
+
+- An Agent run stops. The condition `Revoked` has the reason `ModelRetired`.
+- A Workspace gets the phase `Failed`, and the controller revokes its key.
+- A TestKey gets its revoke.
+- An AppVersion gets its revoke with the reason `ModelRetired`. This revoke is terminal.
+
+The same rules apply to a model that a registry change removes from a namespace. The controller examines each object at its start.
 
 ### Upstream keys for the bundled gateway
 

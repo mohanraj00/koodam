@@ -109,6 +109,8 @@ type AppVersionReconciler struct {
 	// APIReader reads the AppVersion, the App and the owned objects directly, not from the cache.
 	APIReader client.Reader
 	Gateway   gateway.Gateway
+	// Models is the model registry. If it is nil, each model is permitted.
+	Models *ModelPolicy
 	// GatewayURL is the gateway address for the app pods.
 	GatewayURL string
 	// Egress sends the egress of the app pods through the egress proxy.
@@ -391,6 +393,8 @@ func (r *AppVersionReconciler) apply(ctx context.Context, av *corev1beta1.AppVer
 	after := r.untilRenew(av.Status.KeyHash)
 	if av.Status.KeyHash == "" {
 		after = r.keyTTL() / 4
+	} else {
+		after = sooner(after, res.RequeueAfter)
 	}
 	return ctrl.Result{RequeueAfter: after}, nil
 }
@@ -424,6 +428,13 @@ func (r *AppVersionReconciler) applyVersionKey(ctx context.Context, av *corev1be
 				Message: msg, ObservedGeneration: av.Generation})
 			return false, true, ctrl.Result{RequeueAfter: appLiveWait}, r.writeStatus(ctx, av, old)
 		}
+		if _, reason, msg := r.Models.Check(av.Namespace, models, r.now()); reason != "" {
+			// The registry refuses a model of the template. The version gets no key. A new
+			// template or a registry change starts the next check.
+			meta.SetStatusCondition(&av.Status.Conditions, metav1.Condition{Type: condGatewayKey,
+				Status: metav1.ConditionFalse, Reason: reason, Message: msg, ObservedGeneration: av.Generation})
+			return false, true, res, r.writeStatus(ctx, av, old)
+		}
 		full, err := r.liveFull(ctx, av, app)
 		if err != nil {
 			return false, true, res, err
@@ -443,11 +454,20 @@ func (r *AppVersionReconciler) applyVersionKey(ctx context.Context, av *corev1be
 			return false, true, res, err
 		}
 	}
-	renewErr, err = r.applyKey(ctx, av, key, models)
+	// The renew uses the same check, so it gets one permitted model or more.
+	now := r.now()
+	permitted, reason, _ := r.Models.Check(av.Namespace, models, now)
+	if reason != "" && len(permitted) == 0 {
+		// The gateway reads an empty models list as each model, so the revoke blocks the key.
+		return false, true, res, r.revoke(ctx, av, reason)
+	}
+	renewErr, err = r.applyKey(ctx, av, key, models, permitted)
 	if errors.Is(err, gateway.ErrKeyNotFound) {
 		// The gateway lost a key that it had. The controller does not make the key again.
 		return false, true, res, r.revoke(ctx, av, "KeyLost")
 	}
+	// The retirement timer uses the models of the key, also for a template that is not valid.
+	res.RequeueAfter = r.Models.untilRetire(permitted, now)
 	return renewErr, err != nil, res, err
 }
 
@@ -681,11 +701,17 @@ func (r *AppVersionReconciler) appliedModels(ctx context.Context, av *corev1beta
 // after a CreateKey without error. Thus a missing key after that is a lost key, and applyKey
 // returns gateway.ErrKeyNotFound. A new budget is in the condition only after the gateway
 // accepted it. renewFailed is true if a renew failed and the key stays valid until its TTL ends.
+// permitted is the part of models that the registry permits, with one model or more.
 func (r *AppVersionReconciler) applyKey(ctx context.Context, av *corev1beta1.AppVersion, key string,
-	models []string) (renewFailed bool, err error) {
+	models, permitted []string) (renewFailed bool, err error) {
 	if av.Spec.BudgetPerDay == nil {
 		return false, errors.New("the AppVersion has a key and no spec.budgetPerDay")
 	}
+	// The registry can refuse a model of a live key after the key exists. The key keeps the
+	// permitted models only.
+	all := models
+	models = permitted
+	narrow := r.Models.mustSend(av.Status.KeyHash, all, models)
 	spec := gateway.KeySpec{Value: key, Alias: av.Status.KeyAlias, Model: models[0], Models: models[1:],
 		Budget: av.Spec.BudgetPerDay.AsApproximateFloat64(), BudgetPeriod: 24 * time.Hour, TTL: r.keyTTL(),
 		Metadata: map[string]string{metaUID: string(av.UID), metaNamespace: av.Namespace,
@@ -700,15 +726,16 @@ func (r *AppVersionReconciler) applyKey(ctx context.Context, av *corev1beta1.App
 			return false, err
 		}
 		// CreateKey does not change a key that exists. If the spec changed after an earlier
-		// request that possibly made the key, send the budget of this generation.
-		if c != nil && c.ObservedGeneration != av.Generation {
+		// request that possibly made the key, send the budget of this generation. If the registry
+		// refuses a model now, send the permitted models.
+		if narrow || (c != nil && c.ObservedGeneration != av.Generation) {
 			if err := r.Gateway.RenewKey(ctx, spec); err != nil {
 				return false, err
 			}
 		}
 		logf.FromContext(ctx).Info("Issued the version key", "keyAlias", av.Status.KeyAlias)
 	case c.Status == metav1.ConditionTrue && c.ObservedGeneration == av.Generation &&
-		r.untilRenew(av.Status.KeyHash) > 0:
+		!narrow && r.untilRenew(av.Status.KeyHash) > 0:
 		return false, nil
 	default:
 		err := r.Gateway.RenewKey(ctx, spec)
@@ -724,6 +751,9 @@ func (r *AppVersionReconciler) applyKey(ctx context.Context, av *corev1beta1.App
 		}
 	}
 	r.setRenewed(av.Status.KeyHash)
+	if len(models) < len(all) {
+		r.Models.setSent(av.Status.KeyHash, models)
+	}
 	meta.SetStatusCondition(&av.Status.Conditions, metav1.Condition{Type: condGatewayKey,
 		Status: metav1.ConditionTrue, Reason: "Active",
 		Message: "The gateway key is ready with the budget of this generation.", ObservedGeneration: av.Generation})

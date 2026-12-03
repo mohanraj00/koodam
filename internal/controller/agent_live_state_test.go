@@ -23,6 +23,7 @@ package controller
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"slices"
 	"testing"
@@ -90,6 +91,10 @@ func (g *countGateway) BlockKey(_ context.Context, key string) error {
 
 func (g *countGateway) RenewKey(context.Context, gateway.KeySpec) error { return nil }
 
+func (g *countGateway) SetKeyModels(context.Context, string, []string) error { return nil }
+
+func (g *countGateway) KeyModels(context.Context, string) ([]string, error) { return nil, nil }
+
 func (g *countGateway) Usage(context.Context, string) (gateway.Usage, error) {
 	g.order = append(g.order, "usage")
 	return gateway.Usage{}, nil
@@ -140,7 +145,11 @@ func ingEnroll(t *testing.T, a *corev1beta1.Agent, phase corev1beta1.AgentPhase)
 	if phase == corev1beta1.AgentRunning {
 		a.Status.Job = runName(a)
 	}
-	return &corev1.Secret{ObjectMeta: runMeta(a), Data: map[string][]byte{keyField: []byte(key)}}
+	om := runMeta(a)
+	if list, err := json.Marshal(a.Spec.ModelList()); err == nil && a.Spec.ModelList() != nil {
+		om.Annotations = map[string]string{modelsAnnotation: string(list)}
+	}
+	return &corev1.Secret{ObjectMeta: om, Data: map[string][]byte{keyField: []byte(key)}}
 }
 
 // ingJob returns the run Job of a. The Job did not end.

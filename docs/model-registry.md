@@ -2,7 +2,7 @@
 
 Release: v0.7.2.
 
-Status: decided design, not built. The decision is on [#249](https://github.com/mohanraj00/koodam/issues/249). The follow-up issues build it.
+Status: decided design. The decision is on [#249](https://github.com/mohanraj00/koodam/issues/249). The registry keys and the controller refusal are built ([#408](https://github.com/mohanraj00/koodam/issues/408)). [gateway.md](gateway.md#the-model-registry) tells how to use them. The gateway hook and the response cache are not built.
 
 ## Problem
 

@@ -140,6 +140,25 @@ func installScope(zone, namespaces string) ([]string, error) {
 }
 
 // nolint:gocyclo
+// loadModelPolicyOrExit reads the model registry file. With no file, it gives nil, which permits
+// each model. If the file is not readable or not valid, the manager stops.
+func loadModelPolicyOrExit(file string) *controller.ModelPolicy {
+	if file == "" {
+		return nil
+	}
+	data, err := os.ReadFile(file) //nolint:gosec // The operator configures the path.
+	if err != nil {
+		setupLog.Error(errors.New("--model-registry-file is not readable"), "The model registry is not valid")
+		os.Exit(1)
+	}
+	p, err := controller.LoadModelPolicy(data)
+	if err != nil {
+		setupLog.Error(err, "The model registry is not valid")
+		os.Exit(1)
+	}
+	return p
+}
+
 // loadClaim reads the JWKS file of the App claim check and examines the configuration. With no
 // issuer, the check is off and the other values have no effect.
 func loadClaim(c controller.AppClaimCheck, jwksFile string) (controller.AppClaimCheck, error) {
@@ -422,7 +441,7 @@ func main() {
 	var testKeyRevokeWait time.Duration
 	var keyGrace, tenantUsageInterval time.Duration
 	var egress controller.EgressProxy
-	var egressPodLabels, appIngressNamespaces, appAPIServerEgress, claimJWKSFile string
+	var egressPodLabels, appIngressNamespaces, appAPIServerEgress, claimJWKSFile, modelRegistryFile string
 	var egressTotalsPort int
 	var egressTokenFile string
 	var claim controller.AppClaimCheck
@@ -492,6 +511,9 @@ func main() {
 		"Refuse a token with no zone claim. It needs --app-claim-zone-claim.")
 	flag.StringVar(&claimJWKSFile, "app-claim-jwks-file", "",
 		"The file with the JWKS of the issuer. The manager reads it at its start.")
+	flag.StringVar(&modelRegistryFile, "model-registry-file", "",
+		"The file with the model registry of the chart. The manager reads it at its start. Empty: each model "+
+			"is permitted in each namespace.")
 	flag.StringVar(&egress.ClusterDomain, "cluster-domain", "cluster.local", "The DNS domain of the cluster.")
 	flag.StringVar(&zone, "zone", "", "The zone of this install, as a DNS label. Empty: the install has no zone.")
 	flag.StringVar(&watchNamespaces, "watch-namespaces", "",
@@ -676,6 +698,7 @@ func main() {
 		setupLog.Error(err, "The App claim check flags or the tenant flags are not valid")
 		os.Exit(1)
 	}
+	models := loadModelPolicyOrExit(modelRegistryFile)
 	egressTotals, err := egressTotalsReader(mgr.GetAPIReader(), egress, egressTotalsPort, egressTokenFile)
 	if err != nil {
 		setupLog.Error(err, "The egress proxy flags are not valid")
@@ -692,6 +715,7 @@ func main() {
 		Scheme:         mgr.GetScheme(),
 		APIReader:      mgr.GetAPIReader(),
 		Gateway:        revokeFailures.Gateway(gw, "Agent"),
+		Models:         models,
 		GatewayURL:     strings.TrimRight(agentGatewayURL, "/"),
 		Egress:         egress,
 		EgressTotals:   egressTotals,
@@ -726,6 +750,7 @@ func main() {
 		InstallerImage: installerImage,
 		PresetImages:   map[string]string{controller.NookkuImageFlag: nookkuImage},
 		Gateway:        revokeFailures.Gateway(gw, "Workspace"),
+		Models:         models,
 		GatewayURL:     strings.TrimRight(agentGatewayURL, "/"),
 		Egress:         egress,
 		Recorder:       recorder,
@@ -738,6 +763,7 @@ func main() {
 		Client:                mgr.GetClient(),
 		APIReader:             mgr.GetAPIReader(),
 		Gateway:               revokeFailures.Gateway(gw, "TestKey"),
+		Models:                models,
 		GatewayURL:            strings.TrimRight(agentGatewayURL, "/"),
 		SingleInstanceGateway: testKeySingleGateway,
 		RevokeWait:            testKeyRevokeWait,
@@ -752,6 +778,7 @@ func main() {
 			Scheme:            mgr.GetScheme(),
 			APIReader:         mgr.GetAPIReader(),
 			Gateway:           revokeFailures.Gateway(gw, "AppVersion"),
+			Models:            models,
 			GatewayURL:        strings.TrimRight(agentGatewayURL, "/"),
 			Egress:            egress,
 			APIServerEgress:   apiServerEgress,

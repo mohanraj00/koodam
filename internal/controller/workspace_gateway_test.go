@@ -51,6 +51,7 @@ const (
 	opRenew  = "renew"
 	opBlock  = "block"
 	opUsage  = "usage"
+	opModels = "models"
 )
 
 // wsGateway is a fake gateway for the Workspace tests. atBlock runs at each BlockKey, before
@@ -87,6 +88,15 @@ func (g *wsGateway) RenewKey(_ context.Context, s gateway.KeySpec) error {
 	g.order = append(g.order, opRenew)
 	return nil
 }
+
+func (g *wsGateway) SetKeyModels(context.Context, string, []string) error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.order = append(g.order, opModels)
+	return nil
+}
+
+func (g *wsGateway) KeyModels(context.Context, string) ([]string, error) { return nil, nil }
 
 func (g *wsGateway) BlockKey(context.Context, string) error {
 	if g.atBlock != nil {

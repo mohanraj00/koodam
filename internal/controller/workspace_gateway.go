@@ -136,12 +136,21 @@ func (r *WorkspaceReconciler) applyKey(ctx context.Context, ws *corev1beta1.Work
 	g := ws.Spec.Gateway
 	stale := revoking || (ws.Status.KeyHash != "" && gateway.HashKey(key) != ws.Status.KeyHash) ||
 		(hasGateway(ws) && key != "" && !slices.Equal(models, g.ModelList()))
-	if !wantKey(ws) || stale {
+	// The refusal and the renew use one time, so the two get the same permitted models.
+	now := r.now()
+	refusal := r.modelRefusal(ws, stale, now)
+	if !wantKey(ws) || stale || refusal != nil {
 		if err := r.revokeKey(ctx, ws, secret); err != nil {
 			return err
 		}
 		if !wantKey(ws) {
 			return r.releaseKey(ctx, ws)
+		}
+		if refusal != nil {
+			meta.SetStatusCondition(&ws.Status.Conditions, metav1.Condition{Type: condGatewayKey,
+				Status: metav1.ConditionFalse, Reason: refusal.reason, Message: refusal.message,
+				ObservedGeneration: ws.Generation})
+			return *refusal
 		}
 		key = ""
 	}
@@ -165,7 +174,51 @@ func (r *WorkspaceReconciler) applyKey(ctx context.Context, ws *corev1beta1.Work
 			return err
 		}
 	}
-	r.renewKey(ctx, ws, key)
+	r.renewKey(ctx, ws, key, now)
+	return nil
+}
+
+// modelRefusal gives the refusal of the registry for the models of ws, or nil. A new key needs each
+// model. A live key stays while the registry permits one of its models or more, and renewKey
+// removes the other models from it.
+func (r *WorkspaceReconciler) modelRefusal(ws *corev1beta1.Workspace, stale bool, now time.Time) *modelRefusal {
+	if !wantKey(ws) {
+		return nil
+	}
+	permitted, reason, message := r.Models.Check(ws.Namespace, ws.Spec.Gateway.ModelList(), now)
+	if reason == "" || (len(permitted) > 0 && !stale && ws.Status.KeyHash != "") {
+		return nil
+	}
+	return &modelRefusal{reason: reason, message: message}
+}
+
+// refuseLiveKey revokes the live key of ws if the registry refuses a model of the key. It is for a
+// Workspace with a pod template that is not valid: applyKey does not run for it, and the pod keeps
+// the key.
+func (r *WorkspaceReconciler) refuseLiveKey(ctx context.Context, ws *corev1beta1.Workspace) error {
+	if r.Models == nil || ws.Status.KeyHash == "" {
+		return nil
+	}
+	secret, err := r.readKey(ctx, ws)
+	if err != nil && !errors.Is(err, errNotOwned) {
+		return err
+	}
+	var models []string
+	switch {
+	case secret != nil:
+		models = keyModels(secret)
+	case hasGateway(ws):
+		models = ws.Spec.Gateway.ModelList()
+	}
+	_, reason, message := r.Models.Check(ws.Namespace, models, r.now())
+	if reason == "" {
+		return nil
+	}
+	if err := r.revokeKey(ctx, ws, secret); err != nil {
+		return err
+	}
+	meta.SetStatusCondition(&ws.Status.Conditions, metav1.Condition{Type: condGatewayKey,
+		Status: metav1.ConditionFalse, Reason: reason, Message: message, ObservedGeneration: ws.Generation})
 	return nil
 }
 
@@ -204,13 +257,17 @@ func (r *WorkspaceReconciler) writeKeySecret(ctx context.Context, ws *corev1beta
 // renewKey renews the key if the last renew is older than TTL/4. If the gateway has no key, it
 // makes the key. It writes the result to the condition GatewayKey and returns no error, so the
 // pod apply continues.
-func (r *WorkspaceReconciler) renewKey(ctx context.Context, ws *corev1beta1.Workspace, key string) {
+func (r *WorkspaceReconciler) renewKey(ctx context.Context, ws *corev1beta1.Workspace, key string, now time.Time) {
 	g := ws.Spec.Gateway
-	models := g.ModelList()
+	all := g.ModelList()
+	// The registry can refuse a model of a live key after the key exists. The key keeps the
+	// permitted models only.
+	models, _, _ := r.Models.Check(ws.Namespace, all, now)
+	narrow := r.Models.mustSend(ws.Status.KeyHash, all, models)
 	spec := gateway.KeySpec{Value: key, Alias: ws.Status.KeyAlias, Model: models[0], Models: models[1:],
 		Budget: g.BudgetPerDay.AsApproximateFloat64(), BudgetPeriod: 24 * time.Hour, TTL: r.keyTTL(),
 		Metadata: map[string]string{metaUID: string(ws.UID), metaNamespace: ws.Namespace, "workspace": ws.Name}}
-	if r.untilRenew(ws.Status.KeyHash) > 0 {
+	if !narrow && r.untilRenew(ws.Status.KeyHash) > 0 {
 		return
 	}
 	// A renew of a key that is not in the gateway, after a crash before CreateKey, makes the key.
@@ -229,6 +286,9 @@ func (r *WorkspaceReconciler) renewKey(ctx context.Context, ws *corev1beta1.Work
 		cond.Message = "The renew of the gateway key failed. The controller tries again."
 	} else {
 		r.setRenewed(ws.Status.KeyHash)
+		if len(models) < len(all) {
+			r.Models.setSent(ws.Status.KeyHash, models)
+		}
 	}
 	meta.SetStatusCondition(&ws.Status.Conditions, cond)
 }

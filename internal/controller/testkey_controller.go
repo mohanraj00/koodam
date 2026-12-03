@@ -86,6 +86,8 @@ type TestKeyReconciler struct {
 	client.Client
 	APIReader client.Reader
 	Gateway   gateway.Gateway
+	// Models is the model registry. If it is nil, each model is permitted.
+	Models *ModelPolicy
 	// GatewayURL is the gateway address for the Workspace pods.
 	GatewayURL string
 	// SingleInstanceGateway is true only if the gateway has one replica and one worker.
@@ -198,6 +200,12 @@ func (r *TestKeyReconciler) refusal(key *corev1beta1.TestKey, workspace *corev1b
 		return reasonNoFinalizer, "The Workspace controller did not add its finalizer yet."
 	}
 	if reason, message := testKeyRefusal(key, workspace); reason != "" {
+		return reason, message
+	}
+	// A new key needs each model. A live key stays while the registry permits one of its models
+	// or more, and issue removes the other models from it.
+	permitted, reason, message := r.Models.Check(key.Namespace, testKeyModels(key, workspace), r.now())
+	if reason != "" && (key.Status.KeyHash == "" || len(permitted) == 0) {
 		return reason, message
 	}
 	// The Workspace controller blocks the Workspace key when no Profile binds the namespace.
@@ -326,8 +334,17 @@ func (r *TestKeyReconciler) issue(ctx context.Context, key *corev1beta1.TestKey,
 		}
 		return ctrl.Result{}, err
 	}
+	permitted, _, _ := r.Models.Check(key.Namespace, models, r.now())
+	if r.Models.mustSend(key.Status.KeyHash, models, permitted) {
+		if err := r.Gateway.SetKeyModels(ctx, value, permitted); err != nil {
+			return ctrl.Result{}, err
+		}
+		r.Models.setSent(key.Status.KeyHash, permitted)
+		logf.FromContext(ctx).Info("Removed the refused models from the test key", "keyAlias", key.Status.KeyAlias,
+			"models", permitted)
+	}
 	err = r.setActive(ctx, key, metav1.ConditionTrue, reasonIssued, "The gateway key is active.")
-	return ctrl.Result{RequeueAfter: remaining}, err
+	return ctrl.Result{RequeueAfter: sooner(remaining, r.Models.untilRetire(permitted, r.now()))}, err
 }
 
 // createSlot makes the slot Secret with a new key value. The create is atomic, so a second

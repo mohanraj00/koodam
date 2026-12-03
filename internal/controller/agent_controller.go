@@ -18,6 +18,7 @@ package controller
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -102,6 +103,8 @@ type AgentReconciler struct {
 	// old cached Agent, and it does not cache all the run objects.
 	APIReader client.Reader
 	Gateway   gateway.Gateway
+	// Models is the model registry. If it is nil, each model is permitted.
+	Models *ModelPolicy
 	// GatewayURL is the gateway address for the agent pods.
 	GatewayURL string
 	// Egress sends the egress of the run pods through the egress proxy.
@@ -217,10 +220,14 @@ func (r *AgentReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 			// fail writes the times in the same status update as the end phase, before the revoke.
 			return ctrl.Result{}, r.fail(ctx, a, phase, reason)
 		}
-		if changed {
-			return ctrl.Result{}, r.Status().Update(ctx, a)
+		res, stop, err := r.narrowKey(ctx, a)
+		if stop || err != nil {
+			return res, err
 		}
-		return ctrl.Result{}, nil
+		if changed {
+			return res, r.Status().Update(ctx, a)
+		}
+		return res, nil
 	default:
 		err := r.provision(ctx, a)
 		if wait, ok := errors.AsType[budgetWait](err); ok {
@@ -405,6 +412,20 @@ func (r *AgentReconciler) costGroupCheck(ctx context.Context, a *corev1beta1.Age
 	return msg, reasonCostGroupNotAllowed, nil
 }
 
+// refusal checks the cost group with costGroupCheck, then the models with the registry. It gives
+// the message and the reason of a refusal, or an empty message.
+func (r *AgentReconciler) refusal(ctx context.Context, a *corev1beta1.Agent, value, reason string) (
+	string, string, error) {
+	msg, reason, err := r.costGroupCheck(ctx, a, value, reason)
+	if err != nil || msg != "" {
+		return msg, reason, err
+	}
+	if _, why, m := r.Models.Check(a.Namespace, a.Spec.ModelList(), r.now()); why != "" {
+		return m, why, nil
+	}
+	return "", reason, nil
+}
+
 // admit first holds a run that waits for an approval. Then it adds the finalizer and reserves the
 // run budget in the period budget of the namespace. The reservation comes after the finalizer, so
 // that a delete releases it, and before the key. If the run must wait, admit gives an approvalWait
@@ -465,7 +486,7 @@ func (r *AgentReconciler) provision(ctx context.Context, a *corev1beta1.Agent) e
 	costGroup := a.Labels[corev1beta1.CostGroupLabel]
 	if msg == "" {
 		var err error
-		if msg, reason, err = r.costGroupCheck(ctx, a, costGroup, reason); err != nil {
+		if msg, reason, err = r.refusal(ctx, a, costGroup, reason); err != nil {
 			return err
 		}
 	}
@@ -566,6 +587,53 @@ func (r *AgentReconciler) provision(ctx context.Context, a *corev1beta1.Agent) e
 	return r.Status().Update(ctx, a)
 }
 
+// narrowKey removes the models that the registry refuses now from the key of a running Agent. If
+// it refuses each model of the key, the run stops with the reason of the refusal, and stop is true.
+// The result requeues the Agent at the next retirement of a model of the key.
+func (r *AgentReconciler) narrowKey(ctx context.Context, a *corev1beta1.Agent) (ctrl.Result, bool, error) {
+	if r.Models == nil {
+		return ctrl.Result{}, false, nil
+	}
+	// The spec can change after the key exists. Thus the check uses the models of the key, from
+	// the run Secret, and a change of the spec cannot add a model to the key.
+	s := &corev1.Secret{}
+	found, err := r.getOwned(ctx, a, s)
+	key := string(s.Data[keyField])
+	switch {
+	case errors.Is(err, errNotOwned) || (err == nil && (!found || gateway.HashKey(key) != a.Status.KeyHash)):
+		return ctrl.Result{}, true, r.fail(ctx, a, corev1beta1.AgentFailed, "SecretLost")
+	case err != nil:
+		return ctrl.Result{}, true, err
+	}
+	models := keyModels(s)
+	if _, ok := s.Annotations[modelsAnnotation]; !ok {
+		// A run Secret from before the annotation has only the first model of the key. The
+		// gateway has the full list.
+		if models, err = r.Gateway.KeyModels(ctx, key); err != nil {
+			return ctrl.Result{}, true, agentGatewayError("KeyModels", err)
+		}
+		if len(models) == 0 {
+			// The gateway reads an empty list as each model. Koodam does not make such a key.
+			return ctrl.Result{}, true, errors.New("the gateway key of the run has no model list")
+		}
+	}
+	now := r.now()
+	permitted, reason, _ := r.Models.Check(a.Namespace, models, now)
+	if len(permitted) == 0 && reason != "" {
+		// The gateway reads an empty models list as each model, so the revoke blocks the key.
+		return ctrl.Result{}, true, r.fail(ctx, a, corev1beta1.AgentFailed, reason)
+	}
+	if r.Models.mustSend(a.Status.KeyHash, models, permitted) {
+		if err := r.Gateway.SetKeyModels(ctx, key, permitted); err != nil {
+			return ctrl.Result{}, true, agentGatewayError("SetKeyModels", err)
+		}
+		r.Models.setSent(a.Status.KeyHash, permitted)
+		logf.FromContext(ctx).Info("Removed the refused models from the run key", "keyAlias", a.Status.KeyAlias,
+			"reason", reason, "models", permitted)
+	}
+	return ctrl.Result{RequeueAfter: r.Models.untilRetire(permitted, now)}, false, nil
+}
+
 // errAgentGateway is the error of a gateway call of the Agent controller that failed, with no
 // text of the gateway.
 var errAgentGateway = errors.New("a call to the gateway failed")
@@ -595,9 +663,13 @@ func keyMetadata(a *corev1beta1.Agent) map[string]string {
 }
 
 // secret has the env for the harnesses.
+// The spec can change after the key exists, so the annotation keeps the models of the key.
 func (r *AgentReconciler) secret(a *corev1beta1.Agent, key string) *corev1.Secret {
-	return &corev1.Secret{ObjectMeta: runMeta(a), Immutable: new(true),
+	s := &corev1.Secret{ObjectMeta: runMeta(a), Immutable: new(true),
 		StringData: gatewayEnv(r.GatewayURL, a.Spec.ModelList()[0], key)}
+	list, _ := json.Marshal(a.Spec.ModelList()) // A []string always gives JSON.
+	metav1.SetMetaDataAnnotation(&s.ObjectMeta, modelsAnnotation, string(list))
+	return s
 }
 
 // gatewayEnv is the env of the harnesses for a gateway key. Stage 2 found that a missing model

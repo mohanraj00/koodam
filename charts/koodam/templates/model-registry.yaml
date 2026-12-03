@@ -1,0 +1,12 @@
+{{- with include "koodam.modelRegistry" . }}
+# The model registry for the controller (docs/model-registry.md). The manager reads it at its start.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "koodam.fullname" $ }}-model-registry
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    {{- include "koodam.labels" $ | nindent 4 }}
+data:
+  registry.json: {{ . | quote }}
+{{- end }}
