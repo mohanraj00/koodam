@@ -18,6 +18,7 @@ package controller
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -25,6 +26,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/mohanraj00/koodam/internal/gateway"
 )
 
 // The condition reasons of a model refusal (docs/gateway.md).
@@ -32,6 +35,14 @@ const (
 	reasonModelNotPermitted = "ModelNotPermitted"
 	reasonModelRetired      = "ModelRetired"
 )
+
+// retireDue is the requeue time of a models list that has a model at or after its retirement
+// time. The next reconcile then removes the model from the key.
+const retireDue = time.Second
+
+// errNoKeyModels is the error of a gateway key with no model list. The gateway reads an empty list
+// as each model, and koodam makes no such key.
+var errNoKeyModels = errors.New("the gateway key has no model list")
 
 // ModelEntry is one model of the registry that the chart renders (docs/model-registry.md).
 type ModelEntry struct {
@@ -51,6 +62,10 @@ type ModelPolicy struct {
 	// sent has the models that the controller last sent to each narrowed key, by key hash. It is
 	// in memory only, so after a restart the controller sends the list one more time.
 	sent map[string]string
+	// keys has the models of each key, by key hash, as the controller read them from the gateway or
+	// set them. It is in memory only. A namespace user can change the annotations of a key Secret,
+	// but not this map.
+	keys map[string][]string
 }
 
 // LoadModelPolicy reads the registry file of the chart: a JSON list of ModelEntry.
@@ -61,7 +76,7 @@ func LoadModelPolicy(data []byte) (*ModelPolicy, error) {
 	if err := dec.Decode(&list); err != nil {
 		return nil, fmt.Errorf("the model registry is not valid: %w", err)
 	}
-	p := &ModelPolicy{entries: map[string]ModelEntry{}, sent: map[string]string{}}
+	p := &ModelPolicy{entries: map[string]ModelEntry{}, sent: map[string]string{}, keys: map[string][]string{}}
 	for _, e := range list {
 		switch {
 		case e.Model == "" || e.Version == "":
@@ -113,20 +128,78 @@ func (p *ModelPolicy) Check(namespace string, models []string, now time.Time) (
 }
 
 // untilRetire gives the time until the next retirement of a model of the list, or 0 if no model
-// of the list retires after now.
+// of the list retires after now. If a model of the list is retired at now, the key still has a
+// retired model, and untilRetire gives retireDue. Thus a model that retires between two clock
+// reads gives no zero timer.
 func (p *ModelPolicy) untilRetire(models []string, now time.Time) time.Duration {
 	if p == nil {
 		return 0
 	}
 	var next time.Duration
 	for _, m := range models {
-		if e, ok := p.entries[m]; ok && e.RetireAfter != nil && now.Before(*e.RetireAfter) {
-			if d := e.RetireAfter.Sub(now); next == 0 || d < next {
-				next = d
-			}
+		e, ok := p.entries[m]
+		if !ok || e.RetireAfter == nil {
+			continue
+		}
+		if !now.Before(*e.RetireAfter) {
+			return retireDue
+		}
+		if d := e.RetireAfter.Sub(now); next == 0 || d < next {
+			next = d
 		}
 	}
 	return next
+}
+
+// keyModels gives the models of the gateway key with this hash and this value. It uses the list
+// in memory, or else it reads the gateway. It does not use the annotation of the key Secret,
+// because a namespace user can change it.
+func (p *ModelPolicy) keyModels(ctx context.Context, gw gateway.Gateway, hash, key string) ([]string, error) {
+	if models, ok := p.knownKeyModels(hash); ok {
+		return models, nil
+	}
+	models, err := gw.KeyModels(ctx, key)
+	if err != nil {
+		return nil, err
+	}
+	if len(models) == 0 || slices.Contains(models, "") {
+		return nil, errNoKeyModels
+	}
+	p.setKeyModels(hash, models)
+	return models, nil
+}
+
+// setKeyModels records that the key with this hash has the models.
+func (p *ModelPolicy) setKeyModels(hash string, models []string) {
+	if p == nil {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.keys[hash] = slices.Clone(models)
+}
+
+// knownKeyModels gives the models of the key with this hash, if the controller read or set them.
+func (p *ModelPolicy) knownKeyModels(hash string) ([]string, bool) {
+	if p == nil {
+		return nil, false
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	models, ok := p.keys[hash]
+	return slices.Clone(models), ok
+}
+
+// forgetKey removes the key with this hash from memory, after its revoke or after a gateway call
+// that did not complete.
+func (p *ModelPolicy) forgetKey(hash string) {
+	if p == nil {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	delete(p.keys, hash)
+	delete(p.sent, hash)
 }
 
 // mustSend is true if the key with this hash must get the permitted models. It is false if the

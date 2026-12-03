@@ -22,6 +22,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"time"
 
@@ -96,7 +97,17 @@ func (g *wsGateway) SetKeyModels(context.Context, string, []string) error {
 	return nil
 }
 
-func (g *wsGateway) KeyModels(context.Context, string) ([]string, error) { return nil, nil }
+// KeyModels gives the models of the last create or renew of the key.
+func (g *wsGateway) KeyModels(_ context.Context, key string) ([]string, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	for _, s := range slices.Backward(g.specs) {
+		if s.Value == key {
+			return specModels(s), nil
+		}
+	}
+	return nil, gateway.ErrKeyNotFound
+}
 
 func (g *wsGateway) BlockKey(context.Context, string) error {
 	if g.atBlock != nil {

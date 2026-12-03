@@ -229,8 +229,10 @@ func (r *WorkspaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 		c.Reason == reasonRenewFailed {
 		keyErr = errRenewFailed
 	} else if bound && wantKey(ws) && ws.Status.KeyHash != "" {
+		// The timer uses the models of the key, also for a pod template that is not valid (#631).
+		now := r.now()
 		res.RequeueAfter = sooner(max(time.Second, r.untilRenew(ws.Status.KeyHash)),
-			r.Models.untilRetire(ws.Spec.Gateway.ModelList(), r.now()))
+			r.Models.untilRetire(r.retireModels(ws, now), now))
 	}
 	// The controller does not watch the pods. Thus it reads the pod again until it is gone.
 	if releasingQuarantine(ws) && (res.RequeueAfter == 0 || res.RequeueAfter > podGoneRecheck) {

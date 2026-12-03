@@ -56,6 +56,8 @@ type tkGateway struct {
 	specs   []gateway.KeySpec
 	missing bool
 	late    bool
+	// atCreate runs at each CreateKey, so a test can move the clock.
+	atCreate func()
 }
 
 func (g *tkGateway) add(op string) {
@@ -65,6 +67,9 @@ func (g *tkGateway) add(op string) {
 }
 
 func (g *tkGateway) CreateKey(_ context.Context, s gateway.KeySpec) error {
+	if g.atCreate != nil {
+		g.atCreate()
+	}
 	g.add(opCreate)
 	g.mu.Lock()
 	defer g.mu.Unlock()

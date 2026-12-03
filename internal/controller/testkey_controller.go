@@ -334,7 +334,14 @@ func (r *TestKeyReconciler) issue(ctx context.Context, key *corev1beta1.TestKey,
 		}
 		return ctrl.Result{}, err
 	}
-	permitted, _, _ := r.Models.Check(key.Namespace, models, r.now())
+	// The check and the timer use one time value, so the timer is never zero for a model that the
+	// check permits (#631). A model can retire after the refusal check. With no permitted model,
+	// the revoke blocks the key, because the gateway reads an empty models list as each model.
+	now := r.now()
+	permitted, _, _ := r.Models.Check(key.Namespace, models, now)
+	if len(permitted) == 0 {
+		return r.revoke(ctx, key)
+	}
 	if r.Models.mustSend(key.Status.KeyHash, models, permitted) {
 		if err := r.Gateway.SetKeyModels(ctx, value, permitted); err != nil {
 			return ctrl.Result{}, err
@@ -344,7 +351,7 @@ func (r *TestKeyReconciler) issue(ctx context.Context, key *corev1beta1.TestKey,
 			"models", permitted)
 	}
 	err = r.setActive(ctx, key, metav1.ConditionTrue, reasonIssued, "The gateway key is active.")
-	return ctrl.Result{RequeueAfter: sooner(remaining, r.Models.untilRetire(permitted, r.now()))}, err
+	return ctrl.Result{RequeueAfter: sooner(remaining, r.Models.untilRetire(permitted, now))}, err
 }
 
 // createSlot makes the slot Secret with a new key value. The create is atomic, so a second

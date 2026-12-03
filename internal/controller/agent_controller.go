@@ -594,8 +594,9 @@ func (r *AgentReconciler) narrowKey(ctx context.Context, a *corev1beta1.Agent) (
 	if r.Models == nil {
 		return ctrl.Result{}, false, nil
 	}
-	// The spec can change after the key exists. Thus the check uses the models of the key, from
-	// the run Secret, and a change of the spec cannot add a model to the key.
+	// The spec and the annotations of the run Secret can change after the key exists, and a
+	// namespace user can change them. Thus the check uses the models of the gateway key, and a
+	// change cannot add a model to the key (#632).
 	s := &corev1.Secret{}
 	found, err := r.getOwned(ctx, a, s)
 	key := string(s.Data[keyField])
@@ -605,17 +606,12 @@ func (r *AgentReconciler) narrowKey(ctx context.Context, a *corev1beta1.Agent) (
 	case err != nil:
 		return ctrl.Result{}, true, err
 	}
-	models := keyModels(s)
-	if _, ok := s.Annotations[modelsAnnotation]; !ok {
-		// A run Secret from before the annotation has only the first model of the key. The
-		// gateway has the full list.
-		if models, err = r.Gateway.KeyModels(ctx, key); err != nil {
-			return ctrl.Result{}, true, agentGatewayError("KeyModels", err)
-		}
-		if len(models) == 0 {
-			// The gateway reads an empty list as each model. Koodam does not make such a key.
-			return ctrl.Result{}, true, errors.New("the gateway key of the run has no model list")
-		}
+	models, err := r.Models.keyModels(ctx, r.Gateway, a.Status.KeyHash, key)
+	switch {
+	case errors.Is(err, errNoKeyModels):
+		return ctrl.Result{}, true, errors.New("the gateway key of the run has no model list")
+	case err != nil:
+		return ctrl.Result{}, true, agentGatewayError("KeyModels", err)
 	}
 	now := r.now()
 	permitted, reason, _ := r.Models.Check(a.Namespace, models, now)
@@ -625,9 +621,12 @@ func (r *AgentReconciler) narrowKey(ctx context.Context, a *corev1beta1.Agent) (
 	}
 	if r.Models.mustSend(a.Status.KeyHash, models, permitted) {
 		if err := r.Gateway.SetKeyModels(ctx, key, permitted); err != nil {
+			// The gateway can have the old list or the new list. The next reconcile reads it again.
+			r.Models.forgetKey(a.Status.KeyHash)
 			return ctrl.Result{}, true, agentGatewayError("SetKeyModels", err)
 		}
 		r.Models.setSent(a.Status.KeyHash, permitted)
+		r.Models.setKeyModels(a.Status.KeyHash, permitted)
 		logf.FromContext(ctx).Info("Removed the refused models from the run key", "keyAlias", a.Status.KeyAlias,
 			"reason", reason, "models", permitted)
 	}
@@ -662,8 +661,8 @@ func keyMetadata(a *corev1beta1.Agent) map[string]string {
 	return md
 }
 
-// secret has the env for the harnesses.
-// The spec can change after the key exists, so the annotation keeps the models of the key.
+// secret has the env for the harnesses. The annotation shows the models of the new key. A
+// namespace user can change it, so the controller does not use it for a policy decision.
 func (r *AgentReconciler) secret(a *corev1beta1.Agent, key string) *corev1.Secret {
 	s := &corev1.Secret{ObjectMeta: runMeta(a), Immutable: new(true),
 		StringData: gatewayEnv(r.GatewayURL, a.Spec.ModelList()[0], key)}
@@ -1002,6 +1001,7 @@ func (r *AgentReconciler) revoke(ctx context.Context, a *corev1beta1.Agent) erro
 		if err := r.Gateway.BlockKey(ctx, a.Status.KeyHash); err != nil {
 			return agentGatewayError("BlockKey", err)
 		}
+		r.Models.forgetKey(a.Status.KeyHash)
 	}
 	reason := "Revoked"
 	c := meta.FindStatusCondition(a.Status.Conditions, condRevoked)

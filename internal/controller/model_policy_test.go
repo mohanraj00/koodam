@@ -69,6 +69,15 @@ func modelPolicy(t interface {
 	return p
 }
 
+// invalidWorkspaceTemplate gives a Workspace pod template that is not valid: its volume has the
+// name of a volume of the controller.
+func invalidWorkspaceTemplate() *corev1beta1.PodTemplate {
+	return &corev1beta1.PodTemplate{Spec: corev1.PodSpec{
+		Volumes: []corev1.Volume{{Name: "globals", VolumeSource: corev1.VolumeSource{
+			EmptyDir: &corev1.EmptyDirVolumeSource{}}}},
+	}}
+}
+
 // retiring gives a registry entry of the model with the retirement time at.
 func retiring(model string, at time.Time) ModelEntry {
 	return ModelEntry{Model: model, Version: "v/" + model, RetireAfter: &at}
@@ -119,8 +128,9 @@ func TestModelPolicyCheck(t *testing.T) {
 	if d := p.untilRetire([]string{mFree, mSmall}, before); d != time.Hour {
 		t.Errorf("the time until the retirement is %v", d)
 	}
-	if d := p.untilRetire([]string{mSmall}, modelRetire); d != 0 {
-		t.Errorf("a retired model gives the requeue %v", d)
+	// A list with a retired model is a key that the controller did not narrow yet (#631).
+	if d := p.untilRetire([]string{mFree, mSmall}, modelRetire); d != retireDue {
+		t.Errorf("a retired model gives the requeue %v, want %v", d, retireDue)
 	}
 	ab, b := []string{"a", "b"}, []string{"b"}
 	if p.mustSend("h", ab, ab) || !p.mustSend("h", ab, b) {
@@ -129,6 +139,14 @@ func TestModelPolicyCheck(t *testing.T) {
 	p.setSent("h", b)
 	if p.mustSend("h", ab, b) || !p.mustSend("other", ab, b) {
 		t.Error("mustSend is true for a list that the key has")
+	}
+	p.setKeyModels("h", b)
+	if got, ok := p.knownKeyModels("h"); !ok || !slices.Equal(got, b) {
+		t.Errorf("the key models are %v, %v", got, ok)
+	}
+	p.forgetKey("h")
+	if _, ok := p.knownKeyModels("h"); ok || !p.mustSend("h", ab, b) {
+		t.Error("forgetKey keeps the key")
 	}
 	var none *ModelPolicy
 	if permitted, reason, _ := none.Check("team-b", ab, modelRetire); !slices.Equal(permitted, ab) || reason != "" ||
@@ -141,8 +159,9 @@ func TestModelPolicyCheck(t *testing.T) {
 type modelGateway struct {
 	created, renewed, set [][]string
 	blocked               int
-	// keyModels is the answer of KeyModels.
+	// keyModels is the answer of KeyModels, and reads counts the KeyModels calls.
 	keyModels []string
+	reads     int
 }
 
 func specModels(s gateway.KeySpec) []string { return append([]string{s.Model}, s.Models...) }
@@ -162,7 +181,10 @@ func (g *modelGateway) SetKeyModels(_ context.Context, _ string, models []string
 	return nil
 }
 
-func (g *modelGateway) KeyModels(context.Context, string) ([]string, error) { return g.keyModels, nil }
+func (g *modelGateway) KeyModels(context.Context, string) ([]string, error) {
+	g.reads++
+	return g.keyModels, nil
+}
 
 func (g *modelGateway) BlockKey(context.Context, string) error { g.blocked++; return nil }
 
@@ -201,7 +223,7 @@ func TestAgentKeyAtRetirement(t *testing.T) {
 	a := ingAgent()
 	a.Spec.Model, a.Spec.Models = "", []string{mSmall, mBig}
 	secret := ingEnroll(t, a, corev1beta1.AgentRunning)
-	c, g := ingWorld(t, a, secret, ingJob(a)), &modelGateway{}
+	c, g := ingWorld(t, a, secret, ingJob(a)), &modelGateway{keyModels: []string{mSmall, mBig}}
 	now := modelRetire.Add(-time.Minute)
 	r := &AgentReconciler{Client: c, Scheme: c.Scheme(), APIReader: c, Gateway: g, GatewayURL: testGatewayURL,
 		Grace: time.Minute, Now: func() time.Time { return now },
@@ -228,13 +250,13 @@ func TestAgentKeyAtRetirement(t *testing.T) {
 }
 
 // A change of the spec after the key exists does not add a model to the key: the narrowing uses
-// the models of the run Secret.
+// the models of the gateway key.
 func TestAgentSpecChangeAddsNoModel(t *testing.T) {
 	a := ingAgent()
 	a.Spec.Model, a.Spec.Models = "", []string{mSmall, mBig}
 	secret := ingEnroll(t, a, corev1beta1.AgentRunning)
 	a.Spec.Models = []string{mSmall, mFree}
-	c, g := ingWorld(t, a, secret, ingJob(a)), &modelGateway{}
+	c, g := ingWorld(t, a, secret, ingJob(a)), &modelGateway{keyModels: []string{mSmall, mBig}}
 	r := &AgentReconciler{Client: c, Scheme: c.Scheme(), APIReader: c, Gateway: g, GatewayURL: testGatewayURL,
 		Grace: time.Minute, Now: func() time.Time { return modelRetire },
 		Models: modelPolicy(t, onlyIn(mSmall, "other"))}
@@ -258,6 +280,32 @@ func TestAgentOldSecretUsesGatewayModels(t *testing.T) {
 	ingReconcile(t, r)
 	if len(g.set) != 1 || !slices.Equal(g.set[0], []string{mSmall}) {
 		t.Fatalf("the key got %v, want [%s]", g.set, mSmall)
+	}
+}
+
+// A namespace user can change the models annotation of the run Secret. The narrowing uses the
+// models of the gateway key, so a changed annotation adds no model to the key, and an annotation
+// that is not valid does not hide a model of the key (#632).
+func TestAgentKeyModelsIgnoreTheAnnotation(t *testing.T) {
+	for name, annotation := range map[string]string{
+		"a wider list": `["` + mSmall + `","` + mFree + `"]`,
+		"not JSON":     `[`,
+	} {
+		a := ingAgent()
+		a.Spec.Model, a.Spec.Models = "", []string{mSmall, mBig}
+		secret := ingEnroll(t, a, corev1beta1.AgentRunning)
+		secret.Annotations[modelsAnnotation] = annotation
+		c, g := ingWorld(t, a, secret, ingJob(a)), &modelGateway{keyModels: []string{mSmall, mBig}}
+		r := &AgentReconciler{Client: c, Scheme: c.Scheme(), APIReader: c, Gateway: g, GatewayURL: testGatewayURL,
+			Grace: time.Minute, Now: func() time.Time { return modelRetire },
+			Models: modelPolicy(t, retiring(mSmall, modelRetire))}
+		for range 2 {
+			ingReconcile(t, r)
+		}
+		if len(g.set) != 1 || !slices.Equal(g.set[0], []string{mBig}) || g.reads != 1 ||
+			ingLive(t, c).Status.Phase != corev1beta1.AgentRunning {
+			t.Errorf("%s: the key got %v after %d gateway reads, want [%s] after 1", name, g.set, g.reads, mBig)
+		}
 	}
 }
 
@@ -478,15 +526,45 @@ var _ = Describe("Model registry", func() {
 			Expect(meta.FindStatusCondition(ws.Status.Conditions, condGatewayKey).Reason).To(Equal(reasonModelRetired))
 		})
 
+		It("times the retirement with the models of the kept key for a pod template that is not valid", func() {
+			rec.Models = modelPolicy(GinkgoT(), retiring(mSmall, modelRetire))
+			Expect(mustReconcile().RequeueAfter).To(Equal(time.Minute))
+			ws := workspace()
+			ws.Spec.Gateway.Models = []string{mBig}
+			ws.Spec.PodTemplate = invalidWorkspaceTemplate()
+			Expect(k8sClient.Update(ctx, ws)).To(Succeed())
+			// The kept key has the retiring model, also if the rejected spec does not have it.
+			Expect(mustReconcile().RequeueAfter).To(Equal(time.Minute))
+			Expect(workspace().Status.KeyHash).NotTo(BeEmpty())
+		})
+
+		It("reads the models of the kept key from the gateway, not from the Secret annotation", func() {
+			rec.Models = modelPolicy(GinkgoT(), retiring(mSmall, modelRetire))
+			mustReconcile()
+			ws := workspace()
+			ws.Spec.PodTemplate = invalidWorkspaceTemplate()
+			Expect(k8sClient.Update(ctx, ws)).To(Succeed())
+			secret := &corev1.Secret{}
+			Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: name.Namespace, Name: gatewaySecretName(ws)},
+				secret)).To(Succeed())
+			secret.Annotations[modelsAnnotation] = `["` + mBig + `"]`
+			Expect(k8sClient.Update(ctx, secret)).To(Succeed())
+			// A new registry has no models in memory, as after a restart of the manager.
+			rec.Models = modelPolicy(GinkgoT(), retiring(mSmall, modelRetire))
+			now = modelRetire
+			mustReconcile()
+			ws = workspace()
+			Expect(gw.order).To(ContainElement(opBlock))
+			Expect(ws.Status.KeyHash).To(BeEmpty())
+			Expect(meta.FindStatusCondition(ws.Status.Conditions, condGatewayKey).Reason).To(Equal(reasonModelRetired))
+		})
+
 		It("revokes the live key of a Workspace with a pod template that is not valid at the retirement", func() {
 			rec.Models = modelPolicy(GinkgoT(), retiring(mSmall, modelRetire))
 			mustReconcile()
 			ws := workspace()
 			Expect(ws.Status.KeyHash).NotTo(BeEmpty())
-			ws.Spec.PodTemplate = &corev1beta1.PodTemplate{Spec: corev1.PodSpec{
-				Volumes: []corev1.Volume{{Name: "globals", VolumeSource: corev1.VolumeSource{
-					EmptyDir: &corev1.EmptyDirVolumeSource{}}}},
-			}}
+			ws.Spec.PodTemplate = invalidWorkspaceTemplate()
 			Expect(k8sClient.Update(ctx, ws)).To(Succeed())
 			mustReconcile()
 			Expect(gw.order).NotTo(ContainElement(opBlock))
@@ -570,6 +648,16 @@ var _ = Describe("Model registry", func() {
 			Entry("not permitted", onlyIn(mSmall, "other"), reasonModelNotPermitted),
 			Entry("retired", retiring(mSmall, modelRetire), reasonModelRetired),
 		)
+
+		It("revokes a new key if no model is permitted at the check after the create", func() {
+			rec.Models = modelPolicy(GinkgoT(), retiring(mSmall, modelRetire), retiring(mBig, modelRetire))
+			// The models retire between the refusal check and the check after the create.
+			gw.atCreate = func() { now = modelRetire }
+			reconcileKey()
+			Expect(count(opModels)).To(Equal(0))
+			Expect(count(opBlock)).To(Equal(1))
+			Expect(active().Reason).To(Equal(reasonTKBlocked))
+		})
 
 		It("removes the retired model from the live key, and revokes it with none", func() {
 			rec.Models = modelPolicy(GinkgoT(), retiring(mSmall, modelRetire), retiring(mBig, modelRetire.Add(time.Hour)))
