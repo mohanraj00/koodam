@@ -362,3 +362,39 @@ func TestNewServerRefusals(t *testing.T) {
 		}
 	}
 }
+
+// An error of a request or a read has no password, user name or token of the address.
+func TestErrorsHaveNoSecret(t *testing.T) {
+	f := newFixture(t)
+	noSecret := func(name string, err error) {
+		t.Helper()
+		if err == nil || strings.Contains(err.Error(), "secret") {
+			t.Errorf("%s: error = %v, want an error with no secret", name, err)
+		}
+	}
+	it := Item{Model: "m", Version: "v", Digest: digestOf(f.small), Size: int64(len(f.small)), Format: "gguf",
+		License: "MIT"}
+	out := filepath.Join(t.TempDir(), "model.gguf")
+	ctx := context.Background()
+
+	// The request fails: no server listens on the address.
+	closed := httptest.NewServer(http.NotFoundHandler())
+	closed.Close()
+	down := strings.Replace(closed.URL, "http://", "http://user:secret@", 1) + "/files?token=secret"
+	_, err := f.client.Manifest(ctx, down, "team-a")
+	noSecret("manifest request", err)
+	noSecret("file request", f.client.Fetch(ctx, down, it, out))
+
+	// The read fails: the server closes the connection before the end of the body.
+	short := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Length", "1000")
+		_, _ = w.Write([]byte("short"))
+	}))
+	defer short.Close()
+	cut := strings.Replace(short.URL, "http://", "http://user:secret@", 1) + "/files?token=secret"
+	_, err = f.client.Manifest(ctx, cut, "team-a")
+	noSecret("manifest read", err)
+	err = f.client.Fetch(ctx, cut, it, out)
+	wantReason(t, err, ReasonDownloadFailed)
+	noSecret("file read", err)
+}

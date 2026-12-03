@@ -55,10 +55,12 @@ func modelFetchCmd() *cobra.Command {
 			if ns == "" {
 				return errors.New("the namespace is necessary: give -n")
 			}
-			for _, u := range []string{server, mirror} {
-				if p, err := url.Parse(u); u != "" && (err != nil || (p.Scheme != "https" && p.Scheme != "http") ||
-					p.Host == "") {
-					return fmt.Errorf("%q is not an http or https address", u)
+			// The errors give the flag name and not the address, because the address can have a
+			// password or a token.
+			for _, f := range [][2]string{{"--server", server}, {"--mirror", mirror}} {
+				p, err := url.Parse(f[1])
+				if f[1] != "" && (err != nil || (p.Scheme != "https" && p.Scheme != "http") || p.Host == "") {
+					return fmt.Errorf("%s is not an http or https address", f[0])
 				}
 			}
 			pub, err := loadPublicKey(keyFile)

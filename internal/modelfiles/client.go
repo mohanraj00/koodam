@@ -21,6 +21,7 @@ import (
 	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"io"
 	"net/http"
 	"net/url"
@@ -48,6 +49,18 @@ func (c Client) now() time.Time {
 	return c.Now()
 }
 
+// cause gives the text of err with no request URL. A *url.Error has the URL, and the URL can
+// have a user name, a password or a token, so cause gives only the error in it.
+func cause(err error) string {
+	for {
+		var ue *url.Error
+		if !errors.As(err, &ue) {
+			return err.Error()
+		}
+		err = ue.Err
+	}
+}
+
 func (c Client) get(ctx context.Context, u string) (*http.Response, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
@@ -55,7 +68,7 @@ func (c Client) get(ctx context.Context, u string) (*http.Response, error) {
 	}
 	resp, err := c.HTTP.Do(req)
 	if err != nil {
-		return nil, checkError(ReasonDownloadFailed, "the request failed: %v", err)
+		return nil, checkError(ReasonDownloadFailed, "the request failed: %s", cause(err))
 	}
 	if resp.StatusCode != http.StatusOK {
 		_ = resp.Body.Close()
@@ -73,7 +86,7 @@ func (c Client) Manifest(ctx context.Context, server, namespace string) (Manifes
 	defer func() { _ = resp.Body.Close() }()
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxManifest+1))
 	if err != nil {
-		return Manifest{}, checkError(ReasonDownloadFailed, "the manifest read failed: %v", err)
+		return Manifest{}, checkError(ReasonDownloadFailed, "the manifest read failed: %s", cause(err))
 	}
 	if len(data) > maxManifest {
 		return Manifest{}, checkError(ReasonManifestInvalid, "the manifest is larger than %d bytes", maxManifest)
@@ -108,7 +121,7 @@ func (c Client) Fetch(ctx context.Context, base string, it Item, out string) (er
 	h := sha256.New()
 	n, err := io.Copy(io.MultiWriter(tmp, h), io.LimitReader(resp.Body, it.Size+1))
 	if err != nil {
-		return checkError(ReasonDownloadFailed, "the file read failed after %d bytes: %v", n, err)
+		return checkError(ReasonDownloadFailed, "the file read failed after %d bytes: %s", n, cause(err))
 	}
 	if n != it.Size {
 		return checkError(ReasonSizeMismatch, "the file size is not %d bytes", it.Size)

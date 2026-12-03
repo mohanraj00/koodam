@@ -107,7 +107,7 @@ func TestModelFetch(t *testing.T) {
 }
 
 func TestModelFetchRefusals(t *testing.T) {
-	const pk, sv = "--public-key", "--server"
+	const pk, sv, notHTTP = "--public-key", "--server", "--server is not an http"
 	server, keyFile, _ := modelServer(t)
 	out := filepath.Join(t.TempDir(), "small.gguf")
 	other, _, _ := ed25519.GenerateKey(nil)
@@ -121,8 +121,15 @@ func TestModelFetchRefusals(t *testing.T) {
 		args []string
 		want string
 	}{
-		"no namespace":    {[]string{sv, server, pk, keyFile}, "the namespace is necessary"},
-		"bad server":      {[]string{"-n", testNS, sv, "file:///etc", pk, keyFile}, "not an http"},
+		"no namespace": {[]string{sv, server, pk, keyFile}, "the namespace is necessary"},
+		"bad server":   {[]string{"-n", testNS, sv, "file:///etc", pk, keyFile}, notHTTP},
+		"secret server": {[]string{"-n", testNS, sv, "ftp://user:secret@files.example/?token=secret", pk, keyFile},
+			notHTTP},
+		"no host": {[]string{"-n", testNS, sv, "https://user:secret@", pk, keyFile}, notHTTP},
+		"secret mirror": {[]string{"-n", testNS, sv, server, "--mirror", "file://user:secret@x/?token=secret", pk,
+			keyFile}, "--mirror is not an http"},
+		"mirror down": {[]string{"-n", testNS, sv, server, "--mirror", "http://user:secret@127.0.0.1:1/?token=secret",
+			pk, keyFile}, "download_failed: "},
 		"no key file":     {[]string{"-n", testNS, sv, server, pk, out}, "--public-key is not readable"},
 		"wrong signature": {[]string{"-n", testNS, sv, server, pk, otherFile}, "signature_invalid: "},
 		"unknown model":   {[]string{"-n", testNS, sv, server, pk, keyFile}, "model_not_found: "},
@@ -131,8 +138,9 @@ func TestModelFetchRefusals(t *testing.T) {
 		if name == "unknown model" {
 			args[2] = "other"
 		}
-		if _, err := run(t, nil, args...); err == nil || !strings.Contains(err.Error(), tc.want) {
-			t.Errorf("%s: error = %v, want %q", name, err, tc.want)
+		if _, err := run(t, nil, args...); err == nil || !strings.Contains(err.Error(), tc.want) ||
+			strings.Contains(err.Error(), "secret") {
+			t.Errorf("%s: error = %v, want %q with no secret", name, err, tc.want)
 		}
 	}
 	if _, err := os.Stat(out); !os.IsNotExist(err) {
