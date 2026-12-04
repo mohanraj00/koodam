@@ -20,6 +20,7 @@ import (
 	"context"
 	"encoding/json"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -86,6 +87,35 @@ func retiring(model string, at time.Time) ModelEntry {
 // onlyIn gives a registry entry of the model that only the namespace ns can use.
 func onlyIn(model, ns string) ModelEntry {
 	return ModelEntry{Model: model, Version: "v/" + model, Namespaces: []string{ns}}
+}
+
+// The registry accepts a valid download key, and refuses a download key that is not valid. The
+// download key does not change the refusals of the controller.
+func TestModelPolicyDownload(t *testing.T) {
+	const digest = `"sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"`
+	good := `{"digest":` + digest + `,"size":2147483648,"format":"gguf","license":"Apache-2.0"}`
+	p, err := LoadModelPolicy([]byte(`[{"model":"m","version":"v/m","namespaces":["` + mTeam +
+		`"],"download":` + good + `}]`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, reason, _ := p.Check("other", []string{"m"}, modelRetire); reason != reasonModelNotPermitted {
+		t.Fatalf("reason = %q, want %s", reason, reasonModelNotPermitted)
+	}
+	for name, d := range map[string]string{
+		"no digest":     `{"size":1,"format":"gguf","license":"MIT"}`,
+		"upper digest":  strings.Replace(good, "abcdef\"", "ABCDEF\"", 1),
+		"zero size":     strings.Replace(good, "2147483648", "0", 1),
+		"string size":   strings.Replace(good, "2147483648", `"2Gi"`, 1),
+		"no format":     strings.Replace(good, `,"format":"gguf"`, "", 1),
+		"bad license":   strings.Replace(good, "Apache-2.0", "Apache 2.0", 1),
+		"unknown field": strings.Replace(good, `"size"`, `"url":"https://x","size"`, 1),
+		"not a map":     `"https://x"`,
+	} {
+		if _, err := LoadModelPolicy([]byte(`[{"model":"m","version":"v/m","download":` + d + `}]`)); err == nil {
+			t.Errorf("the registry with a download key with %s is accepted", name)
+		}
+	}
 }
 
 func TestModelPolicyCheck(t *testing.T) {

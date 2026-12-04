@@ -28,6 +28,7 @@ import (
 	"time"
 
 	"github.com/mohanraj00/koodam/internal/gateway"
+	"github.com/mohanraj00/koodam/internal/modelfiles"
 )
 
 // The condition reasons of a model refusal (docs/gateway.md).
@@ -52,6 +53,9 @@ type ModelEntry struct {
 	Namespaces []string `json:"namespaces,omitempty"`
 	// RetireAfter is the time from which no key can use the model.
 	RetireAfter *time.Time `json:"retireAfter,omitempty"`
+	// Download is the downloadable file of the model. The controller only checks it. The model
+	// file server serves it.
+	Download *modelfiles.Download `json:"download,omitempty"`
 }
 
 // ModelPolicy is the model registry of the install. A nil ModelPolicy permits each model. A model
@@ -83,6 +87,11 @@ func LoadModelPolicy(data []byte) (*ModelPolicy, error) {
 			return nil, errors.New("the model registry has an entry with no model or no version")
 		case e.Namespaces != nil && len(e.Namespaces) == 0:
 			return nil, fmt.Errorf("the model registry entry %q has an empty namespaces list", e.Model)
+		}
+		if e.Download != nil {
+			if err := e.Download.Valid(); err != nil {
+				return nil, fmt.Errorf("the model registry entry %q: %w", e.Model, err)
+			}
 		}
 		if _, ok := p.entries[e.Model]; ok {
 			return nil, fmt.Errorf("the model registry has the model %q more than one time", e.Model)

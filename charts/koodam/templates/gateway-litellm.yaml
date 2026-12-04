@@ -1,7 +1,7 @@
 {{- /*
 koodam.litellmRoutes sorts gateway.bundled.litellm.modelList by the zone of the install. It gives
 back a JSON object. "in" has the items for the route list, without the Koodam keys "zone",
-"version", "namespaces" and "retireAfter". "out" has the model names that only items of a different
+"version", "namespaces", "retireAfter" and "download". "out" has the model names that only items of a different
 zone have. The model name of the enabled mock route is not in "out". "registry" has the registry
 entries of the items in "in" (koodam.registryEntry). An item with no zone is in each zone. An
 install with no zone makes no zone check, so each item is in its route list.
@@ -27,12 +27,12 @@ install with no zone makes no zone check, so each item is in its route list.
 {{- $z = $m.zone -}}
 {{- end -}}
 {{- if or (not $zone) (not $z) (eq $z $zone) -}}
-{{- $in = append $in (omit $m "zone" "version" "namespaces" "retireAfter") -}}
+{{- $in = append $in (omit $m "zone" "version" "namespaces" "retireAfter" "download") -}}
 {{- $inNames = append $inNames $m.model_name -}}
 {{- /* A model name maps to one version: each item of the name has the same registry keys. */ -}}
 {{- if kindIs "string" $m.model_name -}}
 {{- if and (hasKey $entries $m.model_name) (ne (get $entries $m.model_name) $entry) -}}
-{{- fail (printf "%s: the items of the model name %s must have the same version, namespaces and retireAfter." $item $m.model_name) -}}
+{{- fail (printf "%s: the items of the model name %s must have the same version, namespaces, retireAfter and download." $item $m.model_name) -}}
 {{- end -}}
 {{- if and (not (hasKey $entries $m.model_name)) (ne $entry "{}") -}}
 {{- $registry = append $registry ($entry | fromJson) -}}

@@ -83,6 +83,12 @@ For `koodam logs` and `run --wait`, you need `get` on jobs, `list` on pods and `
 
 `--proxy-namespace` is the namespace of the proxy pods (default `koodam-system`). Your account needs `list` on `pods` and `get` on `pods/log` in that namespace. The command replaces each control character from the log with `?`. [Traced egress](traced-egress.md) tells how to turn on the proxy.
 
+## Model files
+
+| Command | Description |
+|---|---|
+| `koodam model fetch MODEL --server URL --public-key FILE --out FILE` | Get the signed manifest of the namespace, and download the file of the model. The command checks the manifest signature, the size and the digest. It changes `--out` only after each check passes. If a check fails, it gives a typed reason, for example `digest_mismatch`. `--mirror URL` downloads the file from `URL/sha256/<hex digest>`. See [Downloadable model files](gateway.md#downloadable-model-files). |
+
 ## Other
 
 | Command | Description |

@@ -230,8 +230,12 @@ connects in the pod network namespace. These connections work with an empty `ssh
 | `gateway.agentUrl` | empty | The gateway address for the agent pods. If empty, the pods use `gateway.url`. |
 | `gateway.masterKeySecret.name`, `.key` | `koodam-gateway`, `master-key` | The Secret with the master key. |
 | `gateway.bundled.litellm.image` | `ghcr.io/berriai/litellm-database:v1.104.2@sha256:5a9ff0fd7177372f2ccd8949cb121f67e281f4d13d026af51f9c096c0626f50a` | The LiteLLM image. |
-| `gateway.models` | `[]` | The model registry of an existing gateway: `model_name`, `version`, `namespaces` and `retireAfter`. See [The model registry](../../docs/gateway.md#the-model-registry). |
-| `gateway.bundled.litellm.modelList` | `[]` | The LiteLLM `model_list`. An item can have the registry keys `version`, `namespaces` and `retireAfter`. |
+| `gateway.models` | `[]` | The model registry of an existing gateway: `model_name`, `version`, `namespaces`, `retireAfter` and `download`. See [The model registry](../../docs/gateway.md#the-model-registry). |
+| `gateway.bundled.litellm.modelList` | `[]` | The LiteLLM `model_list`. An item can have the registry keys `version`, `namespaces`, `retireAfter` and `download`. |
+| `modelFiles.enabled` | `false` | Serve the files of the registry items with a `download` key, and a signed manifest for each namespace. See [Downloadable model files](../../docs/gateway.md#downloadable-model-files). |
+| `modelFiles.signingKeySecret.name`, `.key` | empty, `signing-key.pem` | The Secret with the Ed25519 signing key, PKCS #8 PEM. You make it. |
+| `modelFiles.volume` | `{}` | The volume with each file at `sha256/<hex digest>`. |
+| `modelFiles.manifestValidity` | `24h` | The longest validity of a manifest, from `1s` to `720h`. |
 | `gateway.bundled.litellm.extraEnvFromSecrets` | `[]` | The env variables for the upstream keys. Each item has `name`, `secretName` and `secretKey`. |
 | `gateway.bundled.litellm.batchWriteSeconds` | `1` | The LiteLLM `proxy_batch_write_at`. |
 | `gateway.bundled.mock.enabled` | `false` | Add the mock model `mock-1`. |
