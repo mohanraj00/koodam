@@ -199,7 +199,7 @@ The client gets the manifest and the file, and it changes the output file only a
 koodam model fetch small-local -n team-a --server https://models.example --public-key public.pem --out small.gguf
 ```
 
-With `--mirror <address>`, the client downloads the file from `<address>/sha256/<hex digest>`, and it still checks the manifest of the server. If a check fails, the client keeps the old file and gives one of these reasons:
+With `--mirror <address>`, the client downloads the file from `<address>/sha256/<hex digest>`, and it still checks the manifest of the server. The client adds each route to the path of the `--server` or `--mirror` address and keeps the query of that address, for example `?token=<value>`. If a check fails, the client keeps the old file and gives one of these reasons:
 
 | Reason | Cause |
 | --- | --- |

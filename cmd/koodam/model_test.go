@@ -34,9 +34,17 @@ import (
 	"github.com/mohanraj00/koodam/internal/modelfiles"
 )
 
+const mirrorFlag = "--mirror"
+
 // modelServer starts a model file server with one file for the namespace of the tests. It gives
 // back the server URL, the path of a PEM file with the public key and the file bytes.
 func modelServer(t *testing.T) (string, string, []byte) {
+	t.Helper()
+	return modelServerWith(t, func(h http.Handler) http.Handler { return h })
+}
+
+// modelServerWith is modelServer, with wrap around the handler of the server.
+func modelServerWith(t *testing.T, wrap func(http.Handler) http.Handler) (string, string, []byte) {
 	t.Helper()
 	pub, key, err := ed25519.GenerateKey(nil)
 	if err != nil {
@@ -66,7 +74,7 @@ func modelServer(t *testing.T) (string, string, []byte) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv := httptest.NewServer(h)
+	srv := httptest.NewServer(wrap(h))
 	t.Cleanup(srv.Close)
 	der, err := x509.MarshalPKIXPublicKey(pub)
 	if err != nil {
@@ -97,12 +105,40 @@ func TestModelFetch(t *testing.T) {
 	}))
 	defer mirror.Close()
 	_, err = run(t, nil, "model", "fetch", "small-local", "-n", testNS, "--server", server,
-		"--mirror", mirror.URL, "--public-key", keyFile, "--out", out)
+		mirrorFlag, mirror.URL, "--public-key", keyFile, "--out", out)
 	if err == nil || !strings.HasPrefix(err.Error(), "digest_mismatch: ") {
 		t.Fatalf("error = %v, want digest_mismatch", err)
 	}
 	if b, _ := os.ReadFile(out); string(b) != string(body) {
 		t.Fatalf("the old file changed to %q", b)
+	}
+}
+
+// An address that uses a query for authentication serves the manifest and the file, with --server
+// only and with --mirror.
+func TestModelFetchAddressQuery(t *testing.T) {
+	server, keyFile, body := modelServerWith(t, func(h http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Query().Get("token") != "t-1" {
+				http.Error(w, "no token", http.StatusForbidden)
+				return
+			}
+			h.ServeHTTP(w, r)
+		})
+	})
+	for name, extra := range map[string][]string{
+		"server": nil,
+		"mirror": {mirrorFlag, server + modelfiles.FilesPath + "/?token=t-1"},
+	} {
+		out := filepath.Join(t.TempDir(), "small.gguf")
+		args := append([]string{"model", "fetch", "small-local", "-n", testNS, "--server", server + "?token=t-1",
+			"--public-key", keyFile, "--out", out}, extra...)
+		if got, err := run(t, nil, args...); err != nil {
+			t.Fatalf("%s: fetch failed: %v\n%s", name, err, got)
+		}
+		if b, _ := os.ReadFile(out); string(b) != string(body) {
+			t.Fatalf("%s: the file is %q", name, b)
+		}
 	}
 }
 
@@ -126,9 +162,9 @@ func TestModelFetchRefusals(t *testing.T) {
 		"secret server": {[]string{"-n", testNS, sv, "ftp://user:secret@files.example/?token=secret", pk, keyFile},
 			notHTTP},
 		"no host": {[]string{"-n", testNS, sv, "https://user:secret@", pk, keyFile}, notHTTP},
-		"secret mirror": {[]string{"-n", testNS, sv, server, "--mirror", "file://user:secret@x/?token=secret", pk,
+		"secret mirror": {[]string{"-n", testNS, sv, server, mirrorFlag, "file://user:secret@x/?token=secret", pk,
 			keyFile}, "--mirror is not an http"},
-		"mirror down": {[]string{"-n", testNS, sv, server, "--mirror", "http://user:secret@127.0.0.1:1/?token=secret",
+		"mirror down": {[]string{"-n", testNS, sv, server, mirrorFlag, "http://user:secret@127.0.0.1:1/?token=secret",
 			pk, keyFile}, "download_failed: "},
 		"no key file":     {[]string{"-n", testNS, sv, server, pk, out}, "--public-key is not readable"},
 		"wrong signature": {[]string{"-n", testNS, sv, server, pk, otherFile}, "signature_invalid: "},

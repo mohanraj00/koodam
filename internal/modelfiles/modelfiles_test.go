@@ -398,3 +398,59 @@ func TestErrorsHaveNoSecret(t *testing.T) {
 	wantReason(t, err, ReasonDownloadFailed)
 	noSecret("file read", err)
 }
+
+func TestJoinURL(t *testing.T) {
+	for base, want := range map[string]string{
+		"https://files.example":                     "https://files.example/v1/files/sha256/ab",
+		"https://files.example/":                    "https://files.example/v1/files/sha256/ab",
+		"https://files.example/mirror/?token=a%2Fb": "https://files.example/mirror/v1/files/sha256/ab?token=a%2Fb",
+		"https://u:p@files.example/m?token=t#frag":  "https://u:p@files.example/m/v1/files/sha256/ab?token=t",
+	} {
+		got, err := JoinURL(base, FilesPath, "sha256", "ab")
+		if err != nil || got != want {
+			t.Errorf("JoinURL(%q) = %q, %v, want %q", base, got, err, want)
+		}
+	}
+	_, err := JoinURL("https://user:secret@files.example/\x7f?token=secret", "manifest")
+	wantReason(t, err, ReasonDownloadFailed)
+	if strings.Contains(err.Error(), "secret") {
+		t.Fatalf("error = %v, want an error with no secret", err)
+	}
+}
+
+// tokenGate serves h only to a request with the query token=t-1, as an address that uses a query
+// for authentication does.
+func tokenGate(h http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("token") != "t-1" {
+			http.Error(w, "no token", http.StatusForbidden)
+			return
+		}
+		h.ServeHTTP(w, r)
+	})
+}
+
+// The client keeps the query of the server address and of the file address.
+func TestAddressQuery(t *testing.T) {
+	f := newFixture(t)
+	gate := httptest.NewServer(tokenGate(f.srv.Config.Handler))
+	defer gate.Close()
+	ctx := context.Background()
+	m, err := f.client.Manifest(ctx, gate.URL+"/?token=t-1", "team-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	it, err := m.Find("small-local", f.now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := filepath.Join(t.TempDir(), "model.gguf")
+	if err := f.client.Fetch(ctx, gate.URL+FilesPath+"?token=t-1", it, out); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(out); !bytes.Equal(b, f.small) {
+		t.Fatalf("the file is %q", b)
+	}
+	_, err = f.client.Manifest(ctx, gate.URL, "team-a")
+	wantReason(t, err, ReasonDownloadFailed)
+}

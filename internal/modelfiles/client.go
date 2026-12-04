@@ -27,7 +27,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"strings"
 	"time"
 )
 
@@ -61,6 +60,19 @@ func cause(err error) string {
 	}
 }
 
+// JoinURL adds the route to the path of the base address. It keeps the scheme, the user
+// information, the host and the query of base, and it removes the fragment. The route is an
+// escaped path. If base is not a valid address, the error does not give the address, because the
+// address can have a password or a token.
+func JoinURL(base string, route ...string) (string, error) {
+	u, err := url.Parse(base)
+	if err != nil {
+		return "", checkError(ReasonDownloadFailed, "the address is not valid")
+	}
+	u.Fragment, u.RawFragment = "", ""
+	return u.JoinPath(route...).String(), nil
+}
+
 func (c Client) get(ctx context.Context, u string) (*http.Response, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
@@ -79,7 +91,11 @@ func (c Client) get(ctx context.Context, u string) (*http.Response, error) {
 
 // Manifest gets the signed manifest of the namespace from the server and verifies it.
 func (c Client) Manifest(ctx context.Context, server, namespace string) (Manifest, error) {
-	resp, err := c.get(ctx, strings.TrimRight(server, "/")+"/v1/namespaces/"+url.PathEscape(namespace)+"/manifest")
+	u, err := JoinURL(server, "v1", "namespaces", url.PathEscape(namespace), "manifest")
+	if err != nil {
+		return Manifest{}, err
+	}
+	resp, err := c.get(ctx, u)
 	if err != nil {
 		return Manifest{}, err
 	}
@@ -94,7 +110,7 @@ func (c Client) Manifest(ctx context.Context, server, namespace string) (Manifes
 	return Verify(c.PublicKey, data, namespace, c.now())
 }
 
-// Fetch downloads the file of the item from base + "/sha256/<hex digest>" to a temporary file
+// Fetch downloads the file of the item from the route "sha256/<hex digest>" of base to a temporary file
 // in the directory of out. It moves the file to out only if its size and its digest agree with
 // the item. If a check fails, it removes the temporary file, it does not change out, and it gives
 // a *CheckError.
@@ -103,7 +119,11 @@ func (c Client) Fetch(ctx context.Context, base string, it Item, out string) (er
 	if err := d.Valid(); err != nil {
 		return checkError(ReasonManifestInvalid, "%v", err)
 	}
-	resp, err := c.get(ctx, strings.TrimRight(base, "/")+"/sha256/"+d.hex())
+	u, err := JoinURL(base, "sha256", d.hex())
+	if err != nil {
+		return err
+	}
+	resp, err := c.get(ctx, u)
 	if err != nil {
 		return err
 	}
