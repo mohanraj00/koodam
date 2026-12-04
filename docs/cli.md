@@ -87,7 +87,7 @@ For `koodam logs` and `run --wait`, you need `get` on jobs, `list` on pods and `
 
 | Command | Description |
 |---|---|
-| `koodam model fetch MODEL --server URL --public-key FILE --out FILE` | Get the signed manifest of the namespace, and download the file of the model. The command checks the manifest signature, the size and the digest. It changes `--out` only after each check passes. If a check fails, it gives a typed reason, for example `digest_mismatch`. `--mirror URL` downloads the file from `URL/sha256/<hex digest>`. See [Downloadable model files](gateway.md#downloadable-model-files). |
+| `koodam model fetch MODEL --server URL --public-key FILE --out FILE` | Get the signed manifest of the namespace, and download the file of the model. The command checks the manifest signature, the size and the digest. It changes `--out` only after each check passes. If a check fails, it gives a typed reason, for example `digest_mismatch`. `--mirror URL` downloads the file from `URL/sha256/<hex digest>`. The command adds each route to the path of the address and keeps its query, for example `?token=<value>`. See [Downloadable model files](gateway.md#downloadable-model-files). |
 
 ## Other
 

@@ -25,7 +25,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -77,7 +76,9 @@ func modelFetchCmd() *cobra.Command {
 				return err
 			}
 			if mirror == "" {
-				mirror = strings.TrimRight(server, "/") + modelfiles.FilesPath
+				if mirror, err = modelfiles.JoinURL(server, modelfiles.FilesPath); err != nil {
+					return err
+				}
 			}
 			if err := c.Fetch(cmd.Context(), mirror, it, out); err != nil {
 				return err
