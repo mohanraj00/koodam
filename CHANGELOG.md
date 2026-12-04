@@ -2,19 +2,37 @@
 
 This file records the changes for each Koodam version. The newest version is first.
 
-## Unreleased
+## v0.7.3 (2026-12-03)
+
+v0.7.3 is a patch release of v0.7.2. The API stays `v1beta1`, and the storage version of each CRD does not change. [Upgrade notes for v0.7.3](#upgrade-notes-for-v073) lists the changes that need a step, and [docs/upgrade.md](docs/upgrade.md#upgrade-to-v073) has the steps.
+
+### Upgrade notes for v0.7.3
+
+- **The model registry keys.** The items of `gateway.bundled.litellm.modelList` and the new value `gateway.models` can have the registry keys `version`, `namespaces`, `retireAfter` and `download`. With no registry key, the chart renders the same objects as v0.7.2, apart from the version and the images. If a `modelList` item already has a key with one of these names, the chart now reads it as a registry key ([docs/upgrade.md](docs/upgrade.md#the-model-registry)).
+- **New condition reasons.** The controller can write `ModelNotPermitted` and `ModelRetired` for an Agent, a Workspace, a TestKey and an AppVersion. A client that reads the condition reasons must accept them ([docs/upgrade.md](docs/upgrade.md#the-model-registry)).
+- **The models of a live gateway key.** The controller reads the models of a live key from the gateway, not from the Secret annotation. After a start, it reads the gateway one time for each live key. If the gateway is not available, the reconcile of a running Agent tries again with a backoff ([docs/upgrade.md](docs/upgrade.md#the-models-of-a-live-gateway-key)).
+- **The model file server.** `modelFiles.enabled` is `false` by default. To enable it, make the signing key Secret and the files volume first ([docs/upgrade.md](docs/upgrade.md#the-model-file-server)).
+- **Workspace restart.** The default Workspace image and the harness installer image are the images of v0.7.3. Each running Workspace pod with no `spec.image` or with a harness starts again one time after the upgrade. The home PVC stays ([docs/upgrade.md](docs/upgrade.md#the-workspace-restart-of-v073)).
 
 ### Gateway
 
 - The model registry: the chart keys `version`, `namespaces` and `retireAfter` on the items of `gateway.bundled.litellm.modelList`, and `gateway.models` for an existing gateway. The controller refuses a key for a model that is not permitted in the namespace (`ModelNotPermitted`) or that is retired (`ModelRetired`), for an Agent, a Workspace, a TestKey and an AppVersion. At `retireAfter`, it removes the model from each live key ([#408](https://github.com/mohanraj00/koodam/issues/408)).
+- The controller reads the models of a live gateway key from the gateway, not from the `koodam.dev/gateway-models` annotation of the run Secret, which a namespace user can change. The model retirement timers use the models of the key, with one time value for each check ([#632](https://github.com/mohanraj00/koodam/issues/632), [#631](https://github.com/mohanraj00/koodam/issues/631)).
+- Downloadable model files: the registry key `download` (`digest`, `size`, `format`, `license`), the model file server `cmd/model-files` with a signed manifest for each namespace (`modelFiles.enabled`, default `false`), and the reference client `koodam model fetch`. The client checks the signature, the namespace, the expiry, the size and the SHA-256 digest, and gives a typed reason for each failed check ([#623](https://github.com/mohanraj00/koodam/issues/623)).
+- `koodam model fetch` keeps the query of the `--server` and `--mirror` addresses, for example `?token=<value>`, when it adds a route ([#635](https://github.com/mohanraj00/koodam/issues/635)).
 
 ### Operations page
 
 - The operations page uses the mugham UI kit v1.1.0. The embedded kit keeps the same 127 files, and 6 of them change. `mugham.pin.json` pins the new value of the release asset and of each file. The page does not use the actions, the offline queue or the thread of the kit, so no step of the kit upgrade applies. The pin steps of `internal/opspage/README.md` verify the build provenance attestation of the asset ([#637](https://github.com/mohanraj00/koodam/pull/637)).
 
+### Build and CI
+
+- The gate rerun workflow does not hold a runner for a gate run that is still in the queue. It skips a run that has not started, waits at most 180 seconds for a run in progress and 420 seconds in total, and runs one job for each PR. The file is a copy of `docs/gates-rerun.yml` of mohanraj00/.github ([#627](https://github.com/mohanraj00/koodam/pull/627)).
+
 ### Docs
 
-- Add the results of the Workspace session test on Civo for v0.7.1 in `docs/results/`, and a link to them in [docs/cloud-test.md](docs/cloud-test.md).
+- Add the results of the Workspace session test on Civo for v0.7.1 in `docs/results/`, and a link to them in [docs/cloud-test.md](docs/cloud-test.md) ([#629](https://github.com/mohanraj00/koodam/pull/629)).
+- Add T15 to [docs/threat-model.md](docs/threat-model.md): a client runs a changed or retired model file ([#623](https://github.com/mohanraj00/koodam/issues/623)).
 
 ## v0.7.2 (2026-12-01)
 
