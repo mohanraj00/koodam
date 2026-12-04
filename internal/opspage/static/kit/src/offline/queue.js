@@ -36,6 +36,8 @@ const NO_CONNECTION = 'Waiting for a connection.';
 const EARLIER = 'Waiting for an earlier action.';
 const NO_RECEIPT = 'No receipt came back.';
 const NOT_REMOVED = 'The device cannot remove the action. Try again.';
+const TOO_OLD = 'The action waited too long. The device did not send it.';
+const TOO_OLD_AFTER_TRY = 'The action waited too long. The device does not send it again.';
 const ISO_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
 // The result of a try that did not leave the device, because the queue closed first.
 const UNSENT = Symbol('unsent');
@@ -117,26 +119,71 @@ function validArguments(args) {
     || richTextErrors(value).length === 0);
 }
 
-// A deep copy of the typed edits of a request, or null.
-function editsOf(edits) {
-  if (!Array.isArray(edits) || edits.length > 400) return null;
-  const copy = [];
-  for (const edit of edits) {
-    if (!isPlain(edit)) return null;
-    const item = {};
-    for (const [name, value] of Object.entries(edit)) {
-      const fieldValue = name === 'old_value' || name === 'new_value';
-      if (isScalar(value)) item[name] = value;
-      else if (fieldValue && (isOrderedPair(value) || isTextList(value))) item[name] = copyValue(value);
-      else if (fieldValue && value?.component === 'rich-text') {
-        if (richTextErrors(value).length) return null;
-        item[name] = copyValue(value);
-      } else if (isPlain(value) && Object.values(value).every(isScalar)) item[name] = { ...value };
-      else return null;
+// The edit types of a typed field, and the keys of an edit (catalog/README.md, "Typed edits").
+const EDIT_TYPES = Object.freeze(['judgment', 'correction', 'override']);
+const EDIT_KEYS = Object.freeze(['field', 'type', 'old_value', 'new_value', 'actor', 'time']);
+const MAX_EDITS = 400;
+const MAX_EDITOR_ID = 128;
+
+export function isEditType(value) {
+  return EDIT_TYPES.includes(value);
+}
+
+const isFieldValue = (value) => isScalar(value) || isOrderedPair(value) || isTextList(value)
+  || (value?.component === 'rich-text' && richTextErrors(value).length === 0);
+
+// Give true if two values of a request hold the same data. The order of the keys of an object does not count.
+function sameData(first, second) {
+  if (first === second) return true;
+  if (first === null || second === null || typeof first !== 'object' || typeof second !== 'object'
+    || Array.isArray(first) !== Array.isArray(second)) return false;
+  const keys = Object.keys(first);
+  return keys.length === Object.keys(second).length
+    && keys.every((key) => Object.hasOwn(second, key) && sameData(first[key], second[key]));
+}
+
+// The one check of the typed edits of a request. The action path uses it for a new request. The queue uses it
+// for a request, for a stored record and before each try. An edit has the six keys of the catalog rules and no
+// other key. It names one argument of the request, one time, with an edit type, a person as the editor and a
+// time. Its new value is the value of that argument, and it is not the old value. Give '' or the first error.
+export function typedEditsError(edits, args) {
+  if (!Array.isArray(edits)) return 'edits: must be a list';
+  if (edits.length > MAX_EDITS) return `edits: more than ${MAX_EDITS} items`;
+  if (!isPlain(args)) return 'edits: the request has no arguments';
+  const seen = new Set();
+  for (let index = 0; index < edits.length; index += 1) {
+    const edit = edits[index];
+    const at = `edits[${index}]`;
+    if (!isPlain(edit)) return `${at}: must be an object`;
+    const keys = Object.keys(edit);
+    if (keys.length !== EDIT_KEYS.length || !EDIT_KEYS.every((key) => Object.hasOwn(edit, key))) {
+      return `${at}: must have only the keys ${EDIT_KEYS.join(', ')}`;
     }
-    copy.push(item);
+    const { field, type, old_value: old, new_value: next, actor, time } = edit;
+    if (typeof field !== 'string' || !Object.hasOwn(args, field)) return `${at}.field: must name an argument of the request`;
+    if (seen.has(field)) return `${at}.field: a field can have one edit only`;
+    seen.add(field);
+    if (!isEditType(type)) return `${at}.type: must be one of ${EDIT_TYPES.join(', ')}`;
+    // The limit counts characters, not UTF-16 code units, as the binding check of the action path does.
+    if (!isPlain(actor) || Object.keys(actor).length !== 2 || actor.type !== 'human'
+      || !shortText(actor.id, MAX_EDITOR_ID) || actor.id.length < 1) {
+      return `${at}.actor: must be a person: { type: human, id } with an id of 1 to ${MAX_EDITOR_ID} characters`;
+    }
+    if (typeof time !== 'string' || !ISO_TIME.test(time) || !Number.isFinite(Date.parse(time))) {
+      return `${at}.time: must be an ISO 8601 time in UTC`;
+    }
+    if (!isFieldValue(old)) return `${at}.old_value: must be a value that a request can send`;
+    if (!isFieldValue(next) || !sameData(next, args[field])) return `${at}.new_value: must be the value of the argument`;
+    if (sameData(old, next)) return `${at}: the new value must differ from the old value`;
   }
-  return copy;
+  return '';
+}
+
+// A deep copy of the typed edits of a request with these arguments, or null if an edit breaks a rule.
+function editsOf(edits, args) {
+  if (typedEditsError(edits, args)) return null;
+  return edits.map((edit) => ({ field: edit.field, type: edit.type, old_value: copyValue(edit.old_value),
+    new_value: copyValue(edit.new_value), actor: { type: edit.actor.type, id: edit.actor.id }, time: edit.time }));
 }
 
 // Check and copy a record before the first write and before adoption. A record with no version is a version 1 record.
@@ -151,7 +198,7 @@ function checkedRecord(record) {
   const secret = Object.keys(args).find((name) => CREDENTIAL.test(name));
   if (secret !== undefined) return { error: `The queue does not keep the argument ${secret.slice(0, 40)}. Its name looks like a credential.` };
   const hasEdits = Object.hasOwn(record, 'edits');
-  const edits = hasEdits ? editsOf(record.edits) : undefined;
+  const edits = hasEdits ? editsOf(record.edits, args) : undefined;
   if (edits === null) return { error: 'The edits are not valid.' };
   if (!isPrincipal(principal) || typeof owner !== 'string' || !ID.test(owner) || !isCount(order) || !isCount(tries)
     || typeof label !== 'string' || label.length < 1 || label.length > MAX_LABEL
@@ -240,6 +287,8 @@ export class ActionQueue {
   #name;
   #principal;
   #timeout;
+  #maxAge;
+  #retention;
   #online;
   #events;
   #locks;
@@ -272,13 +321,19 @@ export class ActionQueue {
   #reconnect = () => { this.flush(); };
   #disconnect = () => { this.#changed(); };
 
-  constructor({ send, principal, name = 'actions', store, timeout = TIMEOUT, online, events, locks, now } = {}) {
+  constructor({ send, principal, name = 'actions', store, timeout = TIMEOUT, maxAge, retention, online, events, locks, now } = {}) {
     if (typeof send !== 'function') throw new TypeError('send: a function is necessary');
     // The application names the person whose credentials the send function uses. An application with no sign-in
     // gives one fixed text.
     if (!isPrincipal(principal)) throw new TypeError('principal: a text of 1 to 128 characters is necessary');
     if (typeof name !== 'string' || !NAME.test(name)) throw new TypeError('name: 1 to 64 characters of a-z, 0-9, - and _');
     if (!(Number.isFinite(timeout) && timeout > 0)) throw new TypeError('timeout: a number of milliseconds above 0');
+    // With no age limit, the queue sends an action of each age, as before (#235).
+    if (maxAge !== undefined && !(Number.isFinite(maxAge) && maxAge > 0)) throw new TypeError('maxAge: a number of milliseconds above 0');
+    // With no retention time, the queue removes no record, as before (#265).
+    if (retention !== undefined && !(Number.isFinite(retention) && retention > 0)) throw new TypeError('retention: a number of milliseconds above 0');
+    // A person must be able to see an action that was too old before its record goes.
+    if (retention !== undefined && maxAge !== undefined && !(retention > maxAge)) throw new TypeError('retention: a number of milliseconds above maxAge');
     this.#send = send;
     this.#principal = principal;
     this.#name = name;
@@ -287,6 +342,8 @@ export class ActionQueue {
       if (typeof this.#store?.[method] !== 'function') throw new TypeError(`store: the method ${method} is necessary`);
     }
     this.#timeout = timeout;
+    this.#maxAge = maxAge;
+    this.#retention = retention;
     this.#online = online ?? (() => globalThis.navigator?.onLine !== false);
     this.#events = events === undefined ? (typeof globalThis.addEventListener === 'function' ? globalThis : null) : events;
     this.#locks = locks === undefined ? (globalThis.navigator?.locks ?? null) : locks;
@@ -649,8 +706,12 @@ export class ActionQueue {
     const take = async () => {
       const held = this.#locks ? new Set(((await this.#locks.query()).held ?? []).map((lock) => lock.name)) : null;
       // The oldest records come first, so the queue takes them first if it has no room for all of them.
-      const entries = await this.#readStored();
+      let entries = await this.#readStored();
       if (this.#closed) return;
+      if (this.#retention !== undefined) {
+        entries = await this.#removeOld(entries, held);
+        if (this.#closed) return;
+      }
       const stored = this.#readRecords(entries);
       for (const record of stored) {
         if (this.#closed) break;
@@ -674,12 +735,63 @@ export class ActionQueue {
     await this.#withStoreLock(take);
   }
 
+  // Removes each record that is older than the retention time, also a record of a different principal
+  // (docs/decisions/0012-queue-retention.md). The removal sends nothing and shows nothing. Returns the entries
+  // that stay in the store.
+  async #removeOld(entries, held) {
+    const kept = [];
+    for (const entry of entries) {
+      if (this.#closed || !(await this.#removeIfOld(entry, held))) kept.push(entry);
+    }
+    return kept;
+  }
+
+  async #removeIfOld({ key, record }, held) {
+    const queued = record !== null && typeof record === 'object' ? record.queued : undefined;
+    // A record with no valid queue time has no known age. If the device clock went back, the record is not old.
+    if (typeof queued !== 'string' || !ISO_TIME.test(queued) || !(this.#now() - Date.parse(queued) > this.#retention)) return false;
+    const mine = this.#isMine(record);
+    if (mine && record.owner === this.#owner) {
+      // This queue holds the record. Only a rejection goes: a person had the retention time to read it.
+      const own = this.#find(record.key);
+      if (own?.state !== 'rejected') return false;
+      try {
+        await this.#store.remove(own.key);
+      } catch {
+        // The record and its entry stay. The next flush tries again.
+        return false;
+      }
+      this.#list = this.#list.filter((item) => item !== own);
+      this.#gone.add(own.key);
+      this.#changed();
+      return true;
+    }
+    // The record of a live queue of a different page stays.
+    if (held?.has(`mugham-queue:${this.#name}:${record.owner}`)) return false;
+    // A pending action of this person stays. The queue takes it, and the age limit decides if it goes out.
+    if (mine && key === record.key && record.state !== 'rejected' && checkedRecord(record).record) return false;
+    try {
+      await this.#store.remove(key);
+    } catch {
+      // The record stays. The next flush tries again.
+      return false;
+    }
+    return true;
+  }
+
   // One pass: sends each action in order until the queue is empty, the device is offline or a try gets no receipt.
   async #pass() {
     try {
       await this.#adopt();
     } catch {
       // The store cannot give its records now. The pass sends the records in memory.
+    }
+    // An action that is older than the age limit shows that it does not go out, also while the device is offline.
+    for (const record of [...this.#list]) {
+      if (this.#closed) return;
+      // A cancel or a clear can remove a record while this loop waits for the store.
+      if (!this.#list.includes(record)) continue;
+      if (record.state !== 'rejected' && !this.#leaving.has(record.key) && this.#tooOld(record)) await this.#expire(record);
     }
     while (!this.#closed && this.#online()) {
       const record = this.#list.find((item) => item.state !== 'rejected');
@@ -693,6 +805,11 @@ export class ActionQueue {
         this.#blocked = true;
         return;
       }
+      // An action can get too old while the pass sends the actions before it.
+      if (this.#tooOld(record)) {
+        await this.#expire(record);
+        continue;
+      }
       const before = record.state;
       record.tries += 1;
       record.state = 'sent';
@@ -701,11 +818,19 @@ export class ActionQueue {
       this.#changed();
       // The store knows about the try before the request leaves the device.
       await this.#keep(record);
+      // The store write takes time, and the page can sleep in that time. The queue checks the age again just
+      // before the request leaves the device. The action did not go out, so the try does not count.
+      if (this.#tooOld(record)) {
+        record.tries -= 1;
+        record.state = before;
+        await this.#expire(record);
+        continue;
+      }
       // Keep the link schemes that passed the check when the queue took the record.
-      const edits = record.edits ? editsOf(record.edits) : undefined;
+      const edits = record.edits ? editsOf(record.edits, record.arguments) : undefined;
       const request = Object.freeze({ id: crypto.randomUUID(), key: record.key, tool: record.tool,
         arguments: copyArgs(record.arguments), ...(edits ? { edits: Object.freeze(edits) } : {}) });
-      const receipt = edits === null || !validArguments(record.arguments) ? null : await this.#try(request);
+      const receipt = edits === null || !validArguments(record.arguments) ? null : await this.#try(request, record.queued);
       if (receipt === UNSENT) {
         // The queue closed before the request left the device, for example at a sign-out. The record stays for
         // its principal as it was before this try.
@@ -721,27 +846,49 @@ export class ActionQueue {
         this.#changed();
         return;
       }
-      const waiter = this.#waiters.get(record.key);
-      // Only an element that is in the page now can show a rejection. A call of perform with no element has none.
-      const shows = Boolean(waiter?.element) && waiter.element.isConnected !== false;
-      this.#waiters.delete(record.key);
-      const removal = receipt.ok || shows ? this.#drop(record) : null;
-      if (!removal) {
-        // The page has no element for this action. The rejection stays until a person dismisses it.
-        record.state = 'rejected';
-        record.message = receipt.message || REJECTED;
-        await this.#keep(record);
-      }
-      // The caller knows the id of its request. The queue has already checked its transport id.
-      if (waiter) waiter.resolve(Object.freeze({ ...receipt, id: waiter.id }));
-      this.#changed({ key: record.key, receipt });
-      if (removal) await removal;
+      await this.#settle(record, receipt);
     }
   }
 
+  // Ends an action with its receipt. The caller gets the receipt. The record leaves the queue, or it stays as a
+  // rejection that no element shows.
+  async #settle(record, receipt) {
+    const waiter = this.#waiters.get(record.key);
+    // Only an element that is in the page now can show a rejection. A call of perform with no element has none.
+    const shows = Boolean(waiter?.element) && waiter.element.isConnected !== false;
+    this.#waiters.delete(record.key);
+    const removal = receipt.ok || shows ? this.#drop(record) : null;
+    if (!removal) {
+      // The page has no element for this action. The rejection stays until a person dismisses it.
+      record.state = 'rejected';
+      record.message = receipt.message || REJECTED;
+      await this.#keep(record);
+      // A clear can remove the record while this write waits. Then the write must not bring the record back.
+      if (!this.#list.includes(record)) await this.#store.remove(record.key).catch(() => {});
+    }
+    // The caller knows the id of its request. The queue has already checked its transport id.
+    if (waiter) waiter.resolve(Object.freeze({ ...receipt, id: waiter.id }));
+    this.#changed({ key: record.key, receipt });
+    if (removal) await removal;
+  }
+
+  // The age is the time of the device clock since the action came into the queue. If the clock went back, the
+  // queue cannot know the age, and the action is not too old.
+  #tooOld(record) {
+    return this.#maxAge !== undefined && this.#now() - Date.parse(record.queued) > this.#maxAge;
+  }
+
+  // Refuses an action that is too old. The queue does not send it. After a try with no receipt, the service
+  // possibly did the action, so the message is different.
+  #expire(record) {
+    this.#stuck.delete(record.key);
+    return this.#settle(record, refusal(record.tries ? TOO_OLD_AFTER_TRY : TOO_OLD));
+  }
+
   // One try. The result is a receipt, null if no valid receipt came back in the time limit, or UNSENT if the
-  // queue closed before the request left the device.
-  async #try(request) {
+  // queue closed before the request left the device. The send function gets the queue time of the action, so
+  // that the service can refuse an action that is too old for it.
+  async #try(request, queued) {
     const control = new AbortController();
     let timer;
     // The queue reads its closed state in the same task as the call of the send function. After a close, the
@@ -749,7 +896,7 @@ export class ActionQueue {
     if (this.#closed) return UNSENT;
     let answer;
     try {
-      answer = Promise.resolve(this.#send(request, { signal: control.signal, principal: this.#principal }));
+      answer = Promise.resolve(this.#send(request, { signal: control.signal, principal: this.#principal, queued }));
     } catch {
       return null;
     }
@@ -761,7 +908,11 @@ export class ActionQueue {
         const receipt = receiptOf(value, request);
         if (!receipt) return null;
         const { ok, message = '', reference = '' } = receipt;
-        return Object.freeze({ id: request.id, key: request.key, ok, message, reference });
+        // Keep the checked service name and reason code, so that the element can show which service refused
+        // and why (#243). A receipt with no service or no code gets no such key.
+        const source = Object.fromEntries(['service', 'code'].filter((name) => Object.hasOwn(receipt, name))
+          .map((name) => [name, receipt[name]]));
+        return Object.freeze({ id: request.id, key: request.key, ok, message, reference, ...source });
       }
       control.abort();
       return null;

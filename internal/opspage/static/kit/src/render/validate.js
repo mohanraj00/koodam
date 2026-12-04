@@ -43,6 +43,21 @@ const length = (text, limit = Infinity) => {
   }
   return count;
 };
+// The validator keeps 100 errors at most, and then one error with the root path that says that it stopped.
+// It adds the errors one at a time. Thus a fill with very many errors cannot go over the argument limit of the
+// engine (#238). Each conformance case has fewer errors, so its errors stay the same as in tools/catalog.py.
+const MAX_CHECK_ERRORS = 100;
+const STOPPED = `more than ${MAX_CHECK_ERRORS} errors, and the validator stopped`;
+const ERRORS_FULL = `(fill): ${STOPPED}`;
+const full = (errors) => errors.length > 0 && errors[errors.length - 1] === ERRORS_FULL;
+
+function append(errors, more) {
+  for (const error of more) {
+    if (full(errors)) break;
+    errors.push(error === ERRORS_FULL || errors.length >= MAX_CHECK_ERRORS ? ERRORS_FULL : error);
+  }
+  return errors;
+}
 
 function isObject(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -110,7 +125,9 @@ export function schemaErrors(value, schema, root = schema, path = '', label = '(
     if (own(schema, 'maxItems') && value.length > schema.maxItems) return [...errors, `${at}: more than ${schema.maxItems} items`];
     if (schema.uniqueItems && new Set(value.map(canonical)).size !== value.length) errors.push(`${at}: the items are not unique`);
     if (own(schema, 'items')) {
-      value.forEach((item, index) => errors.push(...schemaErrors(item, schema.items, root, `${path}[${index}]`, label)));
+      for (let index = 0; index < value.length && !full(errors); index += 1) {
+        append(errors, schemaErrors(value[index], schema.items, root, `${path}[${index}]`, label));
+      }
     }
   }
   if (isObject(value)) {
@@ -136,9 +153,10 @@ export function schemaErrors(value, schema, root = schema, path = '', label = '(
           errors.push(`${child}: the key name ${error.split(': ').slice(1).join(': ')}`);
         }
       }
-      if (own(properties, key)) errors.push(...schemaErrors(value[key], properties[key], root, child, label));
+      if (full(errors)) break;
+      if (own(properties, key)) append(errors, schemaErrors(value[key], properties[key], root, child, label));
       else if (schema.additionalProperties === false) errors.push(path ? `${path}: unknown key ${shown(key)}` : `${shown(key)}: unknown key`);
-      else if (isObject(schema.additionalProperties)) errors.push(...schemaErrors(value[key], schema.additionalProperties, root, child, label));
+      else if (isObject(schema.additionalProperties)) append(errors, schemaErrors(value[key], schema.additionalProperties, root, child, label));
     }
   }
   return errors;
@@ -168,7 +186,7 @@ function reaches(catalog, start, goal) {
     if (name === goal) return true;
     if (seen.has(name) || !own(catalog, name)) continue;
     seen.add(name);
-    todo.push(...references(catalog[name]).map(([, target]) => target));
+    for (const [, target] of references(catalog[name])) todo.push(target);
   }
   return false;
 }
@@ -177,6 +195,7 @@ function reaches(catalog, start, goal) {
 // component name to a valid contract. Each component field must name a contract in catalog.
 export function contractErrors(contract, catalog) {
   const errors = schemaErrors(contract, CONTRACT_SCHEMA, CONTRACT_SCHEMA, '', '(contract)');
+  if (full(errors)) errors[errors.length - 1] = `(contract): ${STOPPED}`;
   if (errors.length) return errors;
   const partNames = new Set();
   (contract.parts ?? []).forEach(({ name }, index) => {
@@ -304,8 +323,8 @@ function valueErrors(value, field, path, catalog, depth) {
       if (value.length < (field.min_items ?? 0)) return [`${path}: fewer than ${field.min_items} items`];
       if (value.length > field.max_items) return [`${path}: more than ${field.max_items} items`];
       const errors = [];
-      for (let index = 0; index < value.length; index += 1) {
-        errors.push(...valueErrors(own(value, index) ? value[index] : undefined, field.items, `${path}[${index}]`, catalog, depth));
+      for (let index = 0; index < value.length && !full(errors); index += 1) {
+        append(errors, valueErrors(own(value, index) ? value[index] : undefined, field.items, `${path}[${index}]`, catalog, depth));
       }
       if (!errors.length && field.unique_items && new Set(value.map(canonical)).size !== value.length) {
         errors.push(`${path}: the items are not unique`);
@@ -372,11 +391,13 @@ function dataErrors(data, fields, prefix, catalog, depth) {
   if (keys.length > max) return [`${prefix.slice(0, -1)}: more than ${max} keys`];
   const errors = [];
   for (const key of keys) {
-    if (!own(fields, key)) errors.push(`${prefix}${shown(key)}: the contract does not declare this field`);
+    if (full(errors)) break;
+    if (!own(fields, key)) append(errors, [`${prefix}${shown(key)}: the contract does not declare this field`]);
   }
   for (const [key, field] of Object.entries(fields)) {
-    if (own(data, key)) errors.push(...valueErrors(data[key], field, prefix + key, catalog, depth));
-    else if (field.required) errors.push(`${prefix}${key}: a required field is missing`);
+    if (full(errors)) break;
+    if (own(data, key)) append(errors, valueErrors(data[key], field, prefix + key, catalog, depth));
+    else if (field.required) append(errors, [`${prefix}${key}: a required field is missing`]);
   }
   return errors;
 }
@@ -416,7 +437,7 @@ export function fillErrors(fill, catalog, path = '', depth = 0) {
   const errors = dataErrors(data, contract.data, prefix + 'data.', catalog, depth);
   if (!errors.length && fill.component === 'range-field' && contract.data.value?.type === 'number-or-pair'
     && [data.minimum, data.maximum, data.step].every(Number.isFinite) && own(data, 'value')) {
-    errors.push(...rangeErrors(data, prefix + 'data.'));
+    append(errors, rangeErrors(data, prefix + 'data.'));
   }
   if (!errors.length && fill.component === 'select-field' && contract.data.choices?.items?.type === 'text' && Array.isArray(data.choices)) {
     if (data.choices.length === 0) errors.push(prefix + 'data.choices: give at least one choice');
@@ -425,10 +446,10 @@ export function fillErrors(fill, catalog, path = '', depth = 0) {
   }
   if (!errors.length && fill.component === 'multi-choice-field' && contract.data.value?.type === 'list'
     && Array.isArray(data.choices)) {
-    errors.push(...multiChoiceErrors(data, prefix + 'data.'));
+    append(errors, multiChoiceErrors(data, prefix + 'data.'));
   }
   if (!errors.length && ['date-range-field', 'time-field', 'date-time-field'].includes(fill.component)) {
-    errors.push(...dateAndTimeErrors(fill.component, data, prefix + 'data.'));
+    append(errors, dateAndTimeErrors(fill.component, data, prefix + 'data.'));
   }
   if (!errors.length && fill.component === 'breadcrumbs') {
     for (const [index, { href }] of data.items.entries()) {
@@ -473,7 +494,7 @@ export function fillErrors(fill, catalog, path = '', depth = 0) {
       if (!data[key].trim()) errors.push(prefix + `data.${key}: give text`);
     }
   }
-  return [...errors, ...slotErrors(fill, contract, prefix, depth)];
+  return append(errors, slotErrors(fill, contract, prefix, depth));
 }
 
 // Only the outer fill has slots. A nested fill takes the slots of its outer fill.
