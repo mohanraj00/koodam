@@ -1,6 +1,6 @@
 # The App ingress span contract (v1)
 
-Release: v0.7.2.
+Release: v0.7.3.
 
 The claim check container `koodam-claim` of an App pod writes 1 JSON line to its stdout for each request to the App. This line is an App ingress span. This page is the contract for the programs that read the spans, for example Nookku.
 

@@ -18,7 +18,7 @@ I run coding agents every day. On a laptop, each run needs a model key, a login 
 
 Koodam is for developers and platform teams that already run Kubernetes. A platform team controls the resources with RBAC, NetworkPolicy and GitOps. [CONSTITUTION.md](CONSTITUTION.md) has the purpose and the rules.
 
-The current release is v0.7.2. The API is `v1beta1`, and [docs/compatibility.md](docs/compatibility.md) has the promise. `v1alpha1` is served and deprecated. Status: beta.
+The current release is v0.7.3. The API is `v1beta1`, and [docs/compatibility.md](docs/compatibility.md) has the promise. `v1alpha1` is served and deprecated. Status: beta.
 
 ## Quickstart
 
@@ -43,7 +43,7 @@ This runs one Agent on a local kind cluster, from a clean checkout. The bundled 
 3. Install the release chart with the bundled gateway, and wait for it:
 
    ```sh
-   VERSION=0.7.2
+   VERSION=0.7.3
    helm install koodam oci://ghcr.io/mohanraj00/charts/koodam --version "$VERSION" \
      -n koodam-system -f charts/koodam/values-bundled.yaml --wait --timeout 10m
    ```

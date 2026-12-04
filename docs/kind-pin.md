@@ -1,6 +1,6 @@
 # Pin of kind in CI
 
-Release: v0.7.2.
+Release: v0.7.3.
 
 The jobs `E2E on kind` and `Upgrade test on kind` in `.github/workflows/ci.yml` use one pinned `kind` version and one pinned node image. The 2 jobs share the pin with the YAML anchor `&kind-pin`, which `E2E on kind` sets in its `env` block. The job `Upgrade test on kind` uses the alias `*kind-pin`. The job `samples` in `.github/workflows/release.yml` uses the same pins, and sets both in its own `env` block:
 

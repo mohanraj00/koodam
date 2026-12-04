@@ -1,13 +1,13 @@
 # Threat model
 
-Release: v0.7.2.
+Release: v0.7.3.
 
 This document gives the threats that Koodam controls. For each threat, it gives the control, the test that proves the control, and the risk that stays. [SECURITY.md](../SECURITY.md) tells you how to report a problem.
 
 | Item | Value |
 | --- | --- |
 | Owner | The maintainer |
-| Last review | 2026-12-01, for v0.7.2 |
+| Last review | 2026-12-03, for v0.7.3 |
 | Next review | Before each release tag, as step 6 of the [release checklist](release-checklist.md) |
 
 A test name in this document is a Go test function, or a Ginkgo `It` text in quotes. A test row that names an open PR gives a control that is not on `main` yet. When that PR merges, the next review changes the row to the test file on `main`.

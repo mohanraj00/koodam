@@ -2,6 +2,42 @@
 
 This page has the upgrade steps of each release. The newest release is first.
 
+## Upgrade to v0.7.3
+
+v0.7.3 is a patch release of v0.7.2. The API stays `v1beta1`. The storage version of each CRD does not change, and no CRD changes, so you do not run `hack/migrate-storage.sh` again. If you upgrade from a release before v0.7.2, first do the steps of [Upgrade to v0.7.2](#upgrade-to-v072).
+
+Run `helm upgrade` with the chart version `0.7.3`. Read the items below before the upgrade.
+
+### The model registry
+
+The items of `gateway.bundled.litellm.modelList` can have the new registry keys `version`, `namespaces`, `retireAfter` and `download`. For an existing gateway, the new value `gateway.models` gives the same keys. [gateway.md](gateway.md#the-model-registry) has the keys and the rules.
+
+- With no registry key, the chart renders the same objects as the chart of v0.7.2, apart from the version and the images. No step is necessary.
+- If a `modelList` item already has a key with one of these names, the chart now reads it as a registry key and removes it from the route list. Check your values before the upgrade.
+- The chart refuses a registry key that is not valid, for example `namespaces` with no `version`. [gateway.md](gateway.md#the-model-registry) lists each refusal.
+- With a registry key, the chart renders the ConfigMap `<fullname>-model-registry`, and the controller reads it. A change of the registry starts the controller again.
+
+The controller can write 2 new condition reasons: `ModelNotPermitted` and `ModelRetired`. A client that reads the condition reasons of an Agent, a Workspace, a TestKey or an AppVersion must accept them. [gateway.md](gateway.md#the-refusals) gives the result for each kind. At the `retireAfter` time of a model, the controller removes the model from each live key. If no model of a key stays, it revokes the key ([gateway.md](gateway.md#a-live-key-at-the-retirement-time)).
+
+### The models of a live gateway key
+
+The controller now reads the models of a live gateway key from the gateway, not from the `koodam.dev/gateway-models` annotation of the run Secret. After a start, the controller reads the models of each live key from the gateway one time. If the gateway is not available, the reconcile of a running Agent gives an error and tries again with a backoff. The end of a Job does not wait for this call.
+
+### The model file server
+
+The chart value `modelFiles.enabled` is `false` by default, and the upgrade adds no object for it. To serve the model files, do the steps of [gateway.md](gateway.md#downloadable-model-files) before you set `modelFiles.enabled: true`:
+
+1. Add a `download` key to each registry item that clients can download. The chart refuses `modelFiles.enabled: true` with no such item.
+2. Make the Ed25519 signing key and its Secret. Set `modelFiles.signingKeySecret.name`. The chart does not make or read the Secret.
+3. Put each file on a volume at `sha256/<hex digest>`, and set `modelFiles.volume`.
+4. Give the public key to the clients of `koodam model fetch`.
+
+The routes of the server have no caller check. If a file is not for each caller, put your own access control in front of the Service ([threat-model.md](threat-model.md#t15-a-client-runs-a-changed-or-retired-model-file)).
+
+### The Workspace restart of v0.7.3
+
+The default Workspace image and the harness installer image change to the images of v0.7.3. Thus each running Workspace pod with no `spec.image` or with a harness starts again one time after the upgrade. The home PVC stays. Close the open SSH sessions before the upgrade.
+
 ## Upgrade to v0.7.2
 
 v0.7.2 is a patch release of v0.7.1. The API stays `v1beta1`. The storage version of each CRD does not change, so you do not run `hack/migrate-storage.sh` again. If you upgrade from a release before v0.7.1, first do the steps of [Upgrade to v0.7.1](#upgrade-to-v071).

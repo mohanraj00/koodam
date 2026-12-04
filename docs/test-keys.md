@@ -1,6 +1,6 @@
 # Test keys
 
-Release: v0.7.2.
+Release: v0.7.3.
 
 A TestKey is one short-lived gateway key for one Nookku test in a Workspace. The controller makes the key, puts it in the Workspace pod and revokes it.
 
