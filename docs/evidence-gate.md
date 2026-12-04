@@ -1,6 +1,6 @@
 # Evidence gate
 
-Status: the gate of an AppVersion is built (#342). The pin is Nookku 1.0.0. [apps.md](apps.md) has the use. The seam test with the pinned release and the kind test are in `main` (#343). The approval source of a paused run is #190, #246 and #344. The approval source of a paused run is built: the offline verifier (#344), the API, the Agent controller and the binding of a decision to the run (#246). "Paused runs" has the design.
+Status: the gate of an AppVersion is built (#342). The pin is Nookku 1.1.0. [apps.md](apps.md) has the use. The seam test with the pinned release and the kind test are in `main` (#343). The approval source of a paused run is #190, #246 and #344. The approval source of a paused run is built: the offline verifier (#344), the API, the Agent controller and the binding of a decision to the run (#246). "Paused runs" has the design.
 
 An evidence gate holds a rollout, or a paused run, until the controller gets a valid evidence record. One gate design serves 2 sources:
 
@@ -20,7 +20,7 @@ The format is the gate run of Nookku SPEC.md section 7.15, with the seal of sect
 | `result.json` | The aggregate verdict, the subject, the reasons and the result of each test. | `v: 1` |
 | `seal.json` and its copy | The SHA-256 of each file of the gate folder. | `v: 1` |
 
-The build uses Nookku 1.0.0 (tag `v1.0.0`). This release has section 7.15 and the gate cases in `conformance/gate/`. Release 1.0.0 keeps the format version 1 of `result.json`, and the verify program does not read the tests. Release 1.0.0 refuses a gate file with the key `answer_key`.
+The build uses Nookku 1.1.0 (tag `v1.1.0`). This release has section 7.15 and the gate cases in `conformance/gate/`. Release 1.1.0 keeps the format version 1 of `result.json`, and the verify program does not read the tests. Release 1.1.0 adds the optional field `totals` to `result.json`, and the optional key `recorded` to the `replay` of a test. The verify program reads only `v`, `subject` and `verdict` of the result, so these fields do not change the gate. Release 1.1.0 refuses a gate file with the key `answer_key`.
 
 These facts of the Nookku format control the design:
 
@@ -212,7 +212,7 @@ The `from` and `until` dates of a decision are the date range of the approved re
 
 The seam test proves that Koodam reads the Nookku format of the pinned release.
 
-- **Pin.** `internal/evidence/nookku.pin` pins Nookku 1.0.0 by its version, by the SHA-256 of its wheel and by the commit of its tag. The seam job and the kind test read this file. To use a new release, change the 3 values together. Nookku has the Apache-2.0 licence.
+- **Pin.** `internal/evidence/nookku.pin` pins Nookku 1.1.0 by its version, by the SHA-256 of its wheel and by the commit of its tag. The seam job and the kind test read this file. To use a new release, change the 3 values together. Nookku has the Apache-2.0 licence.
 - **Report parser.** A Go unit test covers `pass`, `fail`, `inconclusive`, exit code 2 and an unknown exit code. It also covers a report that is not JSON, an unknown key, a verdict that does not agree with the exit code, and a wrong subject.
 - **Seam.** The CI job `seam` installs the pinned wheel. The program `pip` refuses a wheel with a different SHA-256. The job gets `conformance/gate/` of the pinned commit. The program `internal/evidence/testdata/seam_case.py` uses the record of each test in a case to make a sealed gate folder. The test `TestSeam` runs the fixed verify program on that folder and gives the report to the Go parser.
   The cases cover a `pass`, a `fail`, a missing test, a persona set with one failing persona, and a second message that passes or is late. They also cover a change to `result.json` after the seal and a subject that does not match.

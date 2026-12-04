@@ -3,6 +3,6 @@
 # 3 values together, and the plugin hashes of images/nookku/plugin.sha256 with them.
 # NOOKKU_VERSION is the release on PyPI. NOOKKU_WHEEL_SHA256 is the SHA-256 of its wheel.
 # NOOKKU_COMMIT is the commit of the tag v<version>, with the gate cases in conformance/gate/.
-NOOKKU_VERSION=1.0.0
-NOOKKU_WHEEL_SHA256=69f802a3ee51ce50627458316c0c42ab351cdf0563b0265dcd83282c34e0a94a
-NOOKKU_COMMIT=360e23cec5b6dc16be0dd972b2795c225fe3f6d7
+NOOKKU_VERSION=1.1.0
+NOOKKU_WHEEL_SHA256=9928f3423651d866a4ef9efb110a8f31a54f64594b164b76a2d5c1cec918bdb9
+NOOKKU_COMMIT=68056d48c1ca3f263cc782bb426f88e1c397a630
