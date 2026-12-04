@@ -4,7 +4,7 @@
 // try has a new request id. A pending action with no receipt has an exit: a retry or a cancel. It never shows done.
 // docs/contracts/offline-queue.md gives the rules.
 import actionButton from '../../catalog/action-button.json' with { type: 'json' };
-import { copyArgs, copyValue, isTextList, receiptOf } from '../offline/queue.js';
+import { copyArgs, copyValue, isEditType, isTextList, receiptOf, typedEditsError } from '../offline/queue.js';
 import { isOrderedPair, sameValue } from '../render/range.js';
 import { RICH_TEXT_SCHEMES, richTextValueErrors, sameRichTextValue } from '../render/rich-text.js';
 import { hasTimeZoneForm } from '../render/validate.js';
@@ -24,15 +24,13 @@ const ACTION_DISPLAYS = [...actionButton.data.display.values];
 // A confirm step has a message of 200 characters at most and a button label of 40 characters at most.
 const MAX_CONFIRM_MESSAGE = 200;
 const MAX_CONFIRM_LABEL = 40;
-// The edit types of a typed field (catalog/README.md, "Typed edits"). An actor id has 128 characters at most.
-const EDIT_TYPES = new Set(['judgment', 'correction', 'override']);
+// An actor id has 128 characters at most.
 const MAX_ACTOR_ID = 128;
 // The detail of a pending action: a try is in flight, the action waits for a connection, or a try got no receipt.
 const WAITS = Object.freeze({ sent: '', queued: 'Waiting for a connection.', stalled: 'No receipt came back.' });
 const CANCELED = 'Canceled. The request did not leave this device.';
 const CANCELED_UNKNOWN = 'Canceled. No receipt came back, so it is possible that the service did the action.';
 const UNCONFIRMED = 'The request did not leave this device. Confirm the action and try again.';
-const ISO_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
 
 // Returns true if the text has more than max characters. The loop stops at max + 1, so a very long text
 // does not make a copy of all its characters.
@@ -97,9 +95,8 @@ export function isActionValue(value) {
 
 export { copyValue as copyActionValue };
 
-export function isEditType(value) {
-  return EDIT_TYPES.has(value);
-}
+// The edit types of a typed field come from the shared check of typed edits (src/offline/queue.js).
+export { isEditType };
 
 function isKnownTimeZone(name) {
   if (!hasTimeZoneForm(name)) return false;
@@ -178,15 +175,14 @@ export function bindingErrors(binding) {
 // request and the actor from the binding, so an edit cannot name a different value or a different person.
 function editsOf(edits, binding, values) {
   if (!Array.isArray(edits)) return null;
-  const seen = new Set();
   const result = [];
   for (const edit of edits) {
     if (edit === null || typeof edit !== 'object' || Array.isArray(edit)) return null;
     if (!Object.keys(edit).every((key) => ['field', 'type', 'old_value', 'time'].includes(key))) return null;
     const { field, type, old_value: old, time } = edit;
-    if (!binding.typed.includes(field) || seen.has(field) || !Object.hasOwn(values, field)) return null;
+    if (!binding.typed.includes(field) || !Object.hasOwn(values, field)) return null;
     const next = values[field];
-    if (!isEditType(type) || sameValue(old, next)) return null;
+    if (sameValue(old, next)) return null;
     if (Array.isArray(old) || Array.isArray(next)) {
       const pair = isOrderedPair(old) && isOrderedPair(next);
       const texts = isTextList(old) && isTextList(next);
@@ -195,11 +191,11 @@ function editsOf(edits, binding, values) {
     } else if (old?.component === 'rich-text' || next?.component === 'rich-text') {
       if (richTextValueErrors(old, RICH_TEXT_SCHEMES).length || next?.component !== 'rich-text' || sameRichTextValue(old, next)) return null;
     } else if (!scalar(old)) return null;
-    if (typeof time !== 'string' || !ISO_TIME.test(time) || Number.isNaN(Date.parse(time))) return null;
-    seen.add(field);
     result.push(Object.freeze({ field, type, old_value: copyValue(old), new_value: next, actor: binding.editor, time }));
   }
-  return Object.freeze(result);
+  // The queue and the action path use one check of the full edits: the keys, the edit type, the editor, the
+  // time, one edit for each field, and a new value that is the value of the request.
+  return typedEditsError(result, values) ? null : Object.freeze(result);
 }
 
 export class ActionState {

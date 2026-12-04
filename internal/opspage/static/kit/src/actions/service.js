@@ -3,11 +3,32 @@
 // the URL and maps the HTTP response to a receipt.
 
 const MAX_SERVICE = 80;
-// A receipt body is small. A larger body is not a receipt.
 const MAX_BODY = 4096;
 
 const isPlain = (value) => value !== null && typeof value === 'object' && Object.getPrototypeOf(value) === Object.prototype;
 const isText = (value, max) => typeof value === 'string' && value.length >= 1 && [...value].length <= max;
+
+async function readBody(stream) {
+  const bytes = new Uint8Array(MAX_BODY);
+  const reader = stream.getReader();
+  let size = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) return new TextDecoder().decode(bytes.subarray(0, size));
+      if (!ArrayBuffer.isView(value) || Object.prototype.toString.call(value) !== '[object Uint8Array]'
+        || value.byteLength > MAX_BODY - size) {
+        // Refuse the body even if the transport cannot stop the read.
+        void reader.cancel().catch(() => {});
+        throw new TypeError('No receipt came back: the body is not valid.');
+      }
+      bytes.set(value, size);
+      size += value.byteLength;
+    }
+  } finally {
+    reader.releaseLock();
+  }
+}
 
 // Maps an HTTP response of a service to a receipt. These rules apply:
 // - A 2xx response with the JSON body { ok: true } gives a receipt with ok true.
@@ -17,14 +38,19 @@ const isText = (value, max) => typeof value === 'string' && value.length >= 1 &&
 // The service name comes from the binding, never from the body.
 export async function receiptFromResponse(response, service) {
   if (!isText(service, MAX_SERVICE)) throw new TypeError('The service name must be a text of 1 to 80 characters.');
-  if (!response || !Number.isInteger(response.status) || typeof response.text !== 'function') {
+  const stream = response?.body;
+  const hasStream = typeof stream?.getReader === 'function';
+  if (!response || !Number.isInteger(response.status) || (!hasStream && typeof response.text !== 'function')) {
     throw new TypeError('No receipt came back: the result is not an HTTP response.');
   }
   const { status } = response;
   const accepted = status >= 200 && status < 300;
   if (!accepted && !(status >= 400 && status < 500)) throw new TypeError(`No receipt came back: the status is ${status}.`);
-  const text = await response.text();
-  if (typeof text !== 'string' || text.length > MAX_BODY) throw new TypeError('No receipt came back: the body is not valid.');
+  const text = hasStream ? await readBody(stream) : await response.text();
+  // The limit counts UTF-8 bytes on each path.
+  if (typeof text !== 'string' || new TextEncoder().encode(text).byteLength > MAX_BODY) {
+    throw new TypeError('No receipt came back: the body is not valid.');
+  }
   const body = JSON.parse(text);
   if (!isPlain(body) || typeof body.ok !== 'boolean') throw new TypeError('No receipt came back: the body has no ok value.');
   if (body.ok && !accepted) throw new TypeError(`No receipt came back: the status ${status} does not agree with ok.`);
@@ -45,7 +71,7 @@ export async function receiptFromResponse(response, service) {
 // - service: the short name of the service, 1 to 80 characters. The kit shows it with a refusal.
 // - base: the absolute http or https URL of the service API.
 // - send(url, request): the transport of the application. It returns a promise of a Response, for example from
-//   fetch. It adds the credentials. If it throws, no receipt came back.
+//   fetch. It adds the credentials and prevents redirects. If it throws, no receipt came back.
 // - path(tool, args, request): the path of the request, relative to the base URL. The default is the tool name.
 export function serviceHandler({ service, base, send, path = (tool) => encodeURIComponent(tool) } = {}) {
   if (!isText(service, MAX_SERVICE)) throw new TypeError('The service name must be a text of 1 to 80 characters.');
@@ -63,12 +89,21 @@ export function serviceHandler({ service, base, send, path = (tool) => encodeURI
   root.hash = '';
   if (!root.pathname.endsWith('/')) root.pathname += '/';
   const prefix = root.href;
+  const isBelowBase = (url) => url.origin === root.origin && url.href.startsWith(prefix);
   return async (tool, args, id, request) => {
     const relative = path(tool, args, request);
     if (typeof relative !== 'string') throw new TypeError('The path must be a text.');
     const url = new URL(relative, prefix);
     // A path cannot leave the base URL, for example with another origin or with "../".
-    if (url.origin !== root.origin || !url.href.startsWith(prefix)) throw new TypeError('The path leaves the base URL.');
-    return receiptFromResponse(await send(url.href, request), service);
+    if (!isBelowBase(url)) throw new TypeError('The path leaves the base URL.');
+
+    const response = await send(url.href, request);
+    const finalUrl = response?.url;
+    if (finalUrl !== undefined && finalUrl !== '') {
+      if (!isBelowBase(new URL(finalUrl))) throw new TypeError('The response URL leaves the base URL.');
+    } else if (response?.redirected === true) {
+      throw new TypeError('The redirected response has no final URL.');
+    }
+    return receiptFromResponse(response, service);
   };
 }

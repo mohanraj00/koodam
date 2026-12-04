@@ -148,8 +148,10 @@ export function provenance(slots, authorLine) {
   if (citation) {
     const open = el('button', { type: 'button', part: 'open', 'aria-label': `Open source: ${citation.source}` }, 'Open source');
     open.addEventListener('click', () => openLocator(open, citation.locator));
+    // Show the URL that the button opens. Thus a host that is not ASCII shows in its ASCII form (#233).
+    const shown = safeLocator(citation.locator)?.href ?? citation.locator;
     parts.push(el('p', { class: 'muted', part: 'citation' }, `Source: ${citation.source}`),
-      el('p', { class: 'muted', part: 'locator' }, citation.locator), el('div', {}, open));
+      el('p', { class: 'muted', part: 'locator' }, shown), el('div', {}, open));
   }
   return el('div', { class: 'provenance', part: 'provenance' }, ...parts);
 }
@@ -165,15 +167,21 @@ function cardAuthorLine({ type, id, name }, messageActor) {
   return name ? ['Author: ', el('span', { class: 'author-name' }, name), ` (${identity})`] : [`Author: ${identity}`];
 }
 
-// The validator accepts only an https: locator with no user name. Check it again before the browser opens it.
-function openLocator(source, locator) {
+// The validator accepts only an https: locator with no user name. Check it again before the kit shows or opens it.
+// Give the parsed URL, or null if the locator does not parse or is not safe.
+function safeLocator(locator) {
   let url;
   try {
     url = new URL(locator);
   } catch {
-    return;
+    return null;
   }
-  if (url.protocol !== 'https:' || url.username || url.password) return;
+  return url.protocol === 'https:' && !url.username && !url.password ? url : null;
+}
+
+function openLocator(source, locator) {
+  const url = safeLocator(locator);
+  if (!url) return;
   const event = new CustomEvent('mu-open', { bubbles: true, composed: true, cancelable: true, detail: { locator: url.href } });
   if (source.dispatchEvent(event)) window.open(url.href, '_blank', 'noopener,noreferrer');
 }
