@@ -265,7 +265,7 @@ With `hostaddr`, libpq does not use the DNS, and it compares the certificate wit
 2. Add the objects of the new location: the Service, the EndpointSlice, the NetworkPolicy and the Secret.
 3. Add the new version with the same image and the new Secret. Move the weight to it.
 4. [Retire](apps.md#retire-a-version) the old version.
-5. Delete the NetworkPolicy and the Secret of the old location.
+5. Delete the egress NetworkPolicy and the Secret of the old location. Keep the ingress policy of a database in the cluster until you remove that database. Without the policy, other pods can connect to it.
 
 Koodam does not copy data. While the two versions have a weight, each version writes to its own database. Thus do not divide the weight between them if the App writes data.
 

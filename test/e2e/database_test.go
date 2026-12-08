@@ -337,11 +337,25 @@ exec docker-entrypoint.sh postgres -c ssl=on -c ssl_cert_file=/tmp/tls.crt -c ss
 		useRow(v2)
 		traced(v2)
 
+		By("closing the path to the database in the cluster after the move")
+		deletePolicy := func(ns, name string) {
+			_, err := utils.Run(exec.Command("kubectl", "delete", "networkpolicy", "-n", ns, name))
+			Expect(err).NotTo(HaveOccurred())
+		}
+		Expect(reach(app(v1), clusterDB)).To(Equal("open"))
+		deletePolicy(appNS, "library-to-db")
+		Eventually(func() string { return reach(app(v1), clusterDB) }, time.Minute, time.Second).Should(Equal("closed"))
+
+		// Without the ingress policy of the database, the control pod connects to each target again.
+		// Then only the egress policies of the App can cause a refusal.
 		By("opening no other port and no other peer")
-		for _, a := range []string{externalPort, externalPeer, clusterPort, clusterPeer} {
+		deletePolicy(dbNS, "library-db")
+		Eventually(func() string { return reach(control, clusterDB) }, time.Minute, time.Second).Should(Equal("open"))
+		for _, a := range []string{externalPort, externalPeer, clusterDB, clusterPort, clusterPeer} {
 			Expect(reach(control, a)).To(Equal("open"), "The control pod cannot connect to "+a)
 			Expect(reach(app(v2), a)).To(Equal("closed"), "The added policy opens "+a)
 		}
+		Expect(reach(app(v2), externalDB)).To(Equal("open"))
 
 		By("checking the name of the certificate with the address in hostaddr")
 		withName := func(name string) (string, error) {
@@ -351,13 +365,6 @@ exec docker-entrypoint.sh postgres -c ssl=on -c ssl_cert_file=/tmp/tls.crt -c ss
 		out, err := withName("other.library.example")
 		Expect(err).To(HaveOccurred())
 		Expect(out).To(ContainSubstring("does not match host name"))
-
-		By("closing the path to the database in the cluster after the move")
-		Expect(reach(app(v1), clusterDB)).To(Equal("open"))
-		_, err = utils.Run(exec.Command("kubectl", "delete", "networkpolicy", "-n", appNS, "library-to-db"))
-		Expect(err).NotTo(HaveOccurred())
-		Eventually(func() string { return reach(app(v1), clusterDB) }, time.Minute, time.Second).Should(Equal("closed"))
-		Expect(reach(app(v2), externalDB)).To(Equal("open"))
 	})
 })
 
