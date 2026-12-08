@@ -124,12 +124,12 @@ def main(src: str, copy: str, release: str, *rest: str) -> int:
             argv = [*NOOKKU, "register", "--file", str(answer), "--root", str(work)]
             subprocess.run(argv, stdout=subprocess.DEVNULL, check=False)
         ids.append(run_gate(work, path, subject))
+    # The verify step reads the newest record, so an earlier record must not stay.
+    shutil.rmtree(work / ".nookku" / "releases", ignore_errors=True)
     named = [arg for found in ids if found for arg in ("--gate", found)]
     if not named:
         print("No gate file has a result, so the step writes no release record.")
         return 0
-    # The verify step reads the newest record, so an earlier record must not stay.
-    shutil.rmtree(work / ".nookku" / "releases", ignore_errors=True)
     gates = [{"path": p, "sha256": d} for p, d in zip(paths, digests)]
     file = work.parent / "release.json"
     file.write_text(json.dumps({"release": release, "subject": subject, "gates": gates}), encoding="utf-8")
