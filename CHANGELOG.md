@@ -7,6 +7,7 @@ This file records the changes for each Koodam version. The newest version is fir
 ### Apps
 
 - The page [docs/app-database.md](docs/app-database.md) has the steps for an App that connects to a database in the cluster or at a fixed address outside the cluster, with the egress proxy. A kind test does the steps ([#642](https://github.com/mohanraj00/koodam/issues/642)).
+- The evidence gate of an AppVersion can run several gate files and make its record from one Nookku release record (`spec.gate.nookku.releaseGates`). It can also add a content digest to the subject (`spec.gate.contentDigest`). `gateFile` is now optional, and a gate has exactly one of `gateFile` and `releaseGates` ([#640](https://github.com/mohanraj00/koodam/issues/640)).
 
 ## v0.7.3 (2026-12-03)
 

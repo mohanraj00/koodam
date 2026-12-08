@@ -1,6 +1,6 @@
 # Evidence gate
 
-Status: the gate of an AppVersion is built (#342). The pin is Nookku 1.1.0. [apps.md](apps.md) has the use. The seam test with the pinned release and the kind test are in `main` (#343). The approval source of a paused run is #190, #246 and #344. The approval source of a paused run is built: the offline verifier (#344), the API, the Agent controller and the binding of a decision to the run (#246). "Paused runs" has the design.
+Status: the gate of an AppVersion is built (#342). The release form and the content digest are built (#640). The pin is Nookku 1.1.0. [apps.md](apps.md) has the use. The seam test with the pinned release and the kind test are in `main` (#343). The approval source of a paused run is #190, #246 and #344. The approval source of a paused run is built: the offline verifier (#344), the API, the Agent controller and the binding of a decision to the run (#246). "Paused runs" has the design.
 
 An evidence gate holds a rollout, or a paused run, until the controller gets a valid evidence record. One gate design serves 2 sources:
 
@@ -50,8 +50,9 @@ The controller makes one record from each source. The record has the same fields
 | `source` | string | `nookku-gate` or `approval`. |
 | `subject` | string | The subject digest of the record. |
 | `verdict` | string | `pass` or `fail`. A denied approval is `fail`. |
-| `id` | string | The Nookku gate id, or the identity of the approval record. |
-| `digest` | string | The SHA-256 of the bytes of the record: `result.json`, or the approval record. |
+| `recordKind` | string | Only for `nookku-gate`: `gate-result` for one gate file, or `release-record` for the [release form](#the-release-form). A record with no value is a `gate-result` from a release before v0.7.4. |
+| `id` | string | The Nookku gate id, the id of the release record, or the identity of the approval record. |
+| `digest` | string | The SHA-256 of the bytes of the record: `result.json`, `record.json` of the release record, or the approval record. |
 | `integrity` | string | `seal` for a Nookku result. `signature` for an approval record. |
 | `nookkuVersion` | string | Only for `nookku-gate`: the Nookku version of the verify step. |
 | `checkedAt` | time | The time of the check by the controller. |
@@ -65,11 +66,22 @@ For an AppVersion, the controller computes the subject from the spec:
 
 ```text
 koodam.dev/appversion/v1:<namespace>/<name>:<uid>:<image digest>
+koodam.dev/appversion/v2:<namespace>/<name>:<uid>:<image digest>:<content digest>
 ```
+
+The first form is for a gate with no `contentDigest`. The second form is for a gate with a `contentDigest`.
 
 - `<image digest>` is the `sha256:` digest of the image of the `app` container. A gated version must name this image by digest (`image@sha256:...`). Else the gate refuses the version with the reason `ImageNotPinned`.
 - `<uid>` binds the record to this AppVersion object. A record of a deleted version with the same name does not match.
 - The admission policy keeps `spec.template` immutable after the condition `Started`. Thus the subject of a version does not change after the gate starts.
+
+### The content digest
+
+An app can load content or modules by digest at run time, for example a price list from a versioned store. Then one image can serve different content. Set `spec.gate.contentDigest` to the `sha256:` digest of the content. Two versions with the same image and different content digests have different subjects, so a record of one version does not apply to the other. You can use `contentDigest` with `gateFile` and with `releaseGates`.
+
+**Trust limit.** The controller checks that the content digest is in the subject. It does not check that the app loads that content, and it does not give the digest to the app pod. The app must load content only by the declared digest.
+
+### The check of the subject
 
 The controller gives the subject to `nookku gate run --subject`. It accepts a record only if the subject of the record is the subject that it computes again at the time of the check.
 
@@ -110,12 +122,62 @@ These rules apply to the Job:
 - The controller parses the report with fixed limits: exactly the known keys, each one time, no null value, a gate id of the Nookku form, and the subject. A report that does not parse gives `NotVerified`. A format version of `result.json` that the parser does not know also gives `NotVerified`.
 - The controller reads the report only from a pod that the Job controls, that succeeded, and that has the two containers of the gate Job: the same names, images, argv and env. If the Job has more than one such report, the controller accepts none.
 
+## The release form
+
+A release can need more than one gate file, for example one for orders and one for refunds. Set `releaseGates` in place of `gateFile`. The spec must have exactly one of the two fields.
+
+```yaml
+spec:
+  gate:
+    # Optional. The digest of the content that the app loads.
+    contentDigest: sha256:...
+    nookku:
+      image: registry.example.com/shop-gate@sha256:...
+      root: /project
+      releaseGates:
+      - gates/orders.json
+      - gates/refunds.json
+      deadlineSeconds: 3600
+```
+
+`releaseGates` has 1 to 200 paths, relative to `root`. The gate image must have Nookku 1.1.0 or later, which has the release record (Nookku SPEC.md section 7.20). The Job has the same containers, volumes and rules as [the gate Job](#the-gate-job), with two other fixed programs.
+
+The container `gate` does these steps:
+
+1. It computes the SHA-256 of each gate file in the image, before an entry of the project starts. If a file is missing, or two files have the same bytes, no gate runs.
+2. It copies the project to the work volume.
+3. For each gate file, it registers the egress answer of the image and runs `nookku gate run` with the subject. It takes the gate id only from the output of that run. If a gate file gives no result, it goes on with the next gate file.
+4. It writes the release file: the version name as the release ID, the subject, and the path and the SHA-256 of each gate file.
+5. It runs `nookku gate release` with each gate id of step 3.
+
+The container `verify` does these steps:
+
+1. It runs `nookku gate release verify --json`. Nookku verifies each named gate result again and computes the record again.
+2. It makes the expected release file from its own argv and from the gate files in its own image. It compares this file with the release file of the record. This step is necessary, because an entry can write to the work volume. Without it, a release file with fewer gate files can pass.
+3. It writes the report, with the version 2 and the id of the release record. If step 1 or step 2 refuses the record, the report has the exit code 2.
+
+The controller selects the parser from the spec. It refuses a report of the other form.
+
+These limits apply:
+
+- `deadlineSeconds` is the time for all gate files together, with the retries of the Job. No limit applies to one gate file. Set it to the sum of the times.
+- The program reads 16 MiB of the output of one gate run at most. A larger output gives no gate id for that gate file.
+- The log of `gate` has the gate id or the cause for each gate file. The log of `verify` has the release record.
+
+The verdict of the release is the verdict of Nookku: `fail` if a gate file fails or has no result, else `inconclusive` if a gate file is inconclusive, else `pass`. Thus a gate file that gives no result gives `Failed` in the release form. In the single form, it gives `NotVerified`. If no gate file gives a result, no record exists, and the reason is `NotVerified`.
+
+### A stored record and a new field
+
+A controller before v0.7.4 ignores `contentDigest` and `releaseGates`. If the CRD of v0.7.4 is in the cluster and the old controller still runs, that controller can write a `pass` for less than the spec declares. Thus, for a spec with one of these fields, the controller compares the stored record with the spec at each reconcile: the subject and the record kind. If they do not agree, the condition is `False/SubjectMismatch`, and the version gets no traffic. The App controller does the same compare before it gives a weight.
+
+A spec with none of these fields does not get this compare. Its record from an earlier release keeps its condition and its weight.
+
 ## The check
 
 The controller accepts a record only if each of these is true:
 
 1. The Job completed, and the `verify` container wrote a report that parses.
-2. The exit code of `nookku gate verify` is 0 or 1. Only these exit codes give a record. Exit code 3 gives the reason `Inconclusive` and no record.
+2. The exit code of `nookku gate verify`, or of `nookku gate release verify` in the release form, is 0 or 1. Only these exit codes give a record. Exit code 3 gives the reason `Inconclusive` and no record.
 3. The subject of the report is the subject that the controller computes again.
 4. The verdict agrees with the exit code: `pass` with 0, `fail` with 1.
 
@@ -133,9 +195,9 @@ The condition `Evidence` of the AppVersion has these states:
 | `Unknown` | `Running` | The gate Job runs. | none |
 | `True` | `Passed` | The controller accepted a record with the verdict `pass`. | the weights of the spec |
 | `False` | `Failed` | The controller accepted a record with the verdict `fail`. | none |
-| `False` | `NotVerified` | Exit code 2, a report that does not parse, or a verdict that does not agree with the exit code. | none |
+| `False` | `NotVerified` | Exit code 2, a report that does not parse, or a verdict that does not agree with the exit code. In the release form, also a missing gate file, two gate files with the same bytes, a release file that is not the declaration of the spec, or a Nookku with no release record. | none |
 | `False` | `Inconclusive` | A cause outside the app made the gate run inconclusive. Create a new AppVersion after the cause is gone. | none |
-| `False` | `SubjectMismatch` | The subject of the report is not the expected subject. | none |
+| `False` | `SubjectMismatch` | The subject of the report is not the expected subject, or a stored record does not apply to a spec with a [new field](#a-stored-record-and-a-new-field). | none |
 | `False` | `JobFailed` | The Job failed after its retries, or its deadline ended. | none |
 | `False` | `ImageNotPinned` | The image of the `app` container has no digest. | none |
 
@@ -165,6 +227,8 @@ The gate does not protect against these actors:
 
 - An App owner who selects the gate image. That owner selects the tests and the entries, and can already set the weights. The admission policy above removes this case.
 - A gate image that is not safe. Nookku states that the gate trusts the tested code, and the entries of the project run in the gate container. Thus pin the gate image by digest.
+- An entry of one gate file that acts on another gate file of the same release. The gate files of one release share one work volume and one account, so they are one trust domain. The gate refuses a changed gate file, a removed gate file and a gate folder that no run named. It does not refuse a changed script, a changed entry, or a false result that an entry seals again under a named gate id.
+- An app that loads content with a different digest than `contentDigest`.
 - A user who can make pods or Jobs in the namespace. That user can already put a pod behind the Service of a live version. The compare of the pod containers stops a pod with a different program, and it does not examine each field of the pod.
 - A user who can write `status` of an AppVersion. That user can write a record by hand.
 
@@ -219,8 +283,9 @@ The seam test proves that Koodam reads the Nookku format of the pinned release.
   The case `outside_failure_retried` passes. The cases `inconclusive_provider_limit` and `inconclusive_local_service` give `Inconclusive`.
   The program `seam_case.py` writes the key `during` of a script message, the keys `second_messages` and `outside_failures` of `findings.json` and the persona copy in `inputs/`.
   The test gives the expected reason of each case. If the pinned release writes a format version of `result.json` that the parser does not know, the test fails and names the version that the parser knows.
+  The test `TestSeamRelease` runs the two programs of the release form with the pinned release, on a toy shop project. The cases cover a `pass`, a `fail`, an `inconclusive`, a gate file with no result, a missing gate file, a changed `result.json` and a release file with a removed gate file. They also cover an entry that changes the second gate file, a false gate folder that no run names, and the known limit: a false result under a named id. `TestSeamNoGateFile` shows that a controller of v0.7.3 gives `NotVerified` for a version with only `releaseGates`.
 - **Controller tests.** Envtest checks the Job spec, gate conditions from pod status, and the weight 0 in effect until `Passed`. A test with a fake client checks the `Inconclusive` condition, the weight 0 and the terminal stop.
-- **kind.** `test/e2e/gate_test.go` builds a gate image from the pinned release, with one gate that passes and one that fails. The test checks the condition, the record, the weights in effect and the weights of the HTTPRoute. The gate image is in `test/e2e/testdata/gate`.
+- **kind.** `test/e2e/gate_test.go` builds a gate image from the pinned release, with one gate that passes and one that fails, and the same for a release of two gate files. The test checks the condition, the record, the weights in effect and the weights of the HTTPRoute. The gate image is in `test/e2e/testdata/gate`.
 
 The approval seam uses the signed record protocol of Entelos tag `v1.1.0` (commit
 `742bd142b2e708e8635bb64f7b48c35d621c171b`). `internal/evidence/approval/entelos.pin` pins the

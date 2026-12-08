@@ -74,8 +74,17 @@ There is no downgrade procedure to a release before v0.7.0. [upgrade.md](upgrade
 | Spend API ([spend-api.openapi.json](spend-api.openapi.json)) | The `/v1/` paths follow the rule of `v1beta1`: only additive changes, for example a new path, a new optional query parameter or a new response field. A breaking change gets `/v2/` paths and an upgrade note. A client must ignore the fields that it does not know. |
 | The model file manifest ([gateway.md](gateway.md#downloadable-model-files)) | The manifest has the schema `koodam.dev/model-manifest/v1`. A change of its fields gets a new schema name. The reference client refuses a manifest with a schema or a field that it does not know, because it checks signed data. The `/v1/` routes of the model file server follow the rule of the spend API. |
 | Metrics ([metrics.md](metrics.md)) | No promise yet. A metric or a label can change in a minor release, with a note in the CHANGELOG. |
-| The gate result of Nookku | Koodam reads version 1 of the gate result of Nookku. A format version that the controller does not know gives `Evidence=False/NotVerified`. [evidence-gate.md](evidence-gate.md) has the check. [#548](https://github.com/mohanraj00/koodam/issues/548) tracks the agreement on the version 1 contract. |
+| The gate result of Nookku | Koodam reads version 1 of the gate result and version 1 of the release record of Nookku. A format version that the controller does not know gives `Evidence=False/NotVerified`. [evidence-gate.md](evidence-gate.md) has the check. [#548](https://github.com/mohanraj00/koodam/issues/548) tracks the agreement on the version 1 contract. |
 | The span lines | Each span line has a `v` field. A reader must ignore the fields that it does not know. [egress-spans.md](egress-spans.md), [ingress-spans.md](ingress-spans.md) and [app-ingress-spans.md](app-ingress-spans.md) have the rules for each format. This page adds no promise. |
+
+## The gate file of an AppVersion
+
+This change applies from v0.7.4 ([#640](https://github.com/mohanraj00/koodam/issues/640)).
+
+- `spec.gate.nookku.gateFile` is optional, in `v1alpha1` and `v1beta1`. A gate has exactly one of `gateFile` and the new field `releaseGates`. Each manifest from before v0.7.4 has a `gateFile`, so it stays valid.
+- A client that reads an AppVersion must accept a gate with no `gateFile`.
+- `status.evidence.recordKind` is a new optional field. A `nookku-gate` record with no value is a `gate-result`.
+- The subject of a version with `spec.gate.contentDigest` has the form `koodam.dev/appversion/v2:`. The subject of each other version does not change.
 
 ## The customer ID of a tenant
 

@@ -158,11 +158,13 @@ spec:
 - The project has its egress answer in `.nookku/egress.json`. Nookku accepts an answer only for 30 minutes, so the gate Job registers this file before the run. With no answer, Nookku runs no test, and the condition is `Evidence=False/NotVerified`.
 - The entries of the project send the test messages to the address in the env variable `KOODAM_GATE_TARGET`. The value is a host and a port: the Service of the version and the first port of the `app` container. An entry speaks the agent contract of Nookku on stdin and stdout. [test/e2e/testdata/gate](../test/e2e/testdata/gate) has a small example of a gate image.
 - `deadlineSeconds` is the maximum time of the gate Job. The default is 1800.
+- To use more than one gate file, set `releaseGates` in place of `gateFile`: a list of 1 to 200 paths. The version passes only if each gate file passes. The gate image must have Nookku 1.1.0 or later, and two gate files must not have the same bytes. `deadlineSeconds` is then the time for all gate files together. [evidence-gate.md](evidence-gate.md#the-release-form) has an example.
+- If the app loads content by digest at run time, set `spec.gate.contentDigest` to the `sha256:` digest of the content. The controller adds it to the subject, so a version with the same image and new content needs a new gate run. The controller does not check that the app loads this content. The app must load content only by the declared digest.
 
 The controller does these steps:
 
 1. It waits until each pod of the version is Ready.
-2. It makes the Job `kd-<version>-gate`. If this name has more than 63 characters, the Job gets a short form of the name with a hash. The Job runs `nookku gate run` with the subject of the version, and then `nookku gate verify`. The gate pod has no ServiceAccount token, no gateway key and no Secret. A NetworkPolicy lets the pod reach only the pods of the version and the cluster DNS in `kube-system`.
+2. It makes the Job `kd-<version>-gate`. If this name has more than 63 characters, the Job gets a short form of the name with a hash. The Job runs `nookku gate run` with the subject of the version, and then `nookku gate verify`. With `releaseGates`, it runs each gate file, then `nookku gate release`, and then `nookku gate release verify`. The gate pod has no ServiceAccount token, no gateway key and no Secret. A NetworkPolicy lets the pod reach only the pods of the version and the cluster DNS in `kube-system`.
 3. It reads the short report of the verify step from the pod status, and compares the subject of the report with the subject that it computes again.
 4. It writes the record to `status.evidence` one time, and sets the condition `Evidence`.
 
@@ -175,14 +177,15 @@ The condition `Evidence` of the AppVersion has these states:
 | `True` | `Passed` | The controller accepted a record with the verdict `pass`. |
 | `False` | `Failed` | The controller accepted a record with the verdict `fail`. |
 | `False` | `NotVerified` | The result cannot be used, the report does not parse, or the verdict does not agree with the exit code. |
-| `False` | `SubjectMismatch` | The subject of the report is not the subject of this version. |
+| `False` | `Inconclusive` | A cause outside the app made the gate run inconclusive. |
+| `False` | `SubjectMismatch` | The subject of the report, or of a stored record, is not the subject of this version. |
 | `False` | `JobFailed` | The gate Job failed after its retries, or its deadline ended. |
 | `False` | `ImageNotPinned` | The image of the `app` container has no digest. |
 
 - Only `True/Passed` gives the version the weights of the spec. In each other state the version has the weight 0 in effect, `status.endpoints` of the App shows the weight 0, and the header `Koodam-App-Version` sends no request to the version. Thus the old version keeps its traffic.
 - Each `False` state is terminal. The template is immutable, so a new run tests the same code. To test again, make a new AppVersion.
 - A version with no `spec.gate` has no condition `Evidence`, and its weights work as before.
-- The full `result.json` of the gate run is in the log of the `verify` container of the gate pod.
+- The full `result.json` of the gate run, or the release record, is in the log of the `verify` container of the gate pod.
 
 The gate has these limits:
 
@@ -317,7 +320,7 @@ The proxy does not carry database traffic, and the NetworkPolicy of the version 
 | AppVersion | `Provisioned=False`, `AppNotFound` | The App of `spec.appRef` does not exist. |
 | AppVersion | `Provisioned=False`, `LiveVersionsFull` | The App has `maxLiveVersions` live versions. |
 | AppVersion | `GatewayKey=False`, `CostGroupNotAllowed` | The Profile does not permit the cost group. |
-| AppVersion | `Evidence=False`, `Failed`, `NotVerified`, `SubjectMismatch` or `ImageNotPinned` | The gate did not pass. The weight stays 0. |
+| AppVersion | `Evidence=False`, `Failed`, `Inconclusive`, `NotVerified`, `SubjectMismatch` or `ImageNotPinned` | The gate did not pass. The weight stays 0. |
 | AppVersion | `TracedEgress=False`, `NoEgressPolicy` | No egress policy selects the pods. |
 
 The API server refuses `replicas` with `scale`, a change of `spec.appRef`, a change from `Retiring` back to `Active`, and a pod template with no container `app`.
