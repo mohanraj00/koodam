@@ -62,15 +62,32 @@ var (
 	reSHA256      = regexp.MustCompile(`^[0-9a-f]{64}$`)
 	reVersion     = regexp.MustCompile(`^[0-9A-Za-z][0-9A-Za-z.+-]{0,63}$`)
 	reImageDigest = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
-	reportKeys    = []string{"v", "exit", "gate", "subject", "verdict", "sha256", "format", "nookku"}
 )
 
-// Report is the report of the verify step. Exit is the exit code of nookku gate verify. The other
-// fields come from the result that Nookku verified. They are empty if Exit is 2.
+// reportForm has the values that are different between the report of one gate result and the
+// report of a release record. The controller selects the form from the spec, never from the report.
+type reportForm struct {
+	version, format int
+	errFormat       error
+	idKey           string
+	reID            *regexp.Regexp
+}
+
+var gateForm = reportForm{version: ReportVersion, format: ResultFormat, errFormat: ErrFormat, idKey: "gate", reID: reGateID}
+
+// keys gives the exact keys of a report of the form.
+func (f reportForm) keys() []string {
+	return []string{"v", "exit", f.idKey, "subject", "verdict", "sha256", "format", "nookku"}
+}
+
+// Report is the report of the verify step. Exit is the exit code of nookku gate verify, or of
+// nookku gate release verify. The other fields come from the result that Nookku verified. They are
+// empty if Exit is 2. A report of one gate result has Gate, and a report of a release has Record.
 type Report struct {
 	V       int    `json:"v"`
 	Exit    int    `json:"exit"`
 	Gate    string `json:"gate"`
+	Record  string `json:"record"`
 	Subject string `json:"subject"`
 	Verdict string `json:"verdict"`
 	SHA256  string `json:"sha256"`
@@ -82,13 +99,15 @@ type Report struct {
 // is not one JSON object, an unknown key, a key that occurs 2 times, a missing key and a value
 // that does not have the fixed form. With the exit code 2, Nookku gave no result that can be
 // used, so the parser examines only the exit code.
-func ParseReport(msg string) (Report, error) {
+func ParseReport(msg string) (Report, error) { return parseReport(msg, gateForm) }
+
+func parseReport(msg string, form reportForm) (Report, error) {
 	var r Report
 	if len(msg) == 0 || len(msg) > maxReport || !json.Valid([]byte(msg)) ||
 		!strings.HasPrefix(strings.TrimSpace(msg), "{") {
 		return r, ErrNotJSON
 	}
-	if err := exactKeys(msg); err != nil {
+	if err := exactKeys(msg, form.keys()); err != nil {
 		return r, err
 	}
 	dec := json.NewDecoder(strings.NewReader(msg))
@@ -97,15 +116,15 @@ func ParseReport(msg string) (Report, error) {
 		return Report{}, ErrFieldForm
 	}
 	switch {
-	case r.V != ReportVersion:
+	case r.V != form.version:
 		return Report{}, ErrVersion
 	case r.Exit == 2:
 		return Report{V: r.V, Exit: r.Exit}, nil
 	case r.Exit != 0 && r.Exit != 1 && r.Exit != 3:
 		return Report{}, ErrExitCode
-	case r.Format != ResultFormat:
-		return Report{}, ErrFormat
-	case !reGateID.MatchString(r.Gate) || !validSubject(r.Subject) || !reSHA256.MatchString(r.SHA256) ||
+	case r.Format != form.format:
+		return Report{}, form.errFormat
+	case !form.reID.MatchString(r.ID()) || !validSubject(r.Subject) || !reSHA256.MatchString(r.SHA256) ||
 		!reVersion.MatchString(r.Nookku):
 		return Report{}, ErrFieldForm
 	case r.Exit == 3 && r.Verdict != verdictInconclusive,
@@ -115,10 +134,18 @@ func ParseReport(msg string) (Report, error) {
 	return r, nil
 }
 
+// ID is the gate id of one gate result, or the record id of a release.
+func (r Report) ID() string {
+	if r.Record != "" {
+		return r.Record
+	}
+	return r.Gate
+}
+
 // exactKeys gives ErrKeys if the JSON object msg does not have each known key one time, or has a
 // different key. It gives ErrFieldForm for a null value: the decoder keeps the zero value of a
 // field for a null, and the zero value of the exit code is the exit code of a pass.
-func exactKeys(msg string) error {
+func exactKeys(msg string, keys []string) error {
 	dec := json.NewDecoder(strings.NewReader(msg))
 	if t, err := dec.Token(); err != nil || t != json.Delim('{') {
 		return ErrKeys
@@ -136,12 +163,12 @@ func exactKeys(msg string) error {
 		}
 		seen[key] = true
 	}
-	for _, k := range reportKeys {
+	for _, k := range keys {
 		if !seen[k] {
 			return ErrKeys
 		}
 	}
-	if len(seen) != len(reportKeys) {
+	if len(seen) != len(keys) {
 		return ErrKeys
 	}
 	return nil

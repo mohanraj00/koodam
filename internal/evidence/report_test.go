@@ -39,8 +39,8 @@ func report(exit string, verdict string, changes ...string) string {
 	for i := 0; i+1 < len(changes); i += 2 {
 		fields[changes[i]] = changes[i+1]
 	}
-	parts := make([]string, 0, len(reportKeys))
-	for _, k := range reportKeys {
+	parts := make([]string, 0, len(fields))
+	for _, k := range gateForm.keys() {
 		parts = append(parts, `"`+k+`":`+fields[k])
 	}
 	return "{" + strings.Join(parts, ",") + "}"
@@ -151,7 +151,8 @@ func TestScriptsCompile(t *testing.T) {
 	if err != nil {
 		t.Skip("python3 is not installed")
 	}
-	for name, src := range map[string]string{"run": RunScript, "verify": VerifyScript} {
+	for name, src := range map[string]string{"run": RunScript, "verify": VerifyScript,
+		"release run": ReleaseRunScript, "release verify": ReleaseVerifyScript} {
 		cmd := exec.Command(python, "-c", "import sys; compile(sys.stdin.read(), sys.argv[1], 'exec')", name)
 		cmd.Stdin = strings.NewReader(src)
 		if out, err := cmd.CombinedOutput(); err != nil {
