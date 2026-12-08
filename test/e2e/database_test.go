@@ -62,6 +62,7 @@ var _ = Describe("App database", Ordered, Label("database"), func() {
 		control = "control"
 		// extDB and extOther are the containers outside the cluster.
 		extDB, extOther = "koodam-e2e-library-db", "koodam-e2e-library-other"
+		clusterName     = "library-db.library-db.svc.cluster.local"
 		externalName    = "library-db-external.library.svc.cluster.local"
 		// certName is a second name in the certificate of the external database. No DNS has it.
 		certName = "db.library.example"
@@ -92,6 +93,20 @@ exec docker-entrypoint.sh postgres -c ssl=on -c ssl_cert_file=/tmp/tls.crt -c ss
 	// psql runs one SQL command with the connection string of the Secret of the version.
 	psql := func(version, sql string) (string, error) {
 		return sh(app(version), `psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -qAtc "`+sql+`"`)
+	}
+	// refused checks that only the policy stops the App: the name resolves in the pod of the version,
+	// and PostgreSQL accepts the control pod at the same name, but it does not answer the App.
+	refused := func(version, name string) {
+		GinkgoHelper()
+		Eventually(func() error {
+			_, err := sh(app(version), "getent ahostsv4 "+name)
+			return err
+		}, time.Minute, time.Second).Should(Succeed(), name+" does not resolve in the pod of "+version)
+		ready := "pg_isready -h " + name + " -p 5432 || true"
+		Eventually(func() (string, error) { return sh(control, ready) }, time.Minute, time.Second).Should(
+			HaveSuffix("accepting connections"), "The control pod cannot use the database "+name)
+		Eventually(func() (string, error) { return sh(app(version), ready) }, time.Minute, time.Second).Should(
+			HaveSuffix("no response"), version+" connects to "+name+" with no added policy.")
 	}
 	// useRow writes a row and reads the table on a second connection. The result has only the row of
 	// the version, because each version has its own database.
@@ -196,7 +211,7 @@ exec docker-entrypoint.sh postgres -c ssl=on -c ssl_cert_file=/tmp/tls.crt -c ss
 		for _, o := range []client.Object{
 			secret(dbNS, "library-db", map[string]string{"password": password}),
 			secret(appNS, "library-db", map[string]string{
-				"url": fmt.Sprintf(url, "library-db.library-db.svc.cluster.local")}),
+				"url": fmt.Sprintf(url, clusterName)}),
 			secret(appNS, "library-db-external", map[string]string{"ca.crt": string(cert),
 				"url": fmt.Sprintf(url, externalName) + "?sslmode=verify-full&sslrootcert=/etc/library-db/ca.crt"}),
 			pod(dbNS, "library-db", corev1.Container{Name: "postgres", Image: dbImage,
@@ -279,9 +294,9 @@ exec docker-entrypoint.sh postgres -c ssl=on -c ssl_cert_file=/tmp/tls.crt -c ss
 		for _, a := range []string{clusterDB, clusterPort, clusterPeer, externalDB, externalPort, externalPeer} {
 			Expect(reach(control, a)).To(Equal("open"), "The control pod cannot connect to "+a)
 		}
+		refused(v1, clusterName)
 		for _, a := range []string{clusterDB, externalDB} {
-			Eventually(func() string { return reach(app(v1), a) }, time.Minute, time.Second).Should(Equal("closed"),
-				"The App connects to "+a+" with no added policy.")
+			Expect(reach(app(v1), a)).To(Equal("closed"), "The App connects to "+a+" with no added policy.")
 		}
 		traced(v1)
 
@@ -314,8 +329,7 @@ exec docker-entrypoint.sh postgres -c ssl=on -c ssl_cert_file=/tmp/tls.crt -c ss
 		startVersion(v2, "library-db-external")
 		Eventually(func() (string, error) { return sh(app(v2), "getent ahostsv4 "+externalName) },
 			time.Minute, time.Second).Should(HavePrefix(extAddr+" "), "The cluster name does not give the fixed address.")
-		Expect(reach(control, externalDB)).To(Equal("open"))
-		Eventually(func() string { return reach(app(v2), externalDB) }, time.Minute, time.Second).Should(Equal("closed"))
+		refused(v2, externalName)
 
 		apply("egress-external.yaml")
 		useRow(v2)

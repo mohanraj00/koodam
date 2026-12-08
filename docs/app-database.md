@@ -206,7 +206,7 @@ An external name such as `db.example.com` does not work in an App pod. The DNS s
 
 A NetworkPolicy of the cluster does not protect a database outside the cluster. Use the firewall of the database. Many clusters change the source address of a pod to the address of its node or of a NAT gateway. Then the firewall cannot tell the App from a different pod, so the password and TLS are necessary.
 
-If the address of the database changes, change the EndpointSlice and the `ipBlock`. If the database has more than one address, put each address in the two objects.
+These steps need a fixed address. If the address changes, for example after a failover, the name still gives the old address, and the policy blocks the new address. The App cannot connect until you change the EndpointSlice and the `ipBlock` together. Koodam does not find the new address. To prevent this, use an address that stays the same after a failover, for example the address of a load balancer. If the standby server has its own fixed address, add it to the policy before the failover. Then only the EndpointSlice changes.
 
 ### The name in the certificate
 
