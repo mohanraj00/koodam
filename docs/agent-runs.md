@@ -1,6 +1,6 @@
 # Agents
 
-Release: v0.7.3.
+Release: v0.7.4.
 
 An `Agent` is one agent run as a Kubernetes Job. The controller gives the run its credentials, and takes them back when the run ends.
 

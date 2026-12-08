@@ -1,6 +1,6 @@
 # Install a release
 
-Release: v0.7.3.
+Release: v0.7.4.
 
 This page installs the release chart and the release `koodam` CLI on your cluster. The [README quickstart](../README.md#quickstart) does the same on kind from a clean checkout, and builds the CLI from the source.
 
@@ -11,7 +11,7 @@ You need a Kubernetes cluster, `kubectl`, `helm` and `openssl`.
 1. Set `VERSION` to the release tag, without the `v`:
 
    ```sh
-   VERSION=0.7.3
+   VERSION=0.7.4
    ```
 
 2. Make the namespace of the controller:

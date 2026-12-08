@@ -1,6 +1,6 @@
 # Profiles, the login, the globals and the memory
 
-Release: v0.7.3.
+Release: v0.7.4.
 
 A Profile binds namespaces. In a bound namespace, each Workspace gets 3 shared layers:
 

@@ -1,6 +1,6 @@
 # An App with a database
 
-Release: v0.7.3.
+Release: v0.7.4.
 
 This page tells how an [App](apps.md) connects to a database when the chart has the [egress proxy](traced-egress.md). The database is in the cluster, or it is at a fixed address outside the cluster. The App and its image are the same for the two locations. The steps use PostgreSQL on port 5432.
 
