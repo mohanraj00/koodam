@@ -145,11 +145,21 @@ type AppVersionGate struct {
 	// the version is Ready.
 	// +required
 	Nookku NookkuGate `json:"nookku"`
+
+	// ContentDigest is the digest of the content that the app loads at run time, for example from a
+	// versioned store. The controller adds it to the subject of the evidence. Thus a record for
+	// one content does not apply to a version with different content. The controller does not
+	// check that the app loads this content. The app must load content only by this digest.
+	// +optional
+	// +kubebuilder:validation:MaxLength=71
+	// +kubebuilder:validation:Pattern=`^sha256:[0-9a-f]{64}$`
+	ContentDigest string `json:"contentDigest,omitempty"`
 }
 
 // NookkuGate is the gate run of Nookku for one AppVersion. The gate image has Nookku, the
 // project, the gate file, the scripts and the entries. The entries send the test messages to the
 // address in the environment variable KOODAM_GATE_TARGET, which is the Service of the version.
+// +kubebuilder:validation:XValidation:rule="has(self.gateFile) != has(self.releaseGates)",message="Set one of gateFile and releaseGates."
 type NookkuGate struct {
 	// Image is the gate image. Name it by digest, because the gate trusts the code of this
 	// image.
@@ -166,15 +176,31 @@ type NookkuGate struct {
 	// +kubebuilder:validation:XValidation:rule="!self.split('/').exists(p, p == '..')",message="root must not have a .. part."
 	Root string `json:"root"`
 
-	// GateFile is the path of the gate file, relative to the project root.
-	// +required
+	// GateFile is the path of the gate file, relative to the project root. The evidence is the
+	// result of this one gate file. Set GateFile or ReleaseGates.
+	// +optional
 	// +kubebuilder:validation:MaxLength=512
 	// +kubebuilder:validation:Pattern=`^[A-Za-z0-9._][A-Za-z0-9._/-]*$`
 	// +kubebuilder:validation:XValidation:rule="!self.split('/').exists(p, p == '..')",message="gateFile must not have a .. part."
-	GateFile string `json:"gateFile"`
+	GateFile string `json:"gateFile,omitempty"`
+
+	// ReleaseGates are the paths of the gate files of a release, relative to the project root. The
+	// Job runs each gate file and binds the results into one Nookku release record. The version
+	// passes only if each gate file passes. Two gate files must not have the same bytes. The gate
+	// image must have Nookku 1.1.0 or later. The order of the list is immutable too. It has its own
+	// rule, because the API server ignores the order of a set when it compares spec.gate.
+	// +optional
+	// +listType=set
+	// +kubebuilder:validation:MinItems=1
+	// +kubebuilder:validation:MaxItems=200
+	// +kubebuilder:validation:XValidation:rule="self.map(p, p) == oldSelf.map(p, p)",message="spec.gate is immutable. The order of releaseGates is a part of it."
+	// +kubebuilder:validation:items:MaxLength=512
+	// +kubebuilder:validation:items:Pattern=`^[A-Za-z0-9._][A-Za-z0-9._/-]*$`
+	// +kubebuilder:validation:items:XValidation:rule="!self.split('/').exists(p, p == '..')",message="a path of releaseGates must not have a .. part."
+	ReleaseGates []string `json:"releaseGates,omitempty"`
 
 	// DeadlineSeconds is the maximum time of the gate Job. After it, the gate has the reason
-	// JobFailed.
+	// JobFailed. With ReleaseGates, it is the time for all gate files together.
 	// +optional
 	// +kubebuilder:default=1800
 	// +kubebuilder:validation:Minimum=1
@@ -215,6 +241,17 @@ const (
 	EvidenceSignature EvidenceIntegrity = "signature"
 )
 
+// EvidenceRecordKind is the kind of a nookku-gate record.
+// +kubebuilder:validation:Enum=gate-result;release-record
+type EvidenceRecordKind string
+
+const (
+	// EvidenceGateResult is the result of one gate file.
+	EvidenceGateResult EvidenceRecordKind = "gate-result"
+	// EvidenceReleaseRecord is the Nookku release record of one or more gate files.
+	EvidenceReleaseRecord EvidenceRecordKind = "release-record"
+)
+
 // EvidenceRecord is the record that the controller makes after it accepts the evidence of one
 // source. It never holds a key value, a token or text from a test.
 type EvidenceRecord struct {
@@ -223,8 +260,9 @@ type EvidenceRecord struct {
 	Source EvidenceSource `json:"source"`
 
 	// Subject is the subject digest of the record. For an AppVersion it is
-	// koodam.dev/appversion/v1:<namespace>/<name>:<uid>:<image digest>. For an Agent it is the
-	// sha256: digest of the approval request of the run.
+	// koodam.dev/appversion/v1:<namespace>/<name>:<uid>:<image digest>, or
+	// koodam.dev/appversion/v2:<namespace>/<name>:<uid>:<image digest>:<content digest> if the gate
+	// has a content digest. For an Agent it is the sha256: digest of the approval request of the run.
 	// +required
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=512
@@ -234,14 +272,19 @@ type EvidenceRecord struct {
 	// +required
 	Verdict EvidenceVerdict `json:"verdict"`
 
-	// ID is the Nookku gate id, or the identity of the approval record.
+	// RecordKind is gate-result or release-record. Only a nookku-gate record has it. A
+	// nookku-gate record with no value is a gate-result from a release before v0.7.4.
+	// +optional
+	RecordKind EvidenceRecordKind `json:"recordKind,omitempty"`
+
+	// ID is the Nookku gate id, the Nookku release record id, or the identity of the approval record.
 	// +required
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=253
 	ID string `json:"id"`
 
-	// Digest is the SHA-256 of the bytes of the record: result.json of the gate run, or the
-	// approval record.
+	// Digest is the SHA-256 of the bytes of the record: result.json of the gate run, record.json of
+	// the release record, or the approval record.
 	// +required
 	// +kubebuilder:validation:Pattern=`^sha256:[0-9a-f]{64}$`
 	Digest string `json:"digest"`

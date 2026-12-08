@@ -4348,8 +4348,8 @@ spec:
                     type: string
                   digest:
                     description: |-
-                      Digest is the SHA-256 of the bytes of the record: result.json of the gate run, or the
-                      approval record.
+                      Digest is the SHA-256 of the bytes of the record: result.json of the gate run, record.json of
+                      the release record, or the approval record.
                     pattern: ^sha256:[0-9a-f]{64}$
                     type: string
                   expiresAt:
@@ -4358,8 +4358,8 @@ spec:
                     format: date-time
                     type: string
                   id:
-                    description: ID is the Nookku gate id, or the identity of the
-                      approval record.
+                    description: ID is the Nookku gate id, the Nookku release record
+                      id, or the identity of the approval record.
                     maxLength: 253
                     minLength: 1
                     type: string
@@ -4375,6 +4375,14 @@ spec:
                       step. Only a nookku-gate record has it.
                     maxLength: 64
                     type: string
+                  recordKind:
+                    description: |-
+                      RecordKind is gate-result or release-record. Only a nookku-gate record has it. A
+                      nookku-gate record with no value is a gate-result from a release before v0.7.4.
+                    enum:
+                    - gate-result
+                    - release-record
+                    type: string
                   source:
                     description: 'Source is the evidence source: nookku-gate or approval.'
                     enum:
@@ -4384,8 +4392,9 @@ spec:
                   subject:
                     description: |-
                       Subject is the subject digest of the record. For an AppVersion it is
-                      koodam.dev/appversion/v1:<namespace>/<name>:<uid>:<image digest>. For an Agent it is the
-                      sha256: digest of the approval request of the run.
+                      koodam.dev/appversion/v1:<namespace>/<name>:<uid>:<image digest>, or
+                      koodam.dev/appversion/v2:<namespace>/<name>:<uid>:<image digest>:<content digest> if the gate
+                      has a content digest. For an Agent it is the sha256: digest of the approval request of the run.
                     maxLength: 512
                     minLength: 1
                     type: string
@@ -8867,8 +8876,8 @@ spec:
                     type: string
                   digest:
                     description: |-
-                      Digest is the SHA-256 of the bytes of the record: result.json of the gate run, or the
-                      approval record.
+                      Digest is the SHA-256 of the bytes of the record: result.json of the gate run, record.json of
+                      the release record, or the approval record.
                     pattern: ^sha256:[0-9a-f]{64}$
                     type: string
                   expiresAt:
@@ -8877,8 +8886,8 @@ spec:
                     format: date-time
                     type: string
                   id:
-                    description: ID is the Nookku gate id, or the identity of the
-                      approval record.
+                    description: ID is the Nookku gate id, the Nookku release record
+                      id, or the identity of the approval record.
                     maxLength: 253
                     minLength: 1
                     type: string
@@ -8894,6 +8903,14 @@ spec:
                       step. Only a nookku-gate record has it.
                     maxLength: 64
                     type: string
+                  recordKind:
+                    description: |-
+                      RecordKind is gate-result or release-record. Only a nookku-gate record has it. A
+                      nookku-gate record with no value is a gate-result from a release before v0.7.4.
+                    enum:
+                    - gate-result
+                    - release-record
+                    type: string
                   source:
                     description: 'Source is the evidence source: nookku-gate or approval.'
                     enum:
@@ -8903,8 +8920,9 @@ spec:
                   subject:
                     description: |-
                       Subject is the subject digest of the record. For an AppVersion it is
-                      koodam.dev/appversion/v1:<namespace>/<name>:<uid>:<image digest>. For an Agent it is the
-                      sha256: digest of the approval request of the run.
+                      koodam.dev/appversion/v1:<namespace>/<name>:<uid>:<image digest>, or
+                      koodam.dev/appversion/v2:<namespace>/<name>:<uid>:<image digest>:<content digest> if the gate
+                      has a content digest. For an Agent it is the sha256: digest of the approval request of the run.
                     maxLength: 512
                     minLength: 1
                     type: string

@@ -32,6 +32,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -53,6 +54,7 @@ var _ = Describe("AppVersion evidence gate", func() {
 		appImage  = "registry.example.com/app@" + digest
 		resultSHA = "3333333333333333333333333333333333333333333333333333333333333333"
 		gateID    = "gate-20261119-030000-0a1b2c3d"
+		releaseID = "release-20261208-030000-0a1b2c3d"
 		// healthPath is the path of the readiness probe of the fixture.
 		healthPath = "/healthz"
 	)
@@ -82,7 +84,7 @@ var _ = Describe("AppVersion evidence gate", func() {
 		Expect([]string{string(c.Status), c.Reason}).To(Equal([]string{string(status), reason}), c.Message)
 		return av
 	}
-	newVersion := func(image string, gated bool) {
+	newVersion := func(image string, gated bool, changes ...func(*corev1beta1.AppVersionGate)) {
 		app := &corev1beta1.App{ObjectMeta: metav1.ObjectMeta{Name: name + "-app", Namespace: ns}}
 		Expect(k8sClient.Create(ctx, app)).To(Succeed())
 		av := &corev1beta1.AppVersion{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns},
@@ -95,6 +97,9 @@ var _ = Describe("AppVersion evidence gate", func() {
 		if gated {
 			av.Spec.Gate = &corev1beta1.AppVersionGate{Nookku: corev1beta1.NookkuGate{
 				Image: gateTestImage, Root: gateTestRoot, GateFile: gateTestFile, DeadlineSeconds: new(int32(600))}}
+			for _, change := range changes {
+				change(av.Spec.Gate)
+			}
 		}
 		Expect(k8sClient.Create(ctx, av)).To(Succeed())
 		DeferCleanup(func() {
@@ -165,6 +170,48 @@ var _ = Describe("AppVersion evidence gate", func() {
 	subject := func() string {
 		return evidence.AppVersionSubject(ns, name, version().UID, digest)
 	}
+	const content = "sha256:4444444444444444444444444444444444444444444444444444444444444444"
+	contentSubject := func() string {
+		return "koodam.dev/appversion/v2:" + ns + "/" + name + ":" + string(version().UID) + ":" + digest + ":" + content
+	}
+	withContent := func(g *corev1beta1.AppVersionGate) { g.ContentDigest = content }
+	withRelease := func(g *corev1beta1.AppVersionGate) {
+		g.Nookku.GateFile, g.Nookku.ReleaseGates = "", []string{gateTestOrders, gateTestRefunds}
+	}
+	releaseReport := func(exit int, verdict, subject string) string {
+		return strings.Replace(strings.Replace(report(exit, verdict, subject), `{"v":1`, `{"v":2`, 1),
+			`"gate":"`+gateID+`"`, `"record":"`+releaseID+`"`, 1)
+	}
+	// weight is the weight in effect of the version in an App endpoint with the weight 100.
+	weight := func() int32 {
+		GinkgoHelper()
+		app := &corev1beta1.App{}
+		Expect(k8sClient.Get(ctx, nn(name+"-app"), app)).To(Succeed())
+		ep := &corev1beta1.AppEndpoint{Port: jobIngHTTPPortName,
+			Versions: []corev1beta1.AppEndpointVersion{{Name: name, Weight: new(int32(100))}}}
+		status := &corev1beta1.AppEndpointStatus{}
+		_, _, _, err := (&AppReconciler{APIReader: k8sClient}).backends(ctx, app, ep, []corev1beta1.AppVersion{*version()}, status)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(status.Weights).To(HaveLen(1))
+		return *status.Weights[0].Weight
+	}
+	// stored writes the record and the condition Passed or Failed to the status, as an earlier
+	// controller left them.
+	stored := func(subject, verdict, kind string) {
+		GinkgoHelper()
+		status, reason := "True", corev1beta1.EvidencePassed
+		if verdict == "fail" {
+			status, reason = "False", corev1beta1.EvidenceFailed
+		}
+		if kind != "" {
+			kind = `"recordKind":"` + kind + `",`
+		}
+		patch := fmt.Sprintf(`{"status":{"evidence":{"source":"nookku-gate",%s"subject":%q,"verdict":%q,"id":%q,"digest":%q,`+
+			`"integrity":"seal","nookkuVersion":"0.5.9","checkedAt":"2026-11-19T03:00:00Z"},"conditions":[{"type":"Evidence",`+
+			`"status":%q,"reason":%q,"message":"stored","lastTransitionTime":"2026-11-19T03:00:00Z"}]}}`,
+			kind, subject, verdict, gateID, digest, status, reason)
+		Expect(k8sClient.Status().Patch(ctx, version(), client.RawPatch(types.MergePatchType, []byte(patch)))).To(Succeed())
+	}
 
 	BeforeEach(func() {
 		n++
@@ -226,7 +273,7 @@ var _ = Describe("AppVersion evidence gate", func() {
 		av := expectEvidence(metav1.ConditionTrue, corev1beta1.EvidencePassed)
 		Expect(av.Status.Evidence).To(Equal(&corev1beta1.EvidenceRecord{
 			Source: corev1beta1.EvidenceSourceNookkuGate, Subject: subject(), Verdict: corev1beta1.EvidencePass,
-			ID: gateID, Digest: "sha256:" + resultSHA, Integrity: corev1beta1.EvidenceSeal, NookkuVersion: "0.5.9",
+			RecordKind: corev1beta1.EvidenceGateResult, ID: gateID, Digest: "sha256:" + resultSHA, Integrity: corev1beta1.EvidenceSeal, NookkuVersion: "0.5.9",
 			CheckedAt: metav1.NewTime(now.Local())}))
 
 		// The first Job goes. A new Job with the same name and a fail report does not change the record.
@@ -318,6 +365,144 @@ var _ = Describe("AppVersion evidence gate", func() {
 		Entry("a subject of a different object", corev1beta1.EvidenceSubjectMismatch, true,
 			func() string { return report(0, "pass", evidence.AppVersionSubject(ns, "other", "uid", digest)) }, nil),
 		Entry("a Job that failed", corev1beta1.EvidenceJobFailed, false, nil, nil),
+	)
+
+	DescribeTable("gives each end state of the release form with a content digest",
+		func(status metav1.ConditionStatus, reason string, want int32, complete bool, message func() string) {
+			newVersion(appImage, true, withRelease, withContent)
+			run()
+			job := ready()
+			spec, files := job.Spec.Template.Spec, []string{gateTestOrders, gateTestRefunds}
+			project := gateWorkDir + "/project"
+			Expect(spec.InitContainers[0].Command).To(Equal(append(append([]string{gatePython, "-c", evidence.ReleaseRunScript,
+				gateTestRoot, project, name}, files...), contentSubject())))
+			Expect(spec.Containers[0].Command).To(Equal(append([]string{gatePython, "-c", evidence.ReleaseVerifyScript,
+				project, gateReportPath, gateTestRoot, name}, files...)))
+			Expect(weight()).To(BeZero())
+			if message != nil {
+				pod(job, message(), nil)
+			}
+			end(job, complete)
+			run()
+			av := expectEvidence(status, reason)
+			Expect(weight()).To(Equal(want))
+			c := meta.FindStatusCondition(av.Status.Conditions, corev1beta1.AppVersionEvidence)
+			Expect(strings.Contains(c.Message, "deadlineSeconds")).To(Equal(reason == corev1beta1.EvidenceJobFailed), c.Message)
+			if reason != corev1beta1.EvidencePassed && reason != corev1beta1.EvidenceFailed {
+				Expect(av.Status.Evidence).To(BeNil())
+				return
+			}
+			Expect(av.Status.Evidence.RecordKind).To(Equal(corev1beta1.EvidenceReleaseRecord))
+			Expect(av.Status.Evidence.ID).To(Equal(releaseID))
+			Expect(av.Status.Evidence.Subject).To(Equal(contentSubject()))
+		},
+		Entry("a pass", metav1.ConditionTrue, corev1beta1.EvidencePassed, int32(100), true,
+			func() string { return releaseReport(0, "pass", contentSubject()) }),
+		Entry("a fail", metav1.ConditionFalse, corev1beta1.EvidenceFailed, int32(0), true,
+			func() string { return releaseReport(1, "fail", contentSubject()) }),
+		Entry("an inconclusive release", metav1.ConditionFalse, corev1beta1.EvidenceInconclusive, int32(0), true,
+			func() string { return releaseReport(3, "inconclusive", contentSubject()) }),
+		Entry("a release record that cannot be used", metav1.ConditionFalse, corev1beta1.EvidenceNotVerified, int32(0), true,
+			func() string { return releaseReport(2, "", "") }),
+		Entry("the report of one gate result", metav1.ConditionFalse, corev1beta1.EvidenceNotVerified, int32(0), true,
+			func() string { return report(0, "pass", contentSubject()) }),
+		Entry("a subject with no content digest", metav1.ConditionFalse, corev1beta1.EvidenceSubjectMismatch, int32(0), true,
+			func() string { return releaseReport(0, "pass", subject()) }),
+		Entry("a subject with a different content digest", metav1.ConditionFalse, corev1beta1.EvidenceSubjectMismatch, int32(0), true,
+			func() string {
+				return releaseReport(0, "pass", strings.Replace(contentSubject(), content, digest, 1))
+			}),
+		Entry("a Job that failed", metav1.ConditionFalse, corev1beta1.EvidenceJobFailed, int32(0), false, nil),
+	)
+
+	It("refuses a release report in the single form", func() {
+		newVersion(appImage, true)
+		run()
+		job := ready()
+		pod(job, releaseReport(0, "pass", subject()), nil)
+		end(job, true)
+		run()
+		expectEvidence(metav1.ConditionFalse, corev1beta1.EvidenceNotVerified)
+	})
+
+	// A controller before v0.7.4 ignores the new fields. It can write a pass for less than the spec
+	// declares while the new CRD is in the cluster.
+	DescribeTable("accepts a stored record for a spec with a new field only if the record applies",
+		func(subjectOf func() string, kind string, want int32, changes ...func(*corev1beta1.AppVersionGate)) {
+			newVersion(appImage, true, changes...)
+			run()
+			stored(subjectOf(), "pass", kind)
+			// The App controller gives the weight before this controller writes a condition.
+			Expect(weight()).To(Equal(want))
+			before := version().Status.Evidence
+			run()
+			Expect(weight()).To(Equal(want))
+			status, reason := metav1.ConditionTrue, corev1beta1.EvidencePassed
+			if want == 0 {
+				status, reason = metav1.ConditionFalse, corev1beta1.EvidenceSubjectMismatch
+			}
+			Expect(expectEvidence(status, reason).Status.Evidence).To(Equal(before))
+		},
+		Entry("a content digest, and a record of v0.7.3 with no content digest", subject, "", int32(0), withContent),
+		Entry("a content digest, and a record with the content digest", contentSubject, "gate-result", int32(100), withContent),
+		Entry("a content digest, and a release record", contentSubject, "release-record", int32(0), withContent),
+		Entry("the release form, and a record of v0.7.3", subject, "", int32(0), withRelease),
+		Entry("the release form, and a record of one gate result", subject, "gate-result", int32(0), withRelease),
+		Entry("the release form, and a release record", subject, "release-record", int32(100), withRelease),
+	)
+
+	// The stored objects of the releases before v0.7.4. v0.4.0 is the first release with the gate, and
+	// v0.6.0 is the oldest release with a supported upgrade. Both have v1alpha1 only, and v0.7.3 has the
+	// two versions. The fields of the gate and of the record are the same in each of these releases.
+	DescribeTable("keeps the condition and the weight of a record from before v0.7.4",
+		func(apiVersion, image, verdict string, changed bool) {
+			app := &corev1beta1.App{ObjectMeta: metav1.ObjectMeta{Name: name + "-app", Namespace: ns}}
+			Expect(k8sClient.Create(ctx, app)).To(Succeed())
+			old := &unstructured.Unstructured{}
+			Expect(old.UnmarshalJSON(fmt.Appendf(nil, `{"apiVersion":"core.koodam.dev/%s","kind":"AppVersion",
+				"metadata":{"name":%q,"namespace":%q},"spec":{"appRef":{"name":%q},"lifecycle":"Active",
+				"gate":{"nookku":{"image":%q,"root":"/project","gateFile":"gates/release.json","deadlineSeconds":1800}},
+				"template":{"podTemplate":{"spec":{"containers":[{"name":"app","image":%q,"ports":[{"name":"http","containerPort":8080}],
+				"readinessProbe":{"httpGet":{"path":"/healthz","port":"http"}}}]}}}}}`,
+				apiVersion, name, ns, app.Name, gateTestImage, image))).To(Succeed())
+			Expect(k8sClient.Create(ctx, old)).To(Succeed())
+			DeferCleanup(func() {
+				if av := version(); controllerutil.RemoveFinalizer(av, appFinalizer) {
+					Expect(k8sClient.Update(ctx, av)).To(Succeed())
+				}
+				Expect(k8sClient.Delete(ctx, version())).To(Succeed())
+				Expect(k8sClient.Delete(ctx, app)).To(Succeed())
+			})
+			run()
+			stored(subject(), verdict, "")
+			before := version().Status.Evidence
+			if changed {
+				// Only an admission policy keeps the template immutable, and a cluster can have no such policy.
+				av := version()
+				av.Spec.Template.PodTemplate.Spec.Containers[0].Image = "registry.example.com/app@" + content
+				Expect(k8sClient.Update(ctx, av)).To(Succeed())
+			}
+			want, status, reason := int32(100), metav1.ConditionTrue, corev1beta1.EvidencePassed
+			if verdict == "fail" {
+				want, status, reason = 0, metav1.ConditionFalse, corev1beta1.EvidenceFailed
+			}
+			Expect(weight()).To(Equal(want))
+			run()
+			av := expectEvidence(status, reason)
+			Expect(weight()).To(Equal(want))
+			Expect(av.Status.Evidence).To(Equal(before))
+			Expect(av.Status.Evidence.RecordKind).To(BeEmpty())
+			c := meta.FindStatusCondition(av.Status.Conditions, corev1beta1.AppVersionEvidence)
+			Expect(c.LastTransitionTime.UTC()).To(Equal(now))
+		},
+		Entry("v0.4.0, v0.6.0 and v0.7.3, v1alpha1", "v1alpha1", appImage, "pass", false),
+		Entry("v0.4.0, v0.6.0 and v0.7.3, v1alpha1, a fail", "v1alpha1", appImage, "fail", false),
+		Entry("v0.4.0, v0.6.0 and v0.7.3, v1alpha1, a tag and a digest", "v1alpha1", "registry.example.com/app:v1@"+digest, "pass", false),
+		Entry("v0.4.0, v0.6.0 and v0.7.3, v1alpha1, a changed template", "v1alpha1", appImage, "pass", true),
+		Entry("v0.7.3, v1beta1", "v1beta1", appImage, "pass", false),
+		Entry("v0.7.3, v1beta1, a fail", "v1beta1", appImage, "fail", false),
+		Entry("v0.7.3, v1beta1, a tag and a digest", "v1beta1", "registry.example.com/app:v1@"+digest, "pass", false),
+		Entry("v0.7.3, v1beta1, a changed template", "v1beta1", appImage, "pass", true),
 	)
 })
 

@@ -98,6 +98,15 @@ spec:
                   version must name the image of the app container by digest. You cannot add, change or
                   remove the gate after create.
                 properties:
+                  contentDigest:
+                    description: |-
+                      ContentDigest is the digest of the content that the app loads at run time, for example from a
+                      versioned store. The controller adds it to the subject of the evidence. Thus a record for
+                      one content does not apply to a version with different content. The controller does not
+                      check that the app loads this content. The app must load content only by this digest.
+                    maxLength: 71
+                    pattern: ^sha256:[0-9a-f]{64}$
+                    type: string
                   nookku:
                     description: |-
                       Nookku is a scripted Nookku gate run. The controller runs it in a Job after each pod of
@@ -107,14 +116,15 @@ spec:
                         default: 1800
                         description: |-
                           DeadlineSeconds is the maximum time of the gate Job. After it, the gate has the reason
-                          JobFailed.
+                          JobFailed. With ReleaseGates, it is the time for all gate files together.
                         format: int32
                         maximum: 86400
                         minimum: 1
                         type: integer
                       gateFile:
-                        description: GateFile is the path of the gate file, relative
-                          to the project root.
+                        description: |-
+                          GateFile is the path of the gate file, relative to the project root. The evidence is the
+                          result of this one gate file. Set GateFile or ReleaseGates.
                         maxLength: 512
                         pattern: ^[A-Za-z0-9._][A-Za-z0-9._/-]*$
                         type: string
@@ -128,6 +138,28 @@ spec:
                         maxLength: 1024
                         minLength: 1
                         type: string
+                      releaseGates:
+                        description: |-
+                          ReleaseGates are the paths of the gate files of a release, relative to the project root. The
+                          Job runs each gate file and binds the results into one Nookku release record. The version
+                          passes only if each gate file passes. Two gate files must not have the same bytes. The gate
+                          image must have Nookku 1.1.0 or later. The order of the list is immutable too. It has its own
+                          rule, because the API server ignores the order of a set when it compares spec.gate.
+                        items:
+                          maxLength: 512
+                          pattern: ^[A-Za-z0-9._][A-Za-z0-9._/-]*$
+                          type: string
+                          x-kubernetes-validations:
+                          - message: a path of releaseGates must not have a .. part.
+                            rule: '!self.split(''/'').exists(p, p == ''..'')'
+                        maxItems: 200
+                        minItems: 1
+                        type: array
+                        x-kubernetes-list-type: set
+                        x-kubernetes-validations:
+                        - message: spec.gate is immutable. The order of releaseGates
+                            is a part of it.
+                          rule: self.map(p, p) == oldSelf.map(p, p)
                       root:
                         description: |-
                           Root is the absolute path of the project root in the image. The Job copies it to a work
@@ -139,10 +171,12 @@ spec:
                         - message: root must not have a .. part.
                           rule: '!self.split(''/'').exists(p, p == ''..'')'
                     required:
-                    - gateFile
                     - image
                     - root
                     type: object
+                    x-kubernetes-validations:
+                    - message: Set one of gateFile and releaseGates.
+                      rule: has(self.gateFile) != has(self.releaseGates)
                 required:
                 - nookku
                 type: object
@@ -4375,8 +4409,8 @@ spec:
                     type: string
                   digest:
                     description: |-
-                      Digest is the SHA-256 of the bytes of the record: result.json of the gate run, or the
-                      approval record.
+                      Digest is the SHA-256 of the bytes of the record: result.json of the gate run, record.json of
+                      the release record, or the approval record.
                     pattern: ^sha256:[0-9a-f]{64}$
                     type: string
                   expiresAt:
@@ -4385,8 +4419,8 @@ spec:
                     format: date-time
                     type: string
                   id:
-                    description: ID is the Nookku gate id, or the identity of the
-                      approval record.
+                    description: ID is the Nookku gate id, the Nookku release record
+                      id, or the identity of the approval record.
                     maxLength: 253
                     minLength: 1
                     type: string
@@ -4402,6 +4436,14 @@ spec:
                       step. Only a nookku-gate record has it.
                     maxLength: 64
                     type: string
+                  recordKind:
+                    description: |-
+                      RecordKind is gate-result or release-record. Only a nookku-gate record has it. A
+                      nookku-gate record with no value is a gate-result from a release before v0.7.4.
+                    enum:
+                    - gate-result
+                    - release-record
+                    type: string
                   source:
                     description: 'Source is the evidence source: nookku-gate or approval.'
                     enum:
@@ -4411,8 +4453,9 @@ spec:
                   subject:
                     description: |-
                       Subject is the subject digest of the record. For an AppVersion it is
-                      koodam.dev/appversion/v1:<namespace>/<name>:<uid>:<image digest>. For an Agent it is the
-                      sha256: digest of the approval request of the run.
+                      koodam.dev/appversion/v1:<namespace>/<name>:<uid>:<image digest>, or
+                      koodam.dev/appversion/v2:<namespace>/<name>:<uid>:<image digest>:<content digest> if the gate
+                      has a content digest. For an Agent it is the sha256: digest of the approval request of the run.
                     maxLength: 512
                     minLength: 1
                     type: string
@@ -4543,6 +4586,15 @@ spec:
                   version must name the image of the app container by digest. You cannot add, change or
                   remove the gate after create.
                 properties:
+                  contentDigest:
+                    description: |-
+                      ContentDigest is the digest of the content that the app loads at run time, for example from a
+                      versioned store. The controller adds it to the subject of the evidence. Thus a record for
+                      one content does not apply to a version with different content. The controller does not
+                      check that the app loads this content. The app must load content only by this digest.
+                    maxLength: 71
+                    pattern: ^sha256:[0-9a-f]{64}$
+                    type: string
                   nookku:
                     description: |-
                       Nookku is a scripted Nookku gate run. The controller runs it in a Job after each pod of
@@ -4552,14 +4604,15 @@ spec:
                         default: 1800
                         description: |-
                           DeadlineSeconds is the maximum time of the gate Job. After it, the gate has the reason
-                          JobFailed.
+                          JobFailed. With ReleaseGates, it is the time for all gate files together.
                         format: int32
                         maximum: 86400
                         minimum: 1
                         type: integer
                       gateFile:
-                        description: GateFile is the path of the gate file, relative
-                          to the project root.
+                        description: |-
+                          GateFile is the path of the gate file, relative to the project root. The evidence is the
+                          result of this one gate file. Set GateFile or ReleaseGates.
                         maxLength: 512
                         pattern: ^[A-Za-z0-9._][A-Za-z0-9._/-]*$
                         type: string
@@ -4573,6 +4626,28 @@ spec:
                         maxLength: 1024
                         minLength: 1
                         type: string
+                      releaseGates:
+                        description: |-
+                          ReleaseGates are the paths of the gate files of a release, relative to the project root. The
+                          Job runs each gate file and binds the results into one Nookku release record. The version
+                          passes only if each gate file passes. Two gate files must not have the same bytes. The gate
+                          image must have Nookku 1.1.0 or later. The order of the list is immutable too. It has its own
+                          rule, because the API server ignores the order of a set when it compares spec.gate.
+                        items:
+                          maxLength: 512
+                          pattern: ^[A-Za-z0-9._][A-Za-z0-9._/-]*$
+                          type: string
+                          x-kubernetes-validations:
+                          - message: a path of releaseGates must not have a .. part.
+                            rule: '!self.split(''/'').exists(p, p == ''..'')'
+                        maxItems: 200
+                        minItems: 1
+                        type: array
+                        x-kubernetes-list-type: set
+                        x-kubernetes-validations:
+                        - message: spec.gate is immutable. The order of releaseGates
+                            is a part of it.
+                          rule: self.map(p, p) == oldSelf.map(p, p)
                       root:
                         description: |-
                           Root is the absolute path of the project root in the image. The Job copies it to a work
@@ -4584,10 +4659,12 @@ spec:
                         - message: root must not have a .. part.
                           rule: '!self.split(''/'').exists(p, p == ''..'')'
                     required:
-                    - gateFile
                     - image
                     - root
                     type: object
+                    x-kubernetes-validations:
+                    - message: Set one of gateFile and releaseGates.
+                      rule: has(self.gateFile) != has(self.releaseGates)
                 required:
                 - nookku
                 type: object
@@ -8820,8 +8897,8 @@ spec:
                     type: string
                   digest:
                     description: |-
-                      Digest is the SHA-256 of the bytes of the record: result.json of the gate run, or the
-                      approval record.
+                      Digest is the SHA-256 of the bytes of the record: result.json of the gate run, record.json of
+                      the release record, or the approval record.
                     pattern: ^sha256:[0-9a-f]{64}$
                     type: string
                   expiresAt:
@@ -8830,8 +8907,8 @@ spec:
                     format: date-time
                     type: string
                   id:
-                    description: ID is the Nookku gate id, or the identity of the
-                      approval record.
+                    description: ID is the Nookku gate id, the Nookku release record
+                      id, or the identity of the approval record.
                     maxLength: 253
                     minLength: 1
                     type: string
@@ -8847,6 +8924,14 @@ spec:
                       step. Only a nookku-gate record has it.
                     maxLength: 64
                     type: string
+                  recordKind:
+                    description: |-
+                      RecordKind is gate-result or release-record. Only a nookku-gate record has it. A
+                      nookku-gate record with no value is a gate-result from a release before v0.7.4.
+                    enum:
+                    - gate-result
+                    - release-record
+                    type: string
                   source:
                     description: 'Source is the evidence source: nookku-gate or approval.'
                     enum:
@@ -8856,8 +8941,9 @@ spec:
                   subject:
                     description: |-
                       Subject is the subject digest of the record. For an AppVersion it is
-                      koodam.dev/appversion/v1:<namespace>/<name>:<uid>:<image digest>. For an Agent it is the
-                      sha256: digest of the approval request of the run.
+                      koodam.dev/appversion/v1:<namespace>/<name>:<uid>:<image digest>, or
+                      koodam.dev/appversion/v2:<namespace>/<name>:<uid>:<image digest>:<content digest> if the gate
+                      has a content digest. For an Agent it is the sha256: digest of the approval request of the run.
                     maxLength: 512
                     minLength: 1
                     type: string

@@ -17,9 +17,11 @@ limitations under the License.
 package evidence
 
 import (
+	"crypto/sha256"
 	_ "embed"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -168,7 +170,8 @@ func TestSeamRelease(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const first, second = "gates/first.json", "gates/second.json"
+	// Nookku refuses a gate file with an unknown version, so the file gives no result.
+	const first, second, unknown = "gates/first.json", "gates/second.json", `{"v": 9}`
 	do := func(action string) string { return `{"said": "do ` + action + `"}` }
 	// release writes a second release record with the gate ids of the first one and the given gate
 	// files in its release file, as an entry that writes to the work volume can do.
@@ -201,8 +204,10 @@ func TestSeamRelease(t *testing.T) {
 		first, second string // The script of each gate file.
 		gates         []string
 		file          string // The bytes of the second gate file, if they are not the default.
-		after         func(t *testing.T, run func(...string), project string)
-		reason        string
+		// old adds a good record of an earlier version to the image, with the same release file.
+		old    bool
+		after  func(t *testing.T, run func(...string), project string)
+		reason string
 	}{
 		{name: "two gates that pass", first: saidPass, second: saidPass, reason: corev1beta1.EvidencePassed},
 		{name: "the second gate fails", first: saidPass, second: saidRepeat, reason: corev1beta1.EvidenceFailed},
@@ -211,10 +216,14 @@ func TestSeamRelease(t *testing.T) {
 			reason: corev1beta1.EvidenceInconclusive},
 		{name: "one gate is inconclusive and one fails", first: saidRepeat, second: do("call the stock service"),
 			reason: corev1beta1.EvidenceFailed},
-		{name: "the second gate file gives no result", first: saidPass, second: saidPass, file: `{"v": 9}`,
+		{name: "the second gate file gives no result", first: saidPass, second: saidPass, file: unknown,
 			reason: corev1beta1.EvidenceFailed},
-		{name: "no gate file gives a result", first: saidPass, gates: []string{second}, file: `{"v": 9}`,
+		{name: "no gate file gives a result", first: saidPass, gates: []string{second}, file: unknown,
 			reason: corev1beta1.EvidenceNotVerified},
+		{name: "an old record is in the image and no gate file gives a result", first: saidPass, old: true,
+			gates: []string{second}, file: unknown, reason: corev1beta1.EvidenceNotVerified},
+		{name: "an old record is in the image and the gate passes", first: saidPass, old: true,
+			gates: []string{first}, reason: corev1beta1.EvidencePassed},
 		{name: "a gate file is not in the image", first: saidPass, second: saidPass,
 			gates: []string{first, "gates/none.json"}, reason: corev1beta1.EvidenceNotVerified},
 		{name: "one gate file only", first: saidPass, second: saidRepeat, gates: []string{first},
@@ -288,6 +297,29 @@ func TestSeamRelease(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
+			}
+			if c.old {
+				// The old gate ran in a different copy of the project, and that copy went into the image.
+				image := filepath.Join(dir, "old", "project")
+				writeFile(t, filepath.Join(dir, "old", "empty"), "")
+				run("-c", ReleaseRunScript, src, image, "v2", first, "an old subject")
+				data, err := os.ReadFile(filepath.Join(src, c.gates[0]))
+				if err != nil {
+					t.Fatal(err)
+				}
+				file := filepath.Join(dir, "old", "release.json")
+				writeFile(t, file, fmt.Sprintf(`{"release": "v2", "subject": "an old subject", "gates": [{"path": %q, "sha256": "%x"}]}`,
+					c.gates[0], sha256.Sum256(data)))
+				old := exec.Command(python, "-m", "nookku", "gate", "release", file, "--root", image,
+					"--gate", filepath.Base(newest(t, image, "gates")))
+				old.Env = append(os.Environ(), "NOOKKU_HOME="+filepath.Join(dir, "home"))
+				text, err := old.CombinedOutput()
+				t.Logf("the old record: %v\n%s", err, text)
+				// A gate run removes the egress answer from its project.
+				if err := os.Rename(filepath.Join(src, ".nookku", "egress.json"), filepath.Join(image, ".nookku", "egress.json")); err != nil {
+					t.Fatal(err)
+				}
+				src = image
 			}
 			run(append(append([]string{"-c", ReleaseRunScript, src, project, "v2"}, c.gates...), testSubject)...)
 			if c.after != nil {

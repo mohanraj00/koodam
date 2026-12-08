@@ -29,6 +29,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	corev1beta1 "github.com/mohanraj00/koodam/api/v1beta1"
+	"github.com/mohanraj00/koodam/internal/evidence"
 )
 
 const (
@@ -57,10 +58,28 @@ func (r *AppVersionReconciler) versionPolicy(av *corev1beta1.AppVersion, ports [
 }
 
 // gatePassed is true if the weights of the spec apply to the version: the version has no gate, or
-// the controller accepted a record with the verdict pass.
+// the controller accepted a record with the verdict pass that applies to the spec.
 func gatePassed(av *corev1beta1.AppVersion) bool {
 	return av.Spec.Gate == nil || (av.Status.Evidence != nil && av.Status.Evidence.Verdict == corev1beta1.EvidencePass &&
-		meta.IsStatusConditionTrue(av.Status.Conditions, corev1beta1.AppVersionEvidence))
+		meta.IsStatusConditionTrue(av.Status.Conditions, corev1beta1.AppVersionEvidence) && recordApplies(av))
+}
+
+// recordApplies is true if the record of a gated version is a record for its spec. A controller
+// before v0.7.4 ignores contentDigest and releaseGates, so it can write a record for less than the
+// spec declares. A spec with none of these fields has no such record. Its record always applies,
+// so an upgrade never stops the traffic of a version from before v0.7.4.
+func recordApplies(av *corev1beta1.AppVersion) bool {
+	rec, kind := av.Status.Evidence, gateRecordKind(av)
+	if av.Spec.Gate.ContentDigest == "" && kind == corev1beta1.EvidenceGateResult {
+		return true
+	}
+	app := appContainer(&av.Spec.Template.PodTemplate.Spec)
+	if app == nil {
+		return false
+	}
+	digest, pinned := evidence.ImageDigest(app.Image)
+	return pinned && rec.Subject == gateSubject(av, digest) &&
+		(rec.RecordKind == kind || (rec.RecordKind == "" && kind == corev1beta1.EvidenceGateResult))
 }
 
 // gateOpen is true while the gate of the version has no end state. Only then the gate pod needs a

@@ -1571,6 +1571,7 @@ func autoConvert_v1alpha1_AppVersionGate_To_v1beta1_AppVersionGate(in *AppVersio
 	if err := Convert_v1alpha1_NookkuGate_To_v1beta1_NookkuGate(&in.Nookku, &out.Nookku, s); err != nil {
 		return err
 	}
+	out.ContentDigest = in.ContentDigest
 	return nil
 }
 
@@ -1583,6 +1584,7 @@ func autoConvert_v1beta1_AppVersionGate_To_v1alpha1_AppVersionGate(in *v1beta1.A
 	if err := Convert_v1beta1_NookkuGate_To_v1alpha1_NookkuGate(&in.Nookku, &out.Nookku, s); err != nil {
 		return err
 	}
+	out.ContentDigest = in.ContentDigest
 	return nil
 }
 
@@ -1997,6 +1999,7 @@ func autoConvert_v1alpha1_EvidenceRecord_To_v1beta1_EvidenceRecord(in *EvidenceR
 	out.Source = v1beta1.EvidenceSource(in.Source)
 	out.Subject = in.Subject
 	out.Verdict = v1beta1.EvidenceVerdict(in.Verdict)
+	out.RecordKind = v1beta1.EvidenceRecordKind(in.RecordKind)
 	out.ID = in.ID
 	out.Digest = in.Digest
 	out.Integrity = v1beta1.EvidenceIntegrity(in.Integrity)
@@ -2015,6 +2018,7 @@ func autoConvert_v1beta1_EvidenceRecord_To_v1alpha1_EvidenceRecord(in *v1beta1.E
 	out.Source = EvidenceSource(in.Source)
 	out.Subject = in.Subject
 	out.Verdict = EvidenceVerdict(in.Verdict)
+	out.RecordKind = EvidenceRecordKind(in.RecordKind)
 	out.ID = in.ID
 	out.Digest = in.Digest
 	out.Integrity = EvidenceIntegrity(in.Integrity)
@@ -2337,6 +2341,7 @@ func autoConvert_v1alpha1_NookkuGate_To_v1beta1_NookkuGate(in *NookkuGate, out *
 	out.Image = in.Image
 	out.Root = in.Root
 	out.GateFile = in.GateFile
+	out.ReleaseGates = in.ReleaseGates
 	out.DeadlineSeconds = in.DeadlineSeconds
 	return nil
 }
@@ -2350,6 +2355,7 @@ func autoConvert_v1beta1_NookkuGate_To_v1alpha1_NookkuGate(in *v1beta1.NookkuGat
 	out.Image = in.Image
 	out.Root = in.Root
 	out.GateFile = in.GateFile
+	out.ReleaseGates = in.ReleaseGates
 	out.DeadlineSeconds = in.DeadlineSeconds
 	return nil
 }
