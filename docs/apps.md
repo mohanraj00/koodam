@@ -305,6 +305,8 @@ With the egress proxy, each AppVersion gets a NetworkPolicy and the condition `T
 
 Set `apps.apiServerEgress` to egress rules for the API server endpoint addresses to permit Kubernetes API calls from an App pod. This value needs `egressProxy.enabled` and `apps.sharedResources`. The chart gives the rules to the manager with `--app-api-server-egress` and permits `template.rules` in its watched namespaces. The manager adds the egress rules only to versions with `template.rules`. For such a version, the condition `TracedEgress` is `True` with the reason `ProxyAndAPIServer`, because the calls to the API server have no span. Each rule needs a port, and each peer must be an `ipBlock` with one address (`/32` or `/128`). The manager refuses other rules. From v0.7.0, the manager also refuses a peer with a loopback, link-local, unspecified, multicast or cloud metadata address. With an empty list, the admission policy refuses new templates with rules, and the NetworkPolicy permits egress only to the proxy. For a non-Helm install, set the flag and configure the `apiServerEgress` variable of the admission policy for the same namespaces.
 
+The proxy does not carry database traffic, and the NetworkPolicy of the version blocks it. [An App with a database](app-database.md) has the steps for a database in the cluster and for a database at a fixed address.
+
 ## Errors
 
 | Object | Condition and reason | Meaning |

@@ -108,4 +108,4 @@ The e2e test `Traced egress` (#145) does the same checks on kind for each change
 - The pod has no direct IPv6 egress. The e2e test does not test IPv6.
 - The proxy permits only the ports in `egressProxy.httpPorts` and `egressProxy.connectPorts`. Thus `git` over SSH on port 22 does not work. Use HTTPS for git.
 - A managed cluster can have more paths out of a pod, for example the cloud metadata service, a node-local DNS cache or a public API server address. Make sure that the NetworkPolicy blocks each path before you trust the spans. The e2e test checks kind only.
-- An external database, or an app at a private address outside `extraEgress`, does not work in a pod with the egress proxy.
+- An external database, or an app at a private address outside `extraEgress`, does not work in an Agent pod or a Workspace pod with the egress proxy. For an App pod, add a NetworkPolicy ([An App with a database](app-database.md)). That traffic has no span.

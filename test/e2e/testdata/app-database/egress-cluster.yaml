@@ -1,0 +1,23 @@
+# The pods of the App library can connect to the database pods in the cluster, on port 5432 only.
+# docs/app-database.md has the same object.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: library-to-db
+  namespace: library
+spec:
+  podSelector:
+    matchLabels:
+      koodam.dev/app: library
+  policyTypes: [Egress]
+  egress:
+  - to:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: library-db
+      podSelector:
+        matchLabels:
+          app: library-db
+    ports:
+    - protocol: TCP
+      port: 5432
