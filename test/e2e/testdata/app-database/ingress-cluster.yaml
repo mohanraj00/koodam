@@ -1,0 +1,23 @@
+# Only the pods of the App library can connect to the database pods.
+# docs/app-database.md has the same object.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: library-db
+  namespace: library-db
+spec:
+  podSelector:
+    matchLabels:
+      app: library-db
+  policyTypes: [Ingress]
+  ingress:
+  - from:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: library
+      podSelector:
+        matchLabels:
+          koodam.dev/app: library
+    ports:
+    - protocol: TCP
+      port: 5432

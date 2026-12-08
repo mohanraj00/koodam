@@ -1,0 +1,19 @@
+# The pods of the App library can connect to the fixed address, on port 5432 only. The test
+# replaces 203.0.113.10 with the address of its database. docs/app-database.md has the same object.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: library-to-db-external
+  namespace: library
+spec:
+  podSelector:
+    matchLabels:
+      koodam.dev/app: library
+  policyTypes: [Egress]
+  egress:
+  - to:
+    - ipBlock:
+        cidr: 203.0.113.10/32
+    ports:
+    - protocol: TCP
+      port: 5432

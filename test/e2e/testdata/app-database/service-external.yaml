@@ -1,0 +1,29 @@
+# A name in the cluster domain for the database at a fixed address. The test replaces 203.0.113.10
+# with the address of its database. docs/app-database.md has the same objects.
+apiVersion: v1
+kind: Service
+metadata:
+  name: library-db-external
+  namespace: library
+spec:
+  clusterIP: None
+  ports:
+  - name: postgres
+    protocol: TCP
+    port: 5432
+---
+apiVersion: discovery.k8s.io/v1
+kind: EndpointSlice
+metadata:
+  name: library-db-external-1
+  namespace: library
+  labels:
+    kubernetes.io/service-name: library-db-external
+    endpointslice.kubernetes.io/managed-by: library-operator
+addressType: IPv4
+ports:
+- name: postgres
+  protocol: TCP
+  port: 5432
+endpoints:
+- addresses: ["203.0.113.10"]

@@ -2,6 +2,12 @@
 
 This file records the changes for each Koodam version. The newest version is first.
 
+## Unreleased
+
+### Apps
+
+- The page [docs/app-database.md](docs/app-database.md) has the steps for an App that connects to a database in the cluster or at a fixed address outside the cluster, with the egress proxy. A kind test does the steps ([#642](https://github.com/mohanraj00/koodam/issues/642)).
+
 ## v0.7.3 (2026-12-03)
 
 v0.7.3 is a patch release of v0.7.2. The API stays `v1beta1`, and the storage version of each CRD does not change. [Upgrade notes for v0.7.3](#upgrade-notes-for-v073) lists the changes that need a step, and [docs/upgrade.md](docs/upgrade.md#upgrade-to-v073) has the steps.
