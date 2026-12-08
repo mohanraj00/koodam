@@ -83,6 +83,7 @@ This change applies from v0.7.4 ([#640](https://github.com/mohanraj00/koodam/iss
 
 - `spec.gate.nookku.gateFile` is optional, in `v1alpha1` and `v1beta1`. A gate has exactly one of `gateFile` and the new field `releaseGates`. Each manifest from before v0.7.4 has a `gateFile`, so it stays valid.
 - A client that reads an AppVersion must accept a gate with no `gateFile`.
+- `spec.gate.contentDigest` is a new optional field, in `v1alpha1` and `v1beta1`.
 - `status.evidence.recordKind` is a new optional field. A `nookku-gate` record with no value is a `gate-result`.
 - The subject of a version with `spec.gate.contentDigest` has the form `koodam.dev/appversion/v2:`. The subject of each other version does not change.
 

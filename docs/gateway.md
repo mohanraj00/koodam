@@ -1,6 +1,6 @@
 # The gateway model
 
-Release: v0.7.3.
+Release: v0.7.4.
 
 Koodam has 2 ways to run an agent:
 
@@ -50,7 +50,7 @@ Do not use `echo` for the key. `echo` adds a newline at the end, and the newline
 Then install the chart:
 
 ```sh
-VERSION=0.7.3
+VERSION=0.7.4
 helm install koodam oci://ghcr.io/mohanraj00/charts/koodam --version "$VERSION" -n koodam-system \
   -f "https://raw.githubusercontent.com/mohanraj00/koodam/v$VERSION/charts/koodam/values-bundled.yaml"
 ```

@@ -1,6 +1,6 @@
 # Model registry and response cache: design
 
-Release: v0.7.3.
+Release: v0.7.4.
 
 Status: decided design. The decision is on [#249](https://github.com/mohanraj00/koodam/issues/249). The registry keys and the controller refusal are built ([#408](https://github.com/mohanraj00/koodam/issues/408)). The downloadable model files are built ([#623](https://github.com/mohanraj00/koodam/issues/623)). [gateway.md](gateway.md#the-model-registry) tells how to use them. The gateway hook and the response cache are not built.
 

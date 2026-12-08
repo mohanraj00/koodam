@@ -1,6 +1,6 @@
 # Operations page
 
-Release: v0.7.3.
+Release: v0.7.4.
 
 The operations page is a read-only web page of the [spend API](spend-api.md). It shows the runs, the detail of one run, the spend in a period by a label and by namespace, and the period budget of each namespace. It has no action that changes the cluster.
 

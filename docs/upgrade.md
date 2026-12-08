@@ -2,6 +2,65 @@
 
 This page has the upgrade steps of each release. The newest release is first.
 
+## Upgrade to v0.7.4
+
+v0.7.4 is a patch release of v0.7.3. The API stays `v1beta1`. The storage version of each CRD does not change, so you do not run `hack/migrate-storage.sh` again. If you upgrade from a release before v0.7.3, first do the steps of [Upgrade to v0.7.3](#upgrade-to-v073).
+
+Run `helm upgrade` with the chart version `0.7.4`. Read the items below before the upgrade.
+
+### The AppVersion CRD and the Agent CRD
+
+The AppVersion CRD gets the optional fields `spec.gate.contentDigest`, `spec.gate.nookku.releaseGates` and `status.evidence.recordKind`, in `v1alpha1` and `v1beta1`. `spec.gate.nookku.gateFile` becomes optional. The Agent CRD gets the optional field `status.evidence.recordKind` and new description text. The other CRDs do not change.
+
+- `helm upgrade` changes the AppVersion CRD if `apps.enabled` and `apps.sharedResources` are `true`.
+- `helm upgrade` changes the Agent CRD if `conversion.enabled` is `true`.
+- If your cluster has 2 installs, first upgrade the install that owns the CRDs.
+
+If you apply the CRDs without the chart, apply the AppVersion CRD of v0.7.4 before the new controller starts. The file is `config/apps/crd/bases/core.koodam.dev_appversions.yaml`. Use `kubectl apply --server-side --force-conflicts`. With the old CRD, the API server does not keep the new fields. The Agent controller does not write `recordKind`, so the order of the Agent CRD has no effect.
+
+### The new evidence gate fields
+
+The release form (`releaseGates`) and the content digest (`contentDigest`) are new in v0.7.4. [evidence-gate.md](evidence-gate.md#the-release-form) has the rules. A version with none of these fields keeps its evidence and its weight.
+
+Use the new fields only after each controller in the cluster is v0.7.4. The Deployment can be Available while a v0.7.3 pod still runs. Thus wait for the end of the rollout, and then make sure that no v0.7.3 controller pod stays:
+
+```sh
+kubectl rollout status deployment/<fullname>-controller-manager -n <namespace>
+kubectl get pods -n <namespace> -l control-plane=controller-manager \
+  -o jsonpath='{range .items[*]}{.metadata.name}{" "}{.spec.containers[0].image}{"\n"}{end}'
+```
+
+A v0.7.3 controller ignores the new fields:
+
+- With `contentDigest`, it can give traffic to a version with content that the gate did not name. The v0.7.4 controller refuses such a record with the reason `SubjectMismatch`.
+- With only `releaseGates`, it gives the reason `NotVerified`.
+
+The 2 reasons are final. Make a new AppVersion after the upgrade.
+
+The gate image of a version with `releaseGates` must have Nookku 1.1.0 or later.
+
+### A gate with no gateFile
+
+`spec.gate.nookku.gateFile` is now optional. A gate has exactly one of `gateFile` and `releaseGates`. Each manifest from before v0.7.4 stays valid. If a client or a script reads an AppVersion, it must accept a gate with no `gateFile` ([compatibility.md](compatibility.md#the-gate-file-of-an-appversion)).
+
+### Nookku 1.1.0 in the data image
+
+The Nookku data image of v0.7.4 (`ghcr.io/mohanraj00/koodam-nookku`) has Nookku 1.1.0. The upgrade does not change `nookku.image`. To use Nookku 1.1.0 in the [Nookku preset](nookku-preset.md), set `nookku.image` to the digest of the v0.7.4 image. The gate of an AppVersion uses the Nookku of your gate image, so the new data image does not change it.
+
+### The Workspace restart of v0.7.4
+
+The default Workspace image and the harness installer image change to the images of v0.7.4. Thus each running Workspace pod with no `spec.image` or with a harness starts again one time after the upgrade. The home PVC stays. Close the open SSH sessions before the upgrade.
+
+### Downgrade to v0.7.3
+
+If no AppVersion uses `contentDigest` or `releaseGates`, start at step 5. If not, do these steps in this order:
+
+1. Create no new AppVersion with `contentDigest` or `releaseGates`.
+2. Wait until each gate of such a version has an end state.
+3. Move the traffic to versions with none of these fields.
+4. [Retire](apps.md#retire-a-version) and delete each version with one of these fields, also a version with no traffic. A v0.7.3 controller gives `True/Passed` for each stored record with the verdict `pass`, also for a record that v0.7.4 refused.
+5. Downgrade to v0.7.3. With the chart, `helm upgrade` with the chart version `0.7.3` also puts back the v0.7.3 CRDs. Without the chart, downgrade the controller, and then the CRDs if necessary.
+
 ## Upgrade to v0.7.3
 
 v0.7.3 is a patch release of v0.7.2. The API stays `v1beta1`. The storage version of each CRD does not change, and no CRD changes, so you do not run `hack/migrate-storage.sh` again. If you upgrade from a release before v0.7.2, first do the steps of [Upgrade to v0.7.2](#upgrade-to-v072).

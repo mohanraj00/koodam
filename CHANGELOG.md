@@ -4,6 +4,17 @@ This file records the changes for each Koodam version. The newest version is fir
 
 ## Unreleased
 
+## v0.7.4 (2026-12-08)
+
+v0.7.4 is a patch release of v0.7.3. The API stays `v1beta1`, and the storage version of each CRD does not change. [Upgrade notes for v0.7.4](#upgrade-notes-for-v074) lists the changes that need a step, and [docs/upgrade.md](docs/upgrade.md#upgrade-to-v074) has the steps. [docs/compatibility.md](docs/compatibility.md#the-gate-file-of-an-appversion) has the compatibility statement of the new gate fields.
+
+### Upgrade notes for v0.7.4
+
+- **The new evidence gate fields.** `spec.gate.contentDigest` and `spec.gate.nookku.releaseGates` of an AppVersion are optional. `helm upgrade` changes the AppVersion CRD. If you apply the CRDs without the chart, apply the AppVersion CRD before the new controller starts ([docs/upgrade.md](docs/upgrade.md#the-appversion-crd-and-the-agent-crd)). Use the new fields only after the rollout of the v0.7.4 controller ends ([docs/upgrade.md](docs/upgrade.md#the-new-evidence-gate-fields)).
+- **A gate with no `gateFile`.** A client that reads an AppVersion must accept a gate with no `gateFile` ([docs/upgrade.md](docs/upgrade.md#a-gate-with-no-gatefile)).
+- **Nookku 1.1.0.** The Nookku data image of v0.7.4 has Nookku 1.1.0. The upgrade does not change `nookku.image` ([docs/upgrade.md](docs/upgrade.md#nookku-110-in-the-data-image)).
+- **Workspace restart.** The default Workspace image and the harness installer image are the images of v0.7.4. Each running Workspace pod with no `spec.image` or with a harness starts again one time after the upgrade. The home PVC stays ([docs/upgrade.md](docs/upgrade.md#the-workspace-restart-of-v074)).
+
 ### Apps
 
 - The page [docs/app-database.md](docs/app-database.md) has the steps for an App that connects to a database in the cluster or at a fixed address outside the cluster, with the egress proxy. A kind test does the steps ([#642](https://github.com/mohanraj00/koodam/issues/642)).
@@ -12,6 +23,10 @@ This file records the changes for each Koodam version. The newest version is fir
 ### Gateway
 
 - [docs/gateway.md](docs/gateway.md#an-embedding-model) shows an embedding model behind the gateway, with its price, its controls and its limits. A kind test covers the spend, the budget, the spend limit of a tenant and the model access of an embedding call ([#641](https://github.com/mohanraj00/koodam/issues/641)).
+
+### Nookku
+
+- Pin Nookku 1.1.0 in `internal/evidence/nookku.pin`, with the plugin hashes of the tag `v1.1.0` in `images/nookku/plugin.sha256`. The evidence gate tests and the Nookku data image use this pin. Nookku 1.1.0 keeps the gate result version 1 ([#639](https://github.com/mohanraj00/koodam/pull/639)).
 
 ## v0.7.3 (2026-12-03)
 
