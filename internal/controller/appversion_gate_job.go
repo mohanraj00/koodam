@@ -37,10 +37,12 @@ const (
 	// gateLabel is the label of the gate Job and its pod, with the version name. The pod does not
 	// have the labels of the version, so it is not behind the Service of the version.
 	gateLabel = "koodam.dev/app-gate"
-	// gateRunContainer is the init container that runs nookku gate run.
+	// gateRunContainer is the init container that runs each gate file.
 	gateRunContainer = "gate"
-	// gateVerifyContainer is the container that runs nookku gate verify and writes the report.
+	// gateVerifyContainer is the container that verifies the result or the release record and writes the report.
 	gateVerifyContainer = "verify"
+	// gatePython is the program of the two containers.
+	gatePython = "python3"
 	// gateWorkDir has the copy of the project, with the tests and the gate folder.
 	gateWorkDir = "/koodam/gate"
 	// gateHomeDir is NOOKKU_HOME, with the copies of the seals.
@@ -77,15 +79,41 @@ func gateTarget(av *corev1beta1.AppVersion, deploy *appsv1.Deployment) string {
 	return fmt.Sprintf("%s.%s.svc:%d", appVersionName(av), av.Namespace, port)
 }
 
+// gateSubject is the subject of the evidence of a version with this image digest.
+func gateSubject(av *corev1beta1.AppVersion, digest string) string {
+	return evidence.AppVersionContentSubject(av.Namespace, av.Name, av.UID, digest, av.Spec.Gate.ContentDigest)
+}
+
+// gateRecordKind is the kind of the record that the form of the spec gives.
+func gateRecordKind(av *corev1beta1.AppVersion) corev1beta1.EvidenceRecordKind {
+	if len(av.Spec.Gate.Nookku.ReleaseGates) > 0 {
+		return corev1beta1.EvidenceReleaseRecord
+	}
+	return corev1beta1.EvidenceGateResult
+}
+
+// gatePrograms gives the arguments of python3 -c for the two containers of the form in the spec.
+// The subject is the last argument of the run program.
+func gatePrograms(av *corev1beta1.AppVersion, project, subject string) (run, verify []string) {
+	g := av.Spec.Gate.Nookku
+	if gateRecordKind(av) == corev1beta1.EvidenceGateResult {
+		return []string{evidence.RunScript, g.Root, project, g.GateFile, subject},
+			[]string{evidence.VerifyScript, project, gateReportPath}
+	}
+	return slices.Concat([]string{evidence.ReleaseRunScript, g.Root, project, av.Name}, g.ReleaseGates, []string{subject}),
+		slices.Concat([]string{evidence.ReleaseVerifyScript, project, gateReportPath, g.Root, av.Name}, g.ReleaseGates)
+}
+
 // gatePod is the pod of the gate Job. It has no ServiceAccount token, no gateway key and no
 // Secret. The two containers have a fixed argv: no value of the spec goes through a shell. The
 // verify container mounts the two volumes read-only.
 func gatePod(av *corev1beta1.AppVersion, target, subject string) corev1.PodSpec {
 	const work, home = "gate-work", "nookku-home"
-	g, project := av.Spec.Gate.Nookku, gateWorkDir+"/project"
-	container := func(name string, readOnly bool, env []corev1.EnvVar, argv ...string) corev1.Container {
-		return corev1.Container{Name: name, Image: g.Image, Command: argv,
-			Env: append([]corev1.EnvVar{{Name: gateHomeEnv, Value: gateHomeDir}}, env...),
+	run, verify := gatePrograms(av, gateWorkDir+"/project", subject)
+	container := func(name string, readOnly bool, env []corev1.EnvVar, program []string) corev1.Container {
+		return corev1.Container{Name: name, Image: av.Spec.Gate.Nookku.Image,
+			Command: append([]string{gatePython, "-c"}, program...),
+			Env:     append([]corev1.EnvVar{{Name: gateHomeEnv, Value: gateHomeDir}}, env...),
 			VolumeMounts: []corev1.VolumeMount{{Name: work, MountPath: gateWorkDir, ReadOnly: readOnly},
 				{Name: home, MountPath: gateHomeDir, ReadOnly: readOnly}},
 			SecurityContext: &corev1.SecurityContext{AllowPrivilegeEscalation: new(false),
@@ -97,11 +125,9 @@ func gatePod(av *corev1beta1.AppVersion, target, subject string) corev1.PodSpec 
 		AutomountServiceAccountToken: new(false),
 		EnableServiceLinks:           new(false),
 		InitContainers: []corev1.Container{container(gateRunContainer, false,
-			[]corev1.EnvVar{{Name: gateTargetEnv, Value: target}},
-			"python3", "-c", evidence.RunScript, g.Root, project, g.GateFile, subject)},
-		Containers: []corev1.Container{container(gateVerifyContainer, true, nil,
-			"python3", "-c", evidence.VerifyScript, project, gateReportPath)},
-		Volumes: []corev1.Volume{{Name: work, VolumeSource: empty}, {Name: home, VolumeSource: empty}},
+			[]corev1.EnvVar{{Name: gateTargetEnv, Value: target}}, run)},
+		Containers: []corev1.Container{container(gateVerifyContainer, true, nil, verify)},
+		Volumes:    []corev1.Volume{{Name: work, VolumeSource: empty}, {Name: home, VolumeSource: empty}},
 	}
 }
 

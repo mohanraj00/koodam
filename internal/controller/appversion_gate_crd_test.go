@@ -18,6 +18,7 @@ package controller
 
 import (
 	"context"
+	"fmt"
 	"strings"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -29,6 +30,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	corev1alpha1 "github.com/mohanraj00/koodam/api/v1alpha1"
 	corev1beta1 "github.com/mohanraj00/koodam/api/v1beta1"
 )
 
@@ -133,7 +135,7 @@ var _ = Describe("AppVersion gate CRD", func() {
 	It("refuses a change, a removal and a late add of the gate", func() {
 		v := newVersion("gate-fixed", newGate())
 		Expect(create(v)).To(Succeed())
-		v.Spec.Gate.Nookku.GateFile = "gates/other.json"
+		v.Spec.Gate.Nookku.GateFile = gateTestOtherFile
 		expectInvalid(k8sClient.Update(ctx, v), "spec.gate is immutable.")
 
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(v), v)).To(Succeed())
@@ -144,6 +146,87 @@ var _ = Describe("AppVersion gate CRD", func() {
 		Expect(create(plain)).To(Succeed())
 		plain.Spec.Gate = newGate()
 		expectInvalid(k8sClient.Update(ctx, plain), "spec.gate is immutable.")
+	})
+
+	// newRelease is a gate in the release form.
+	newRelease := func(files ...string) *corev1beta1.AppVersionGate {
+		return &corev1beta1.AppVersionGate{ContentDigest: digest,
+			Nookku: corev1beta1.NookkuGate{Image: gateImage, Root: gateRoot, ReleaseGates: files}}
+	}
+
+	It("accepts the release form and a content digest with each form", func() {
+		v := newVersion("gate-release", newRelease(gateTestOrders, gateTestRefunds))
+		Expect(create(v)).To(Succeed())
+		Expect(v.Spec.Gate.Nookku.ReleaseGates).To(Equal([]string{gateTestOrders, gateTestRefunds}))
+		Expect(v.Spec.Gate.ContentDigest).To(Equal(digest))
+		single := newGate()
+		single.ContentDigest = digest
+		Expect(create(newVersion("gate-content", single))).To(Succeed())
+
+		// v1alpha1 has the same fields, so a client of that version does not remove them.
+		old := &corev1alpha1.AppVersion{}
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(v), old)).To(Succeed())
+		Expect(old.Spec.Gate.Nookku.ReleaseGates).To(Equal(v.Spec.Gate.Nookku.ReleaseGates))
+		Expect(old.Spec.Gate.ContentDigest).To(Equal(digest))
+	})
+
+	It("accepts the maximum release form, and the API server accepts its gate Job", func() {
+		files := make([]string, 200, 201)
+		for i := range files {
+			files[i] = fmt.Sprintf("%0512d", i)
+		}
+		v := newVersion("gate-max", newRelease(files...))
+		Expect(create(v)).To(Succeed())
+		job := gateJob(v, "kd-gate-max.default.svc:8080", gateSubject(v, digest))
+		Expect(k8sClient.Create(ctx, job)).To(Succeed())
+		DeferCleanup(func() {
+			Expect(k8sClient.Delete(ctx, job, client.PropagationPolicy(metav1.DeletePropagationBackground))).To(Succeed())
+		})
+		Expect(isGatePod(&job.Spec.Template.Spec, v, "kd-gate-max.default.svc:8080")).To(BeTrue())
+		expectInvalid(create(newVersion("gate-over", newRelease(append(files, "x")...))), "Too many")
+	})
+
+	It("refuses a release form that is not valid", func() {
+		const one = "Set one of gateFile and releaseGates."
+		both, none := newRelease(gateFile), newRelease()
+		both.Nookku.GateFile = gateFile
+		expectInvalid(create(newVersion("gate-bad", both)), one)
+		expectInvalid(create(newVersion("gate-bad", none)), one)
+		for message, file := range map[string]string{
+			"must not have a .. part": "gates/../../x.json", "should match": "/gates/x.json", "Too long": strings.Repeat("a", 513)} {
+			expectInvalid(create(newVersion("gate-bad", newRelease(gateFile, file))), message)
+		}
+		expectInvalid(create(newVersion("gate-bad", newRelease("--root=/x"))), "should match")
+		expectInvalid(create(newVersion("gate-bad", newRelease(gateFile, gateFile))), "Duplicate value")
+		for _, content := range []string{"sha256:abc", strings.ToUpper(digest), digest + "0", strings.Repeat("a", 64)} {
+			gate := newRelease(gateFile)
+			gate.ContentDigest = content
+			Expect(apierrors.IsInvalid(create(newVersion("gate-bad", gate)))).To(BeTrue(), content)
+		}
+	})
+
+	It("refuses a change of the release form and of the content digest", func() {
+		v := newVersion("gate-release-fixed", newRelease(gateTestOrders, gateTestRefunds))
+		Expect(create(v)).To(Succeed())
+		for name, change := range map[string]func(*corev1beta1.AppVersionGate){
+			"a removed gate file": func(g *corev1beta1.AppVersionGate) { g.Nookku.ReleaseGates = g.Nookku.ReleaseGates[:1] },
+			"a different gate file": func(g *corev1beta1.AppVersionGate) {
+				g.Nookku.ReleaseGates = []string{gateTestOrders, gateTestOtherFile}
+			},
+			"a different order": func(g *corev1beta1.AppVersionGate) {
+				g.Nookku.ReleaseGates = []string{gateTestRefunds, gateTestOrders}
+			},
+			"the single form":          func(g *corev1beta1.AppVersionGate) { g.Nookku.ReleaseGates, g.Nookku.GateFile = nil, gateFile },
+			"a removed content digest": func(g *corev1beta1.AppVersionGate) { g.ContentDigest = "" },
+			"a different content digest": func(g *corev1beta1.AppVersionGate) {
+				g.ContentDigest = strings.Replace(digest, "2", "3", 1)
+			},
+		} {
+			By(name)
+			got := v.DeepCopy()
+			change(got.Spec.Gate)
+			expectInvalid(k8sClient.Update(ctx, got), "spec.gate is immutable.")
+		}
 	})
 
 	It("writes status.evidence one time", func() {
@@ -179,6 +262,7 @@ var _ = Describe("AppVersion gate CRD", func() {
 			"a subject":   func(r *corev1beta1.EvidenceRecord) { r.Subject = strings.Repeat("s", 513) },
 			"an id":       func(r *corev1beta1.EvidenceRecord) { r.ID = "" },
 			"integrity":   func(r *corev1beta1.EvidenceRecord) { r.Integrity = "none" },
+			"a kind":      func(r *corev1beta1.EvidenceRecord) { r.RecordKind = "result" },
 			"the version": func(r *corev1beta1.EvidenceRecord) { r.NookkuVersion = strings.Repeat("9", 65) },
 		} {
 			v := newVersion("gate-bad-record", newGate())

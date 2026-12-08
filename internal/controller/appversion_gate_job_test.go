@@ -38,6 +38,10 @@ const (
 	gateTestOtherImage = "registry.example.com/other:v1"
 	gateTestRoot       = "/project"
 	gateTestFile       = "gates/release.json"
+	gateTestOtherFile  = "gates/other.json"
+	// The gate files of the release form.
+	gateTestOrders  = "gates/orders.json"
+	gateTestRefunds = "gates/refunds.json"
 )
 
 // The spec of the gate Job. These tests use no API server.
@@ -97,10 +101,10 @@ var _ = Describe("AppVersion gate Job", func() {
 		Expect(spec.InitContainers).To(HaveLen(1))
 		Expect(spec.Containers).To(HaveLen(1))
 		gate, verify := spec.InitContainers[0], spec.Containers[0]
-		Expect(gate.Command).To(Equal([]string{"python3", "-c", evidence.RunScript, gateTestRoot,
+		Expect(gate.Command).To(Equal([]string{gatePython, "-c", evidence.RunScript, gateTestRoot,
 			gateWorkDir + "/project", gateTestFile, subject}))
 		Expect(gate.Env).To(Equal([]corev1.EnvVar{{Name: gateHomeEnv, Value: gateHomeDir}, {Name: gateTargetEnv, Value: target}}))
-		Expect(verify.Command).To(Equal([]string{"python3", "-c", evidence.VerifyScript, gateWorkDir + "/project", gateReportPath}))
+		Expect(verify.Command).To(Equal([]string{gatePython, "-c", evidence.VerifyScript, gateWorkDir + "/project", gateReportPath}))
 		Expect(verify.Env).To(Equal([]corev1.EnvVar{{Name: gateHomeEnv, Value: gateHomeDir}}))
 		for _, c := range []corev1.Container{gate, verify} {
 			Expect(c.Image).To(Equal(gateTestImage))
@@ -193,7 +197,7 @@ var _ = Describe("AppVersion gate Job", func() {
 			"a different verify image": func(p *corev1.PodSpec) { p.Containers[0].Image = gateTestOtherImage },
 			"a different run image":    func(p *corev1.PodSpec) { p.InitContainers[0].Image = gateTestOtherImage },
 			"a different verify argv":  func(p *corev1.PodSpec) { p.Containers[0].Command = []string{"true"} },
-			"a different gate file":    func(p *corev1.PodSpec) { p.InitContainers[0].Command[5] = "gates/other.json" },
+			"a different gate file":    func(p *corev1.PodSpec) { p.InitContainers[0].Command[5] = gateTestOtherFile },
 			"a different target":       func(p *corev1.PodSpec) { *p = gatePod(av, "kd-v1.store.svc:8080", subject) },
 			"an env from a Secret":     func(p *corev1.PodSpec) { p.Containers[0].EnvFrom = make([]corev1.EnvFromSource, 1) },
 			"args":                     func(p *corev1.PodSpec) { p.Containers[0].Args = []string{"x"} },

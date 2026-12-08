@@ -51,9 +51,13 @@ func (r *AppVersionReconciler) applyGate(ctx context.Context, av *corev1beta1.Ap
 			Status: s, Reason: reason, Message: msg, ObservedGeneration: av.Generation})
 	}
 	if rec := av.Status.Evidence; rec != nil {
-		if rec.Verdict == corev1beta1.EvidencePass {
+		switch {
+		case !recordApplies(av):
+			set(metav1.ConditionFalse, corev1beta1.EvidenceSubjectMismatch,
+				"The record of the version is not a record for its content digest, its image and its gate files.")
+		case rec.Verdict == corev1beta1.EvidencePass:
 			set(metav1.ConditionTrue, corev1beta1.EvidencePassed, "The controller accepted a record with the verdict pass.")
-		} else {
+		default:
 			set(metav1.ConditionFalse, corev1beta1.EvidenceFailed, "The controller accepted a record with the verdict fail.")
 		}
 		return nil
@@ -71,7 +75,7 @@ func (r *AppVersionReconciler) applyGate(ctx context.Context, av *corev1beta1.Ap
 			"A gated version must name the image of the app container by a sha256 digest.")
 		return nil
 	}
-	subject, target := evidence.AppVersionSubject(av.Namespace, av.Name, av.UID, digest), gateTarget(av, deploy)
+	subject, target := gateSubject(av, digest), gateTarget(av, deploy)
 	pod := &deploy.Spec.Template.Spec
 	policy := gatePolicy(av, r.Claim.claimPorts(pod, appContainer(pod).Ports))
 	job := &batchv1.Job{}
@@ -88,7 +92,11 @@ func (r *AppVersionReconciler) applyGate(ctx context.Context, av *corev1beta1.Ap
 	for _, c := range job.Status.Conditions {
 		switch {
 		case c.Type == batchv1.JobFailed && c.Status == corev1.ConditionTrue:
-			set(metav1.ConditionFalse, corev1beta1.EvidenceJobFailed, "The gate Job failed after its retries, or its deadline ended.")
+			msg := "The gate Job failed after its retries, or its deadline ended."
+			if gateRecordKind(av) == corev1beta1.EvidenceReleaseRecord {
+				msg += " The time in deadlineSeconds is for all gate files of releaseGates together."
+			}
+			set(metav1.ConditionFalse, corev1beta1.EvidenceJobFailed, msg)
 			return nil
 		case c.Type == batchv1.JobComplete && c.Status == corev1.ConditionTrue:
 			return r.checkGate(ctx, av, job, target, subject, set)
@@ -199,7 +207,11 @@ func (r *AppVersionReconciler) checkGate(ctx context.Context, av *corev1beta1.Ap
 	if len(reports) == 1 {
 		msg = reports[0]
 	}
-	rep, err := evidence.ParseReport(msg)
+	kind, parse := gateRecordKind(av), evidence.ParseReport
+	if kind == corev1beta1.EvidenceReleaseRecord {
+		parse = evidence.ParseReleaseReport
+	}
+	rep, err := parse(msg)
 	if err != nil {
 		set(metav1.ConditionFalse, corev1beta1.EvidenceNotVerified, "The report of the gate Job is not valid: "+err.Error()+".")
 		return nil
@@ -209,7 +221,8 @@ func (r *AppVersionReconciler) checkGate(ctx context.Context, av *corev1beta1.Ap
 	switch reason {
 	case corev1beta1.EvidencePassed, corev1beta1.EvidenceFailed:
 		av.Status.Evidence = &corev1beta1.EvidenceRecord{
-			Source: corev1beta1.EvidenceSourceNookkuGate, Subject: rep.Subject, Verdict: verdict, ID: rep.Gate,
+			Source: corev1beta1.EvidenceSourceNookkuGate, Subject: rep.Subject, Verdict: verdict,
+			RecordKind: kind, ID: rep.ID(),
 			Digest: "sha256:" + rep.SHA256, Integrity: corev1beta1.EvidenceSeal, NookkuVersion: rep.Nookku,
 			CheckedAt: metav1.NewTime(r.now().UTC().Truncate(time.Second)),
 		}
@@ -221,6 +234,11 @@ func (r *AppVersionReconciler) checkGate(ctx context.Context, av *corev1beta1.Ap
 			"For example, the model provider can limit the rate of calls or a service can stop. "+
 			"Create a new AppVersion to run the gate again when the cause is gone.")
 	default:
+		if kind == corev1beta1.EvidenceReleaseRecord {
+			set(metav1.ConditionFalse, reason, "The release record cannot be used: it is missing, it changed, "+
+				"it does not have the gate files of the spec, or its verdict does not agree with the exit code of the verify step.")
+			return nil
+		}
 		set(metav1.ConditionFalse, reason,
 			"The gate result cannot be used, or its verdict does not agree with the exit code of the verify step.")
 	}
