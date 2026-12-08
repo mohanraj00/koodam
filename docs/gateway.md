@@ -212,6 +212,97 @@ With `--mirror <address>`, the client downloads the file from `<address>/sha256/
 | `size_mismatch` | The file size is not the manifest size. |
 | `digest_mismatch` | The file digest is not the manifest digest. |
 
+### An embedding model
+
+An embedding model changes a text into a vector. A run or an App calls it on the route `/v1/embeddings` of the gateway. The key, the budget, the spend and the tenant limit apply to this call as they apply to a chat call.
+
+Add a route with an input price:
+
+```yaml
+gateway:
+  bundled:
+    litellm:
+      modelList:
+      - model_name: catalog-embeddings
+        version: openai/example-embeddings-2026-01
+        litellm_params:
+          model: openai/example-embeddings-2026-01
+          api_base: https://models.example/v1
+          api_key: os.environ/EMBEDDINGS_API_KEY
+          input_cost_per_token: "0.00000002"
+```
+
+- `version` is the registry key. It must be equal to `litellm_params.model`. Two embedding models give vectors that you cannot compare. If you change the version, use a new `model_name` and embed all the texts again.
+- `input_cost_per_token` is the price of 1 input token, in the currency of your budgets. An embedding call has no output tokens, so the item needs no output price. Write the price as a string, so that Helm keeps the number format.
+- `api_base` is for a server with an OpenAI-compatible API. [Upstream keys for the bundled gateway](#upstream-keys-for-the-bundled-gateway) has the steps for `api_key`.
+
+Then permit the model in the key. For example, a search App for a book catalog embeds the text of each book one time, and then it embeds each question of a reader:
+
+```yaml
+apiVersion: core.koodam.dev/v1beta1
+kind: AppVersion
+metadata:
+  name: catalog-v1
+spec:
+  appRef:
+    name: catalog
+  budgetPerDay: "2"
+  template:
+    models: [chat, catalog-embeddings]
+    podTemplate:
+      spec:
+        containers:
+        - name: app
+          image: registry.example.com/catalog:v1
+          ports:
+          - name: http
+            containerPort: 8080
+```
+
+An Agent has the same list in `spec.models`. The first model is the model of the harness, so put the chat model first.
+
+The address of the call depends on the kind:
+
+| Kind | Address | Key |
+| --- | --- | --- |
+| AppVersion | `$KOODAM_GATEWAY_URL/v1/embeddings` | The file `$KOODAM_GATEWAY_KEY_FILE` |
+| Agent | `$OPENAI_BASE_URL/embeddings` | `$OPENAI_API_KEY` |
+
+This command makes a call from an Agent pod:
+
+```sh
+curl -sS "$OPENAI_BASE_URL/embeddings" -H "Authorization: Bearer $OPENAI_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"catalog-embeddings","input":["a tale of two quiet rivers"]}'
+```
+
+The vector is in `data[0].embedding` of the answer. With a tenant claim, an App must also send the header `Koodam-Tenant-Token` ([tenants.md](tenants.md#the-tenant-token)).
+
+#### The controls of an embedding call
+
+| Control | Result |
+| --- | --- |
+| The spend | The input tokens times the input price. For an Agent, it is in `status.usage`, with zero output tokens. For a tenant of an App, it is in the status of the `TenantQuota`. |
+| The budget of the key | After the spend is at the `budget` of the Agent or the `budgetPerDay` of the AppVersion, the gateway refuses the next call with the status 422 and the error type `budget_exceeded`. |
+| The spend limit of a tenant | The gateway refuses the next call of the tenant with the same status and error type. A different tenant of the App can continue. |
+| The models of the key | If the key does not permit the model, the gateway refuses the call with the status 403 and the error type `key_model_access_denied`. |
+| The egress span | With the egress proxy, each call has a span of the kind `llm` with the path `/llm/v1/embeddings` ([egress-spans.md](egress-spans.md)). |
+
+The status 422 is from the LiteLLM version of the chart. A different version can give a different status, so read the error type in `error.type` of the answer.
+
+Make a plan for a refusal. For example, when the catalog App gets `budget_exceeded`, it uses its word search until the next day.
+
+The test `test/e2e/embedding_test.go` covers these controls with a fake embedding server and the LiteLLM version of the chart.
+
+#### The limits of an embedding call
+
+- The spend comes from the token count in the `usage` of the model server. If the server gives no `usage`, do not rely on the budget.
+- Without an input price, the spend can stay at zero, and then no budget stops the calls. Set the price also for a model on your own server.
+- The last call before a refusal can go above the budget. One call can have a list of many texts, so its cost can be large. To keep the overspend small, send short lists.
+- An AppVersion has no usage in its status. Without a tenant claim, read the spend of its key in the gateway.
+- The status of a `TenantQuota` shows the spend with 6 decimal places. A small embedding spend can show as `0`. The gateway applies the limit to the exact spend.
+- The [gateway guard](gateway-guard.md) does not examine the texts of an embedding call.
+
 ### Upstream keys for the bundled gateway
 
 A real model needs an upstream key, for example `ANTHROPIC_API_KEY`. Put the key in a Secret that you make. `read -rs` reads the key and does not show it. Type or paste the key, then push Enter:
