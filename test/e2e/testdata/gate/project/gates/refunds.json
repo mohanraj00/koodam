@@ -1,0 +1,1 @@
+{"v": 1, "tests": [{"name": "refunds", "script": "scripts/refunds.jsonl", "limits": {"repeated_reply": 0}}]}

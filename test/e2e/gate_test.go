@@ -64,7 +64,7 @@ http.server.ThreadingHTTPServer(("", 8080), H).serve_forever()
 
 // The evidence gate spec is the kind test of docs/evidence-gate.md. A gate image with the pinned
 // Nookku release runs one gate that fails and one gate that passes. A rollout stops on the failed
-// verdict and goes on with the pass. The spec uses the chart of the suite: no egress proxy and no
+// verdict and goes on with the pass. The release form does the same with two gate files. The spec uses the chart of the suite: no egress proxy and no
 // claim check. It needs only the HTTPRoute CRD of the Gateway API, and no Gateway controller.
 var _ = Describe("Evidence gate", Ordered, Label("gate"), func() {
 	const (
@@ -101,6 +101,13 @@ var _ = Describe("Evidence gate", Ordered, Label("gate"), func() {
 			av.Spec.Gate = &corev1beta1.AppVersionGate{Nookku: corev1beta1.NookkuGate{
 				Image: gateImage, Root: "/project", GateFile: gateFile, DeadlineSeconds: new(int32(300))}}
 		}
+		return av
+	}
+	// release is a version with the release form and a content digest. All versions have the same image.
+	release := func(name, content string, files ...string) *corev1beta1.AppVersion {
+		av := version(name, files[0])
+		av.Spec.Gate.ContentDigest = content
+		av.Spec.Gate.Nookku.GateFile, av.Spec.Gate.Nookku.ReleaseGates = "", files
 		return av
 	}
 	weight := func(name string, w int32) corev1beta1.AppEndpointVersion {
@@ -298,5 +305,39 @@ var _ = Describe("Evidence gate", Ordered, Label("gate"), func() {
 		err := k8s.Get(ctx, client.ObjectKey{Namespace: gateNS, Name: "kd-" + good + ".gate"}, np)
 		Expect(apierrors.IsNotFound(err)).To(BeFalse(), "The gate pod has no NetworkPolicy.")
 		Expect(err).NotTo(HaveOccurred())
+	})
+
+	It("stops a rollout if one gate file of a release fails, and goes on if each one passes", func() {
+		const relBad, relGood = "release-fail", "release-pass"
+		contents := map[string]string{relBad: "sha256:" + strings.Repeat("c1", 32), relGood: "sha256:" + strings.Repeat("c2", 32)}
+		// checkRecord checks the release record of a version and its subject with the content digest.
+		checkRecord := func(av *corev1beta1.AppVersion, verdict corev1beta1.EvidenceVerdict) {
+			GinkgoHelper()
+			rec := av.Status.Evidence
+			Expect(rec).NotTo(BeNil())
+			Expect(rec.Subject).To(Equal(fmt.Sprintf("koodam.dev/appversion/v2:%s/%s:%s:%s:%s", gateNS, av.Name, av.UID,
+				appImage[strings.LastIndex(appImage, "@")+1:], contents[av.Name])))
+			Expect([]string{string(rec.Source), string(rec.RecordKind), string(rec.Verdict), string(rec.Integrity),
+				rec.NookkuVersion}).To(Equal([]string{"nookku-gate", "release-record", string(verdict), "seal", nookkuVersion}))
+			Expect(rec.ID).To(MatchRegexp(`^release-[0-9]{8}-[0-9]{6}-[0-9a-f]{8}$`))
+			Expect(rec.Digest).To(MatchRegexp(`^sha256:[0-9a-f]{64}$`))
+		}
+
+		By("adding a release with one gate file that passes and one that fails")
+		Expect(k8s.Create(ctx, release(relBad, contents[relBad], "gates/pass.json", "gates/fail.json"))).To(Succeed())
+		setWeights(weight(live, 50), weight(relBad, 50))
+		checkRecord(evidence(relBad, metav1.ConditionFalse, corev1beta1.EvidenceFailed), corev1beta1.EvidenceFail)
+		Eventually(inEffect, gateTimeout, gateInterval).Should(Equal(
+			[]corev1beta1.AppEndpointVersion{weight(live, 50), weight(relBad, 0)}))
+		Consistently(routeWeights, 10*time.Second, gateInterval).Should(Equal(
+			map[string]int64{"kd-" + live: 50, sessionRules: 1}))
+
+		By("adding a release with the same image, new content and two gate files that pass")
+		Expect(k8s.Create(ctx, release(relGood, contents[relGood], "gates/pass.json", "gates/refunds.json"))).To(Succeed())
+		setWeights(weight(live, 50), weight(relBad, 50), weight(relGood, 50))
+		checkRecord(evidence(relGood, metav1.ConditionTrue, corev1beta1.EvidencePassed), corev1beta1.EvidencePass)
+		Eventually(inEffect, gateTimeout, gateInterval).Should(Equal(
+			[]corev1beta1.AppEndpointVersion{weight(live, 50), weight(relBad, 0), weight(relGood, 50)}))
+		Expect(routeWeights()).To(Equal(map[string]int64{"kd-" + live: 50, "kd-" + relGood: 50, sessionRules: 2}))
 	})
 })
