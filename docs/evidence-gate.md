@@ -140,15 +140,16 @@ spec:
       deadlineSeconds: 3600
 ```
 
-`releaseGates` has 1 to 200 paths, relative to `root`. The gate image must have Nookku 1.1.0 or later, which has the release record (Nookku SPEC.md section 7.20). The Job has the same containers, volumes and rules as [the gate Job](#the-gate-job), with two other fixed programs.
+`releaseGates` has 1 to 200 paths, relative to `root`. The list is immutable, and its order too. The gate image must have Nookku 1.1.0 or later, which has the release record (Nookku SPEC.md section 7.20). The Job has the same containers, volumes and rules as [the gate Job](#the-gate-job), with two other fixed programs.
 
 The container `gate` does these steps:
 
 1. It computes the SHA-256 of each gate file in the image, before an entry of the project starts. If a file is missing, or two files have the same bytes, no gate runs.
 2. It copies the project to the work volume.
-3. For each gate file, it registers the egress answer of the image and runs `nookku gate run` with the subject. It takes the gate id only from the output of that run. If a gate file gives no result, it goes on with the next gate file.
+3. For each gate file, it registers the egress answer of the image and runs `nookku gate run` with the subject. Nookku removes the answer from the project copy in each gate run, so one registration is not sufficient. The program reads the answer from the image, because an entry can change the copy. It takes the gate id only from the output of that run. If a gate file gives no result, it goes on with the next gate file.
 4. It writes the release file: the version name as the release ID, the subject, and the path and the SHA-256 of each gate file.
-5. It runs `nookku gate release` with each gate id of step 3.
+5. It removes each earlier release record from the project copy, for example a record that is in the image. The container `verify` reads the newest record, so an old record must not stay.
+6. It runs `nookku gate release` with each gate id of step 3.
 
 The container `verify` does these steps:
 
