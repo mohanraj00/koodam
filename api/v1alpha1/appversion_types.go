@@ -187,7 +187,8 @@ type NookkuGate struct {
 	// ReleaseGates are the paths of the gate files of a release, relative to the project root. The
 	// Job runs each gate file and binds the results into one Nookku release record. The version
 	// passes only if each gate file passes. Two gate files must not have the same bytes. The gate
-	// image must have Nookku 1.1.0 or later.
+	// image must have Nookku 1.1.0 or later. The order of the list is immutable too. It has its own
+	// rule, because the API server ignores the order of a set when it compares spec.gate.
 	// +optional
 	// +listType=set
 	// +kubebuilder:validation:MinItems=1

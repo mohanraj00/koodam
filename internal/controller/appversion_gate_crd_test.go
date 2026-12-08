@@ -19,6 +19,7 @@ package controller
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -26,6 +27,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -205,29 +207,77 @@ var _ = Describe("AppVersion gate CRD", func() {
 		}
 	})
 
-	It("refuses a change of the release form and of the content digest", func() {
-		v := newVersion("gate-release-fixed", newRelease(gateTestOrders, gateTestRefunds))
-		Expect(create(v)).To(Succeed())
-		for name, change := range map[string]func(*corev1beta1.AppVersionGate){
-			"a removed gate file": func(g *corev1beta1.AppVersionGate) { g.Nookku.ReleaseGates = g.Nookku.ReleaseGates[:1] },
-			"a different gate file": func(g *corev1beta1.AppVersionGate) {
-				g.Nookku.ReleaseGates = []string{gateTestOrders, gateTestOtherFile}
-			},
-			"a different order": func(g *corev1beta1.AppVersionGate) {
-				g.Nookku.ReleaseGates = []string{gateTestRefunds, gateTestOrders}
-			},
-			"the single form":          func(g *corev1beta1.AppVersionGate) { g.Nookku.ReleaseGates, g.Nookku.GateFile = nil, gateFile },
-			"a removed content digest": func(g *corev1beta1.AppVersionGate) { g.ContentDigest = "" },
-			"a different content digest": func(g *corev1beta1.AppVersionGate) {
-				g.ContentDigest = strings.Replace(digest, "2", "3", 1)
-			},
-		} {
-			By(name)
-			got := v.DeepCopy()
-			change(got.Spec.Gate)
-			expectInvalid(k8sClient.Update(ctx, got), "spec.gate is immutable.")
+	// sameList is the metadata of an update that does not change the gate.
+	sameList := map[string]string{"update": "same-list"}
+	// The two API versions have their own schema, so each one must have the rules.
+	for _, version := range []string{corev1alpha1.GroupVersion.Version, corev1beta1.GroupVersion.Version} {
+		get := func(v *corev1beta1.AppVersion) *unstructured.Unstructured {
+			GinkgoHelper()
+			got := &unstructured.Unstructured{}
+			got.SetGroupVersionKind(corev1beta1.GroupVersion.WithKind("AppVersion"))
+			got.SetAPIVersion(corev1beta1.GroupVersion.Group + "/" + version)
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(v), got)).To(Succeed())
+			return got
 		}
-	})
+
+		It("keeps the release form and the content digest immutable in "+version, func() {
+			const fixed, order = "spec.gate is immutable.", "The order of releaseGates is a part of it."
+			v := newVersion("gate-fixed-"+version, newRelease(gateTestOrders, gateTestRefunds))
+			Expect(create(v)).To(Succeed())
+			for _, c := range []struct {
+				name, message, content, file string
+				files                        []any
+			}{
+				{"a different order", order, digest, "", []any{gateTestRefunds, gateTestOrders}},
+				{"a removed gate file", fixed, digest, "", []any{gateTestOrders}},
+				{"an added gate file", fixed, digest, "", []any{gateTestOrders, gateTestRefunds, gateTestOtherFile}},
+				{"a different gate file", fixed, digest, "", []any{gateTestOrders, gateTestOtherFile}},
+				{"no releaseGates", fixed, digest, "", nil},
+				{"the single form", fixed, digest, gateFile, nil},
+				{"a removed content digest", fixed, "", "", []any{gateTestOrders, gateTestRefunds}},
+				{"a different content digest", fixed, strings.Replace(digest, "2", "3", 1), "",
+					[]any{gateTestOrders, gateTestRefunds}},
+			} {
+				By(c.name)
+				nookku := map[string]any{"image": gateImage, "root": gateRoot, "deadlineSeconds": int64(1800)}
+				if c.files != nil {
+					nookku["releaseGates"] = c.files
+				}
+				if c.file != "" {
+					nookku["gateFile"] = c.file
+				}
+				gate := map[string]any{"nookku": nookku}
+				if c.content != "" {
+					gate["contentDigest"] = c.content
+				}
+				got := get(v)
+				Expect(unstructured.SetNestedMap(got.Object, gate, "spec", "gate")).To(Succeed())
+				expectInvalid(k8sClient.Update(ctx, got), c.message)
+			}
+
+			By("a label and an annotation with the same list")
+			got := get(v)
+			got.SetLabels(sameList)
+			got.SetAnnotations(sameList)
+			Expect(k8sClient.Update(ctx, got)).To(Succeed())
+		})
+
+		// A transition rule runs only on an update, so the create of the maximum list does not test its cost.
+		It("compares the maximum list on an update in "+version, func() {
+			files := make([]string, 200)
+			for i := range files {
+				files[i] = fmt.Sprintf("%0512d", i)
+			}
+			v := newVersion("gate-max-"+version, newRelease(files...))
+			Expect(create(v)).To(Succeed())
+			got := get(v)
+			got.SetLabels(sameList)
+			Expect(k8sClient.Update(ctx, got)).To(Succeed())
+			slices.Reverse(files)
+			Expect(unstructured.SetNestedStringSlice(got.Object, files, "spec", "gate", "nookku", "releaseGates")).To(Succeed())
+			expectInvalid(k8sClient.Update(ctx, got), "The order of releaseGates is a part of it.")
+		})
+	}
 
 	It("writes status.evidence one time", func() {
 		v := newVersion("gate-record", newGate())
