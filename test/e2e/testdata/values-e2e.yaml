@@ -24,3 +24,12 @@ gateway:
           api_key: not-used
           input_cost_per_token: "0.000001"
           output_cost_per_token: "0.000002"
+      # An embedding model with an input price only (#641). embedding_test.go makes its upstream
+      # from fake_embeddings.py.
+      - model_name: fake-embeddings
+        version: openai/fake-embeddings
+        litellm_params:
+          model: openai/fake-embeddings
+          api_base: http://fake-embeddings.koodam-system.svc:8080/v1
+          api_key: not-used
+          input_cost_per_token: "0.00001"
