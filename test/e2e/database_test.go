@@ -149,6 +149,8 @@ exec docker-entrypoint.sh postgres -c ssl=on -c ssl_cert_file=/tmp/tls.crt -c ss
 						Name: corev1beta1.AppContainerName, Image: dbImage,
 						Command: []string{"nc", "-lk", "-p", "8080", "-e", "/bin/cat"},
 						Ports:   []corev1.ContainerPort{{Name: "http", ContainerPort: 8080}},
+						ReadinessProbe: &corev1.Probe{PeriodSeconds: 1, ProbeHandler: corev1.ProbeHandler{
+							TCPSocket: &corev1.TCPSocketAction{Port: intstr.FromString("http")}}},
 						Env: []corev1.EnvVar{{Name: "PGCONNECT_TIMEOUT", Value: "5"},
 							{Name: "DATABASE_URL", ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{
 								LocalObjectReference: corev1.LocalObjectReference{Name: secret}, Key: "url"}}}},

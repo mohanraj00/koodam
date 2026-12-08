@@ -82,6 +82,7 @@ The proxy sees only the calls that go through it. A call in a path with no proxy
 
 ### Failure modes and limits
 
+- A quarantine does not block the traffic that an added NetworkPolicy permits, for example from an App to its database ([An App with a database](app-database.md#limits)). To block it, delete that policy, and close the open connections on the database.
 - At the start, the proxy is not ready until it reads the pods, the Holds and the Profiles. If it cannot read them in the time limit of `--sync-timeout`, the proxy exits, and Kubernetes starts it again. Thus a new proxy pod accepts no call before it knows each active quarantine.
 - After the start, if the watch of the Holds or the Profiles fails, the proxy keeps the last state that it read, and the client tries the watch again. A new Hold or a release can then come late. The tenant keys of the proxy use the same mode. The time of the gap is the time until the watch works again.
 - After a restart, the proxy writes the `quarantined` control span of each active quarantine again. A reader must accept more than 1 start span for one Hold.

@@ -30,6 +30,13 @@ stringData:
   url: postgresql://librarian:<password>@library-db.library-db.svc.cluster.local:5432/library
 ---
 apiVersion: core.koodam.dev/v1beta1
+kind: App
+metadata:
+  name: library
+  namespace: library
+spec: {}
+---
+apiVersion: core.koodam.dev/v1beta1
 kind: AppVersion
 metadata:
   name: library-v1
@@ -46,6 +53,10 @@ spec:
           ports:
           - name: http
             containerPort: 8080
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
           env:
           - name: DATABASE_URL
             valueFrom:
@@ -53,6 +64,8 @@ spec:
                 name: library-db
                 key: url
 ```
+
+[Apps](apps.md) has the endpoint and the weights of the App, which this example does not show.
 
 A pod reads the variable only at its start. A change of the Secret does not start the pods again. For a new location, make a new Secret and a new version that names it.
 
@@ -188,20 +201,44 @@ An external name such as `db.example.com` does not work in an App pod. The DNS s
    postgresql://librarian:<password>@library-db-external.library.svc.cluster.local:5432/library?sslmode=verify-full&sslrootcert=/etc/library-db/ca.crt
    ```
 
-4. Add the version `library-v2` with the same image. Change the Secret name to `library-db-external`, and mount the Secret at `/etc/library-db`:
+4. Add the version `library-v2` with the same image. It names the new Secret, and it mounts the Secret at `/etc/library-db` for the CA certificate:
 
    ```yaml
-   containers:
-   - name: app
-     # The image, the ports and the variable are as in library-v1.
-     volumeMounts:
-     - name: db
-       mountPath: /etc/library-db
-       readOnly: true
-   volumes:
-   - name: db
-     secret:
-       secretName: library-db-external
+   apiVersion: core.koodam.dev/v1beta1
+   kind: AppVersion
+   metadata:
+     name: library-v2
+     namespace: library
+   spec:
+     appRef:
+       name: library
+     template:
+       podTemplate:
+         spec:
+           containers:
+           - name: app
+             image: registry.example.com/library@sha256:<digest>
+             ports:
+             - name: http
+               containerPort: 8080
+             readinessProbe:
+               httpGet:
+                 path: /healthz
+                 port: http
+             env:
+             - name: DATABASE_URL
+               valueFrom:
+                 secretKeyRef:
+                   name: library-db-external
+                   key: url
+             volumeMounts:
+             - name: db
+               mountPath: /etc/library-db
+               readOnly: true
+           volumes:
+           - name: db
+             secret:
+               secretName: library-db-external
    ```
 
 A NetworkPolicy of the cluster does not protect a database outside the cluster. Use the firewall of the database. Many clusters change the source address of a pod to the address of its node or of a NAT gateway. Then the firewall cannot tell the App from a different pod, so the password and TLS are necessary.
