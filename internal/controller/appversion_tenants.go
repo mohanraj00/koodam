@@ -25,7 +25,6 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
@@ -42,7 +41,7 @@ import (
 )
 
 const (
-	// tenantsVolume is the name of the volume with the limits file in an App pod.
+	// tenantsVolume is the name of the volume with the limits file in a check pod.
 	tenantsVolume = "koodam-tenants"
 	// tenantsDir has the limits file in the check container.
 	tenantsDir = "/etc/koodam-tenants"
@@ -64,8 +63,6 @@ type AppTenantLimits struct {
 // tenantsEnabled tells if the check container reads a limits file. The check has a tenant label
 // only with a tenant claim.
 func (c AppClaimCheck) tenantsEnabled() bool { return c.enabled() && c.TenantClaim != "" }
-
-func tenantLimitsName(av *corev1beta1.AppVersion) string { return appVersionName(av) + "-tenants" }
 
 // podLimit gives back the limit of one pod: the rate and the burst divided by the replicas. Thus
 // the pods of an App permit the rate of the tenant together. The burst of a pod is 1 or more,
@@ -195,11 +192,13 @@ func (c AppClaimCheck) limits(av *corev1beta1.AppVersion, replicas int32,
 	return out
 }
 
-// applyTenantLimits writes the ConfigMap with the limits file of a version. The kubelet updates
-// the file in the pods, and the check container reads it again. It gives back errNotOwned if a
-// ConfigMap with the name is not from the version.
+// applyTenantLimits writes the ConfigMap with the limits file of a version in the namespace of
+// the check pods. The kubelet updates the file in the pods, and the check container reads it again.
+// It gives back errNotOwned if a ConfigMap with the name is not from the version. Only the
+// AppVersion controller sets create: it also deletes the ConfigMap in the revoke, and no owner
+// reference deletes a ConfigMap that a different controller makes after that.
 func applyTenantLimits(ctx context.Context, c client.Client, reader client.Reader, claim AppClaimCheck,
-	av *corev1beta1.AppVersion) error {
+	av *corev1beta1.AppVersion, create bool) error {
 	if !claim.tenantsEnabled() {
 		return nil
 	}
@@ -215,19 +214,17 @@ func applyTenantLimits(ctx context.Context, c client.Client, reader client.Reade
 	if err != nil {
 		return err
 	}
-	m := appVersionMeta(av)
-	m.Name = tenantLimitsName(av)
-	want := &corev1.ConfigMap{ObjectMeta: m, Data: map[string]string{tenantsFile: string(data)}}
+	want := &corev1.ConfigMap{ObjectMeta: claim.objectMeta(av), Data: map[string]string{tenantsFile: string(data)}}
 	// The cache of the manager has only the ConfigMaps of the Workspaces.
 	have := &corev1.ConfigMap{}
-	err = reader.Get(ctx, types.NamespacedName{Namespace: m.Namespace, Name: m.Name}, have)
+	found, err := claim.getCheck(ctx, reader, av, have)
 	switch {
-	case apierrors.IsNotFound(err):
-		return c.Create(ctx, want)
 	case err != nil:
 		return err
-	case !metav1.IsControlledBy(have, av):
-		return errNotOwned
+	case !found && !create:
+		return nil
+	case !found:
+		return c.Create(ctx, want)
 	case have.Data[tenantsFile] == want.Data[tenantsFile] && len(have.Data) == 1:
 		return nil
 	}
@@ -255,7 +252,7 @@ func (r *TenantLimitsReconciler) Reconcile(ctx context.Context, req ctrl.Request
 	if !av.DeletionTimestamp.IsZero() {
 		return ctrl.Result{}, nil
 	}
-	err := applyTenantLimits(ctx, r.Client, r.APIReader, r.Claim, av)
+	err := applyTenantLimits(ctx, r.Client, r.APIReader, r.Claim, av, false)
 	if errors.Is(err, errNotOwned) {
 		// The AppVersion controller shows this state in the condition Provisioned.
 		logf.FromContext(ctx).Info("A ConfigMap with the name of the tenant limits is not from the AppVersion")

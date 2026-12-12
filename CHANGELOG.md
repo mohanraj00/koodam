@@ -6,7 +6,7 @@ This file records the changes for each Koodam version. The newest version is fir
 
 ### Apps
 
-- The claim check can send the permitted requests to a different host than the loopback address, and it keeps more idle connections to the App. It is the first part of the claim check in a separate pod. [docs/upgrade.md](docs/upgrade.md#the-claim-check-runs-in-a-separate-pod) has the upgrade path ([#492](https://github.com/mohanraj00/koodam/issues/492)).
+- The signed claim check runs in its own pods, in a namespace that only the operator controls. If the check is down, each request fails, and no container of the App can receive it. The upgrade gives a short outage to each App with the claim check, and the App ingress spans are in the log of the check pods. [docs/upgrade.md](docs/upgrade.md#the-claim-check-runs-in-a-separate-pod) has the upgrade path ([#492](https://github.com/mohanraj00/koodam/issues/492)).
 
 ## v0.7.4 (2026-12-08)
 

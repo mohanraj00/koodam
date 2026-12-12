@@ -19,6 +19,7 @@ package controller
 import (
 	"context"
 	"errors"
+	"slices"
 	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -75,9 +76,8 @@ func (r *AppVersionReconciler) applyGate(ctx context.Context, av *corev1beta1.Ap
 			"A gated version must name the image of the app container by a sha256 digest.")
 		return nil
 	}
-	subject, target := gateSubject(av, digest), gateTarget(av, deploy)
-	pod := &deploy.Spec.Template.Spec
-	policy := gatePolicy(av, r.Claim.claimPorts(pod, appContainer(pod).Ports))
+	subject, target := gateSubject(av, digest), r.gateTarget(av, deploy)
+	policy := r.gatePolicy(av, appContainer(&deploy.Spec.Template.Spec).Ports)
 	job := &batchv1.Job{}
 	err := r.APIReader.Get(ctx, types.NamespacedName{Namespace: av.Namespace, Name: gateName(av)}, job)
 	switch {
@@ -87,6 +87,18 @@ func (r *AppVersionReconciler) applyGate(ctx context.Context, av *corev1beta1.Ap
 		return err
 	case !metav1.IsControlledBy(job, av):
 		set(metav1.ConditionUnknown, corev1beta1.EvidenceWaiting, "A Job with the name of the gate Job is not from this version.")
+		return nil
+	}
+	if c := job.Spec.Template.Spec.InitContainers; len(c) != 1 || !slices.ContainsFunc(c[0].Env, func(e corev1.EnvVar) bool {
+		return e.Name == gateTargetEnv && e.Value == target
+	}) {
+		// The Job is from before a change of the claim check, so its requests go to the old address.
+		uid := job.UID
+		if err := r.Delete(ctx, job, client.Preconditions{UID: &uid},
+			client.PropagationPolicy(metav1.DeletePropagationBackground)); client.IgnoreNotFound(err) != nil {
+			return err
+		}
+		set(metav1.ConditionUnknown, corev1beta1.EvidenceWaiting, "The address of the version changed, so the gate starts again.")
 		return nil
 	}
 	for _, c := range job.Status.Conditions {
@@ -126,10 +138,18 @@ func (r *AppVersionReconciler) startGate(ctx context.Context, av *corev1beta1.Ap
 	if err != nil {
 		return err
 	}
-	if n := d.Status; !found || d.Spec.Replicas == nil || *d.Spec.Replicas == 0 || n.ObservedGeneration < d.Generation ||
-		n.Replicas != *d.Spec.Replicas || n.UpdatedReplicas != *d.Spec.Replicas || n.ReadyReplicas != *d.Spec.Replicas {
+	if !found || !podsReady(d) || *d.Spec.Replicas == 0 {
 		set(metav1.ConditionUnknown, corev1beta1.EvidenceWaiting, "Not all pods of the version are Ready.")
 		return nil
+	}
+	if r.Claim.enabled() {
+		check := &appsv1.Deployment{}
+		if found, err := r.Claim.getCheck(ctx, r.APIReader, av, check); err != nil {
+			return err
+		} else if !found || !podsReady(check) {
+			set(metav1.ConditionUnknown, corev1beta1.EvidenceWaiting, "Not all pods of the claim check are Ready.")
+			return nil
+		}
 	}
 	err = r.applyGatePolicy(ctx, av, policy)
 	if errors.Is(err, errNotOwned) {

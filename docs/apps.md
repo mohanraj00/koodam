@@ -208,20 +208,24 @@ apps:
     jwks: '{"keys":[...]}'
 ```
 
-Then each AppVersion pod gets the container `koodam-claim` in front of the `app` container:
+Then each AppVersion gets a claim check in its own pods, in front of the pods of the App:
 
-- The Service of the version sends each request to the check container. The route and the weights do not change.
+- The check pods are in the check namespace, `apps.claimCheck.namespace`. The default is the namespace of the install with the suffix `-checks`. The chart makes it, and only the operator has access to it. Each object of the check of a version has the name `kd-<UID of the AppVersion>` and the labels `koodam.dev/claim-namespace`, `koodam.dev/claim-app` and `koodam.dev/claim-app-version`.
+- The route sends each request to the Service of the check, and the check sends a permitted request to the Service `kd-<version>` of the version. The weights do not change. The route uses a Service of a different namespace, so the cluster must have the `ReferenceGrant` kind of the Gateway API.
+- The number of check pods is `spec.replicas` of the version, or `spec.scale.maxReplicas` for a version with a scale. The check pods use the node selector, the tolerations and the node affinity of the pods of the App.
+- If no check pod can serve, each request fails. A request does not get to the App with no check. No container of the App shares a port with the check, so the App cannot receive a request in its place.
+- The app must listen on the pod IP, or on all interfaces, on each declared port. An app that listens only on the loopback address gets no request from the check.
 - The check accepts the algorithms RS256 and ES256 only. It verifies the signature with the keys of `jwks`, and it checks `iss`, `aud`, `exp` and `nbf`.
 - A request with no valid claim gets the status 401. It does not get to the `app` container.
 - The `app` container does not get the token. It gets the caller label in the header `Koodam-Caller`, and the tenant label in `Koodam-Tenant` if `tenantClaim` is set. A caller cannot set these headers.
 - With a tenant claim, the `app` container also gets a tenant token in the header `Koodam-Tenant-Token`. The app must send this header with each model call. See [tenants.md](tenants.md#the-tenant-token).
-- The check container writes one JSON line for each request to its log: the time, the App, the version, the method, the status, the outcome and the 2 labels. The line has no token, no path and no header.
+- The check writes one JSON line for each request to its log: the time, the App, the version, the method, the status, the outcome and the 2 labels. The line has no token, no path and no header.
 
-`jwks` has the public keys of the issuer. A change of `jwks` starts the manager again, and then each AppVersion gets new pods. A JWKS URL is not in this step.
+`jwks` has the public keys of the issuer. A change of `jwks` starts the manager again, and then each AppVersion gets new check pods. The pods of the App stay. A JWKS URL is not in this step.
 
-The check protects a version only if the version has its NetworkPolicy. The policy permits ingress to the port of the check container only. Thus the claim check needs `egressProxy.enabled`: the chart refuses an issuer with no egress proxy, and the manager does not start with the claim flags and no egress proxy flags. The condition `ClaimCheck` of the AppVersion shows the state: `True` with the reason `Enforced`, `False` with the reason `NoNetworkPolicy` if the policy does not exist, or `False` with the reason `NotApplied` if the objects of the version stay from an earlier template.
+The check protects a version only if the version has its NetworkPolicy. The policy permits ingress from the check pods of the version only. Thus the claim check needs `egressProxy.enabled`: the chart refuses an issuer with no egress proxy, and the manager does not start with the claim flags and no egress proxy flags. The condition `ClaimCheck` of the AppVersion shows the state: `True` with the reason `Enforced`, `False` with the reason `NoNetworkPolicy` if the policy does not exist, `False` with the reason `NotApplied` if the objects of the version stay from an earlier template, or `False` with the reason `OldPods` while a pod from a release with the check in the App pod stays.
 
-The JWKS has public keys only. The manager refuses a JWKS with private or symmetric key material, because it copies the document into an annotation of each App pod.
+The JWKS has public keys only. The manager refuses a JWKS with private or symmetric key material, because it copies the document into an annotation of each check pod.
 
 The kubelet sends the probes of the `app` container directly to that container, with no claim.
 

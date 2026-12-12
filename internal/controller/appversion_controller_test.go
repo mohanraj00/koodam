@@ -393,38 +393,45 @@ var _ = Describe("AppVersion controller", func() {
 	})
 
 	It("puts the claim check in front of the app container when the operator configures an issuer", func() {
-		rec.Claim = AppClaimCheck{Issuer: "https://issuer.example.com", Audience: "shop", CallerClaim: "sub",
-			JWKS: `{"keys":[]}`, Image: "registry.example.com/koodam:test"}
+		checks := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "checks-"}}
+		Expect(k8sClient.Create(ctx, checks)).To(Succeed())
+		rec.Claim = AppClaimCheck{Issuer: limitsIssuer, Audience: "shop", CallerClaim: "sub",
+			JWKS: `{"keys":[]}`, Image: checkTestImage, Namespace: checks.Name}
 		newApp(2)
 		newVersion(name)
 		mustReconcile()
 
 		d := &appsv1.Deployment{}
 		Expect(k8sClient.Get(ctx, nn("kd-"+name), d)).To(Succeed())
-		pod := d.Spec.Template
-		Expect(pod.Spec.InitContainers).To(HaveLen(1))
-		check := pod.Spec.InitContainers[0]
-		Expect(check.Name).To(Equal(claimContainer))
-		Expect(*check.RestartPolicy).To(Equal(corev1.ContainerRestartPolicyAlways))
-		Expect(check.Args).To(ContainElements("--issuer", rec.Claim.Issuer, "--route", "15080=8080", "--version", name))
-		Expect(*check.SecurityContext.ReadOnlyRootFilesystem).To(BeTrue())
-		Expect(pod.Annotations).To(HaveKeyWithValue(claimJWKSAnnotation, rec.Claim.JWKS))
-		// The Service sends the traffic to the check container, not to the app container.
+		Expect(d.Spec.Template.Spec.InitContainers).To(BeEmpty())
+		key := types.NamespacedName{Namespace: checks.Name, Name: claimCheckName(version(name))}
+		check := &appsv1.Deployment{}
+		Expect(k8sClient.Get(ctx, key, check)).To(Succeed())
+		args := check.Spec.Template.Spec.Containers[0].Args
+		Expect(args).To(ContainElements("--issuer", rec.Claim.Issuer, "--route", "15080=8080", "--version", name))
+		Expect(check.Spec.Template.Annotations).To(HaveKeyWithValue(claimJWKSAnnotation, rec.Claim.JWKS))
+		// The Service of the check sends the traffic to the check container, and the Service of the
+		// version sends it to the app container.
 		svc := &corev1.Service{}
-		Expect(k8sClient.Get(ctx, nn("kd-"+name), svc)).To(Succeed())
+		Expect(k8sClient.Get(ctx, key, svc)).To(Succeed())
 		Expect(svc.Spec.Ports).To(HaveLen(1))
 		Expect(svc.Spec.Ports[0].Port).To(Equal(int32(8080)))
 		Expect(svc.Spec.Ports[0].TargetPort).To(Equal(intstr.FromInt32(claimPortBase)))
+		Expect(k8sClient.Get(ctx, nn("kd-"+name), svc)).To(Succeed())
+		Expect(svc.Spec.Ports[0].TargetPort).To(Equal(intstr.FromString(svc.Spec.Ports[0].Name)))
 		// With no NetworkPolicy, a pod of the cluster can call the app container directly.
 		Expect(cond(name, condClaimCheck).Reason).To(Equal("NoNetworkPolicy"))
 
 		rec.Egress.Namespace, rec.Egress.PodLabels = "proxy-ns", map[string]string{"app": "egress-proxy"}
-		rec.IngressNamespaces = []string{"gateway-ns"}
+		rec.IngressNamespaces = []string{checkTestEntry}
 		mustReconcile()
 		np := &networkingv1.NetworkPolicy{}
 		Expect(k8sClient.Get(ctx, nn("kd-"+name), np)).To(Succeed())
 		Expect(np.Spec.Ingress).To(HaveLen(1))
-		Expect(np.Spec.Ingress[0].Ports).To(HaveLen(1))
+		Expect(np.Spec.Ingress[0].From).To(Equal([]networkingv1.NetworkPolicyPeer{rec.Claim.podPeer(version(name))}))
+		Expect(np.Spec.Ingress[0].Ports[0].Port.IntValue()).To(Equal(8080))
+		Expect(k8sClient.Get(ctx, key, np)).To(Succeed())
+		Expect(np.Spec.Ingress).To(HaveLen(1))
 		Expect(np.Spec.Ingress[0].Ports[0].Port.IntValue()).To(Equal(claimPortBase))
 		Expect(cond(name, condClaimCheck).Status).To(Equal(metav1.ConditionTrue))
 
@@ -442,15 +449,14 @@ var _ = Describe("AppVersion controller", func() {
 		mustReconcile()
 		Expect(cond(name, condClaimCheck).Status).To(Equal(metav1.ConditionTrue))
 
-		// With no issuer, the pod has no check container and the status has no condition.
-		rec.Claim = AppClaimCheck{}
-		_, err := reconcileName(name)
-		Expect(err).To(HaveOccurred())
+		// The retirement deletes the objects of the check.
+		av = version(name)
+		av.Spec.Lifecycle = corev1beta1.AppVersionRetiring
+		Expect(k8sClient.Update(ctx, av)).To(Succeed())
 		mustReconcile()
-		Expect(k8sClient.Get(ctx, nn("kd-"+name), d)).To(Succeed())
-		Expect(d.Spec.Template.Spec.InitContainers).To(BeEmpty())
-		Expect(d.Spec.Template.Annotations).NotTo(HaveKey(claimJWKSAnnotation))
-		Expect(cond(name, condClaimCheck)).To(BeNil())
+		for _, o := range []client.Object{&appsv1.Deployment{}, &corev1.Service{}, &networkingv1.NetworkPolicy{}} {
+			Expect(apierrors.IsNotFound(k8sClient.Get(ctx, key, o))).To(BeTrue())
+		}
 	})
 
 	It("sends the new budget if the spec changed before the status had the key", func() {

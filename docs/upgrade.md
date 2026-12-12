@@ -4,7 +4,7 @@ This page has the upgrade steps of each release. The newest release is first.
 
 ## Upgrade to the next release
 
-This section is the upgrade path of a change that is not complete on `main` ([#492](https://github.com/mohanraj00/koodam/issues/492)). It applies only if `apps.claimCheck.issuer` is set. An install with no issuer has no new object and no step.
+This section applies only if `apps.claimCheck.issuer` is set. An install with no issuer has no new object and no step.
 
 ### The claim check runs in a separate pod
 
@@ -24,7 +24,9 @@ The controller changes each version in this order:
 2. It closes the old path: the NetworkPolicy of the version permits ingress only from the check pods of the version. From this time, a request on the old path fails.
 3. It changes the Service of the version to the ports of the `app` container, and it starts the new pods with no check container.
 4. It makes the Service of the check and the `ReferenceGrant`. Then the App controller changes the route, and the gate pod of a version with an open gate uses the same Service.
-5. It sets `ClaimCheck=True` with the reason `Enforced` after the old pods stop.
+5. It sets `ClaimCheck=True` with the reason `Enforced` after the old pods stop. Before that, the reason is `OldPods`.
+
+While a version waits in step 1, its condition `Provisioned` has the reason `ClaimCheckNotReady`. The old Secret `kd-<version>-tenant-token` and the old ConfigMap `kd-<version>-tenants` stay in the App namespace until you delete the AppVersion. The controller does not use them. The old seed signs no valid token after the change, because the status of the version has the new public key.
 
 Plan for a short outage of each App between step 2 and the change of the route. A request in this time fails. It never gets to the App with no check. A tenant token from before the change is not valid after it, so the App must use the token of a new request for its next model call.
 

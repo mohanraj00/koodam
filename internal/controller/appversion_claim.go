@@ -17,16 +17,11 @@ limitations under the License.
 package controller
 
 import (
-	"fmt"
 	"slices"
 
 	corev1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/apimachinery/pkg/util/validation/field"
-
-	corev1beta1 "github.com/mohanraj00/koodam/api/v1beta1"
 )
 
 const (
@@ -35,21 +30,24 @@ const (
 	// claimDir has the JWKS file in the check container.
 	claimDir = "/etc/koodam-claim"
 	// claimJWKSAnnotation has the JWKS of the issuer in the pod. The keys are public. A change
-	// of the JWKS changes the pod template, so the Deployment makes new pods.
+	// of the JWKS changes the pod template, so the Deployment makes new check pods.
 	claimJWKSAnnotation = "koodam.dev/claim-jwks"
-	// claimPortBase is the first port that the check container can use.
+	// claimPortBase is the first port of the check container.
 	claimPortBase = 15080
 	// msgClaimName is the message for a template that uses the name of the check container.
 	msgClaimName = "the name is reserved for the claim check container"
 	// reasonClaimNotApplied is the reason of ClaimCheck=False while the objects of the version
 	// stay from an earlier template.
 	reasonClaimNotApplied = "NotApplied"
+	// reasonClaimOldPods is the reason of ClaimCheck=False until the last pod with the check
+	// container of an earlier release stops.
+	reasonClaimOldPods = "OldPods"
 	// condClaimCheck shows if the claim check protects the version.
 	condClaimCheck = "ClaimCheck"
 )
 
 // AppClaimCheck is the configuration of the signed claim check at the ingress of each App. The
-// operator configures it. If Issuer is empty, the pods have no check container.
+// operator configures it. If Issuer is empty, the versions have no check pods.
 type AppClaimCheck struct {
 	Issuer, Audience, CallerClaim, TenantClaim string
 	// Zone is the zone of the install. ZoneClaim is the claim with the zone of the caller. With
@@ -72,37 +70,6 @@ type AppClaimCheck struct {
 
 func (c AppClaimCheck) enabled() bool { return c.Issuer != "" }
 
-// listenPorts gives back one port of the check container for each port of the app container,
-// in the same order. If the check is off, it gives back the ports of the app container. A
-// listen port is never a port that a container of the pod declares, because all the containers
-// of a pod share one network namespace.
-func (c AppClaimCheck) listenPorts(app []corev1.ContainerPort, pod *corev1.PodSpec) []corev1.ContainerPort {
-	if !c.enabled() {
-		return app
-	}
-	used := map[int32]bool{}
-	for _, p := range app {
-		used[p.ContainerPort] = true
-	}
-	if pod != nil {
-		for _, ct := range slices.Concat(pod.Containers, pod.InitContainers) {
-			for _, p := range ct.Ports {
-				used[p.ContainerPort] = true
-			}
-		}
-	}
-	out := make([]corev1.ContainerPort, 0, len(app))
-	next := int32(claimPortBase)
-	for range app {
-		for used[next] {
-			next++
-		}
-		out = append(out, corev1.ContainerPort{ContainerPort: next, Protocol: corev1.ProtocolTCP})
-		next++
-	}
-	return out
-}
-
 // zoneArgs gives back the zone flags of the check container. An install with no zone has none,
 // so its pod template does not change.
 func (c AppClaimCheck) zoneArgs() []string {
@@ -119,89 +86,32 @@ func (c AppClaimCheck) zoneArgs() []string {
 	return args
 }
 
-// claimPorts gives back the ports of the check container of the pod. If the check is off or the
-// pod has no check container, it gives back the ports of the app container. With the check
-// off, a container of the user can have the name of the check container, and its ports must
-// not control the NetworkPolicy.
-func (c AppClaimCheck) claimPorts(pod *corev1.PodSpec, app []corev1.ContainerPort) []corev1.ContainerPort {
-	if !c.enabled() {
-		return app
-	}
-	for i := range pod.InitContainers {
-		if pod.InitContainers[i].Name == claimContainer {
-			return pod.InitContainers[i].Ports
-		}
-	}
-	return app
-}
-
-// add puts the check container in the pod template. The container is the first init container
-// and a sidecar with a startup probe on its last port. Thus it binds all its ports before a
-// container of the user starts. The Service and the NetworkPolicy of the version use its ports. It
-// refuses a template that has a container or a volume with the name of the check container.
-func (c AppClaimCheck) add(tmpl *corev1.PodTemplateSpec, av *corev1beta1.AppVersion, app []corev1.ContainerPort) error {
+// checkNames refuses a template with a container that has the name of the check container. The
+// controller finds the pods of a release with the check in the App pod by this name.
+func (c AppClaimCheck) checkNames(pod *corev1.PodSpec) error {
 	if !c.enabled() {
 		return nil
 	}
-	path := field.NewPath("spec", "podTemplate", "spec")
 	var errs field.ErrorList
-	for _, ct := range slices.Concat(tmpl.Spec.Containers, tmpl.Spec.InitContainers) {
+	for _, ct := range slices.Concat(pod.Containers, pod.InitContainers) {
 		if ct.Name == claimContainer {
-			errs = append(errs, field.Invalid(path.Child("containers"), ct.Name, msgClaimName))
-		}
-	}
-	for _, v := range tmpl.Spec.Volumes {
-		if v.Name == claimContainer || (c.tenantsEnabled() && v.Name == tenantsVolume) {
-			errs = append(errs, field.Invalid(path.Child("volumes"), v.Name, msgClaimName))
+			errs = append(errs, field.Invalid(field.NewPath("spec", "podTemplate", "spec", "containers"), ct.Name, msgClaimName))
 		}
 	}
 	if len(errs) > 0 {
 		return &invalidTemplateError{errs: errs}
 	}
-	listen := c.listenPorts(app, &tmpl.Spec)
-	args := []string{"--issuer", c.Issuer, "--audience", c.Audience, "--caller-claim", c.CallerClaim,
-		"--tenant-claim", c.TenantClaim, "--jwks-file", claimDir + "/jwks.json",
-		"--app", av.Spec.AppRef.Name, "--version", av.Name}
-	args = append(args, c.zoneArgs()...)
-	for i, p := range app {
-		args = append(args, "--route", fmt.Sprintf("%d=%d", listen[i].ContainerPort, p.ContainerPort))
-	}
-	metav1.SetMetaDataAnnotation(&tmpl.ObjectMeta, claimJWKSAnnotation, c.JWKS)
-	tmpl.Spec.Volumes = append(tmpl.Spec.Volumes, corev1.Volume{Name: claimContainer, VolumeSource: corev1.VolumeSource{
-		DownwardAPI: &corev1.DownwardAPIVolumeSource{Items: []corev1.DownwardAPIVolumeFile{{Path: "jwks.json",
-			FieldRef: &corev1.ObjectFieldSelector{FieldPath: "metadata.annotations['" + claimJWKSAnnotation + "']"}}}}}})
-	mounts := []corev1.VolumeMount{{Name: claimContainer, MountPath: claimDir, ReadOnly: true}}
-	if c.tenantsEnabled() {
-		// The volume is the full ConfigMap with no subPath, so the kubelet updates the file.
-		args = append(args, "--tenants-file", tenantsDir+"/"+tenantsFile)
-		tmpl.Spec.Volumes = append(tmpl.Spec.Volumes, corev1.Volume{Name: tenantsVolume, VolumeSource: corev1.VolumeSource{
-			ConfigMap: &corev1.ConfigMapVolumeSource{LocalObjectReference: corev1.LocalObjectReference{Name: tenantLimitsName(av)}}}})
-		mounts = append(mounts, corev1.VolumeMount{Name: tenantsVolume, MountPath: tenantsDir, ReadOnly: true})
-	}
-	check := corev1.Container{
-		Name: claimContainer, Image: c.Image, Command: []string{"/app-claim-check"}, Args: args, Ports: listen,
-		RestartPolicy:   new(corev1.ContainerRestartPolicyAlways),
-		VolumeMounts:    mounts,
-		SecurityContext: helperSecurityContext(),
-		Resources: corev1.ResourceRequirements{Requests: corev1.ResourceList{
-			corev1.ResourceCPU: resource.MustParse("10m"), corev1.ResourceMemory: resource.MustParse("16Mi")}},
-	}
-	if n := len(listen); n > 0 {
-		// The check binds its ports in order, so the last port shows that it has all of them.
-		check.StartupProbe = &corev1.Probe{PeriodSeconds: 1, FailureThreshold: 60, ProbeHandler: corev1.ProbeHandler{
-			TCPSocket: &corev1.TCPSocketAction{Port: intstr.FromInt32(listen[n-1].ContainerPort)}}}
-	}
-	tmpl.Spec.InitContainers = append([]corev1.Container{check}, tmpl.Spec.InitContainers...)
 	return nil
 }
 
 // condition gives back the condition ClaimCheck. The check protects the version only if the
 // NetworkPolicy of the version exists: with no policy, a pod of the cluster can call the app
 // container directly. policy is the status of the condition TracedEgress. applied shows that
-// this reconcile made the Deployment, the Service and the NetworkPolicy equal to the template
-// with the check. Objects that stay from an earlier template can send traffic to the app
-// container with no check, so the condition is not true for them.
-func (c AppClaimCheck) condition(policy metav1.ConditionStatus, applied bool, generation int64) metav1.Condition {
+// this reconcile made the objects of the version and of its check equal to the template. Objects
+// that stay from an earlier template can send traffic to the app container with no check, so the
+// condition is not true for them. oldPods shows that a pod with the check container of an earlier
+// release stays.
+func (c AppClaimCheck) condition(policy metav1.ConditionStatus, applied, oldPods bool, generation int64) metav1.Condition {
 	cond := metav1.Condition{Type: condClaimCheck, Status: metav1.ConditionTrue, Reason: "Enforced",
 		Message:            "Each request to the version needs a signed claim of the issuer.",
 		ObservedGeneration: generation}
@@ -212,6 +122,9 @@ func (c AppClaimCheck) condition(policy metav1.ConditionStatus, applied bool, ge
 	case !applied:
 		cond.Status, cond.Reason = metav1.ConditionFalse, reasonClaimNotApplied
 		cond.Message = "The controller did not apply the objects of the version, so the objects can be without the claim check."
+	case oldPods:
+		cond.Status, cond.Reason = metav1.ConditionFalse, reasonClaimOldPods
+		cond.Message = "A pod with the check container of an earlier release stays."
 	}
 	return cond
 }

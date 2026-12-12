@@ -18,6 +18,8 @@ package controller
 
 import (
 	"context"
+	"errors"
+	"slices"
 	"strings"
 	"time"
 
@@ -29,6 +31,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/intstr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
@@ -61,6 +64,9 @@ type AppReconciler struct {
 	// APIReader reads the App, the AppVersions, the Services and the routes directly, not from
 	// the cache.
 	APIReader client.Reader
+	// Claim is the signed claim check. With it, the route sends the traffic to the Service of the
+	// check of each version.
+	Claim AppClaimCheck
 }
 
 // +kubebuilder:rbac:groups=core.koodam.dev,resources=apps/status,verbs=update
@@ -185,7 +191,7 @@ func (r *AppReconciler) backends(ctx context.Context, app *corev1beta1.App, ep *
 		if v.Weight != nil {
 			weight = *v.Weight
 		}
-		port, active, err := r.servingPort(ctx, app, versions, v.Name, ep.Port)
+		svc, port, active, err := r.servingPort(ctx, app, versions, v.Name, ep.Port)
 		if err != nil {
 			return nil, nil, nil, err
 		}
@@ -197,31 +203,35 @@ func (r *AppReconciler) backends(ctx context.Context, app *corev1beta1.App, ep *
 			pins = append(pins, map[string]any{
 				"matches": []any{map[string]any{"headers": []any{map[string]any{
 					metaNameKey: corev1beta1.AppVersionHeader, "value": v.Name}}}},
-				"backendRefs": []any{backendRef("kd-"+v.Name, port, 1)},
+				"backendRefs": []any{backendRef(app.Namespace, svc, port, 1)},
 			})
 		}
 		switch {
 		case weight > 0 && (port == 0 || !active):
 			down, weight = append(down, v.Name), 0
 		case weight > 0:
-			refs = append(refs, backendRef("kd-"+v.Name, port, weight))
+			refs = append(refs, backendRef(app.Namespace, svc, port, weight))
 		}
 		st.Weights = append(st.Weights, corev1beta1.AppEndpointVersion{Name: v.Name, Weight: &weight})
 	}
 	return refs, pins, down, nil
 }
 
-// backendRef is one backendRef of a route: a Service of this namespace, a port number and a weight.
-func backendRef(service string, port, weight int32) map[string]any {
-	return map[string]any{metaNameKey: service, "port": int64(port), "weight": int64(weight)}
+// backendRef is one backendRef of a route in namespace: a Service, a port number and a weight.
+func backendRef(namespace string, svc types.NamespacedName, port, weight int32) map[string]any {
+	ref := map[string]any{metaNameKey: svc.Name, "port": int64(port), "weight": int64(weight)}
+	if svc.Namespace != namespace {
+		ref["namespace"] = svc.Namespace
+	}
+	return ref
 }
 
-// servingPort gives back the number of the Service port with the name port of a version that can
+// servingPort gives back the Service of a version and the number of the Service port with the name port of a version that can
 // serve. It gives back 0 if the version is not bound to this App, waits for its key, has a revoke that
 // started, has a gate with no accepted pass or has no Service with this port. active is false for a version that retires: it can
 // serve the sessions that it has, and it gets no new session.
 func (r *AppReconciler) servingPort(ctx context.Context, app *corev1beta1.App, versions []corev1beta1.AppVersion,
-	name, port string) (number int32, active bool, err error) {
+	name, port string) (key types.NamespacedName, number int32, active bool, err error) {
 	for i := range versions {
 		av := &versions[i]
 		if av.Name != name {
@@ -230,31 +240,55 @@ func (r *AppReconciler) servingPort(ctx context.Context, app *corev1beta1.App, v
 		if av.Spec.AppRef.Name != app.Name || av.Status.BoundAppUID != app.UID || !av.DeletionTimestamp.IsZero() ||
 			(av.Status.KeyHash == "" && len(av.Spec.Template.ModelList()) > 0) ||
 			meta.FindStatusCondition(av.Status.Conditions, corev1beta1.AppVersionRevoking) != nil || !gatePassed(av) {
-			return 0, false, nil
+			return key, 0, false, nil
 		}
 		active = av.Spec.Lifecycle != corev1beta1.AppVersionRetiring
-		svc := &corev1.Service{}
-		err := r.APIReader.Get(ctx, types.NamespacedName{Namespace: av.Namespace, Name: appVersionName(av)}, svc)
-		if apierrors.IsNotFound(err) || (err == nil && !metav1.IsControlledBy(svc, av)) {
-			return 0, false, nil
-		}
-		if err != nil {
-			return 0, false, err
+		svc, err := r.servingService(ctx, av)
+		if svc == nil || err != nil {
+			return key, 0, false, err
 		}
 		for _, p := range svc.Spec.Ports {
 			if p.Name == port {
-				return p.Port, active, nil
+				return client.ObjectKeyFromObject(svc), p.Port, active, nil
 			}
 		}
 	}
-	return 0, false, nil
+	return key, 0, false, nil
+}
+
+// servingService gives back the Service that gets the traffic of a version, or nil. With the claim
+// check, it is the Service of the check. Before the check Service exists, a version of an earlier
+// release serves with the check container in its pods: then each port of its Service goes to a port
+// number of that container. A Service with a port name goes to the app container, so the route
+// must not use it.
+func (r *AppReconciler) servingService(ctx context.Context, av *corev1beta1.AppVersion) (*corev1.Service, error) {
+	svc := &corev1.Service{}
+	if r.Claim.enabled() {
+		found, err := r.Claim.getCheck(ctx, r.APIReader, av, svc)
+		if errors.Is(err, errNotOwned) {
+			return nil, nil
+		}
+		if found || err != nil {
+			return svc, err
+		}
+	}
+	err := r.APIReader.Get(ctx, types.NamespacedName{Namespace: av.Namespace, Name: appVersionName(av)}, svc)
+	if apierrors.IsNotFound(err) || (err == nil && !metav1.IsControlledBy(svc, av)) {
+		return nil, nil
+	}
+	if r.Claim.enabled() && slices.ContainsFunc(svc.Spec.Ports, func(p corev1.ServicePort) bool {
+		return p.TargetPort.Type == intstr.String
+	}) {
+		return nil, nil
+	}
+	return svc, err
 }
 
 // appRoute is the HTTPRoute of an endpoint. The values are JSON types, as unstructured needs.
 // The session rules have a header match, so they come before the weight rule in the order of
 // the Gateway API.
 func appRoute(app *corev1beta1.App, ep *corev1beta1.AppEndpoint, refs, pins []any) *unstructured.Unstructured {
-	parent := map[string]any{"group": gatewayAPIGroup, "kind": "Gateway", "name": ep.Gateway.Name}
+	parent := map[string]any{groupKey: gatewayAPIGroup, kindKey: "Gateway", "name": ep.Gateway.Name}
 	if ep.Gateway.Namespace != "" {
 		parent["namespace"] = ep.Gateway.Namespace
 	}

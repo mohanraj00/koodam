@@ -41,7 +41,7 @@ import (
 
 // tokenClaim is a claim check that signs a tenant token.
 var tokenClaim = AppClaimCheck{Issuer: "https://tokens.example.com", TenantClaim: "tenant",
-	Image: "registry.example.com/check:test", TenantToken: true}
+	Image: "registry.example.com/check:test", TenantToken: true, Namespace: checkTestNS}
 
 // tokenGateway accepts each key call. The embedded gateway is not used.
 type tokenGateway struct{ gateway.Gateway }
@@ -66,7 +66,7 @@ func tokenWorld(t *testing.T, claim AppClaimCheck) (client.WithWatch, *AppVersio
 func tokenSecret(t *testing.T, c client.Client, av *corev1beta1.AppVersion) *corev1.Secret {
 	t.Helper()
 	s := &corev1.Secret{}
-	err := c.Get(t.Context(), types.NamespacedName{Namespace: av.Namespace, Name: tenantTokenName(av)}, s)
+	err := c.Get(t.Context(), types.NamespacedName{Namespace: checkTestNS, Name: claimCheckName(av)}, s)
 	if apierrors.IsNotFound(err) {
 		return nil
 	}
@@ -76,23 +76,43 @@ func tokenSecret(t *testing.T, c client.Client, av *corev1beta1.AppVersion) *cor
 	return s
 }
 
+// checkOf makes the objects of the check of a version and gives back the Deployment.
+func checkOf(t *testing.T, c client.Client, r *AppVersionReconciler, av *corev1beta1.AppVersion) (*appsv1.Deployment, error) {
+	t.Helper()
+	d, err := r.deployment(t.Context(), av, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ct := range slices.Concat(d.Spec.Template.Spec.Containers, d.Spec.Template.Spec.InitContainers) {
+		if ct.Name == claimContainer || strings.Contains(ct.String(), "tenant-token") {
+			t.Error("The pod of the App must have no check container and no seed.")
+		}
+	}
+	reason, err := r.prepareCheck(t.Context(), av, av.Status.DeepCopy(), d)
+	if reason != "" || err != nil {
+		return nil, errors.Join(errors.New(reason), err)
+	}
+	check := &appsv1.Deployment{}
+	return check, c.Get(t.Context(), types.NamespacedName{Namespace: checkTestNS, Name: claimCheckName(av)}, check)
+}
+
 func TestTenantTokenKeyOfAVersion(t *testing.T) {
 	ctx := t.Context()
 	c, r, av := tokenWorld(t, tokenClaim)
-	d, err := r.deployment(ctx, av, "")
+	d, err := checkOf(t, c, r, av)
 	if err != nil {
 		t.Fatal(err)
 	}
 	s := tokenSecret(t, c, av)
-	if s == nil || !metav1.IsControlledBy(s, av) || s.Immutable == nil || !*s.Immutable || len(s.Data) != 1 {
-		t.Fatal("The version must have an immutable Secret with the seed only, and it must own the Secret.")
+	if s == nil || s.Labels[claimUIDLabel] != string(av.UID) || s.Immutable == nil || !*s.Immutable || len(s.Data) != 1 {
+		t.Fatal("The version must have an immutable Secret with the seed only, with the label of the version.")
 	}
 	key, err := tenanttoken.PrivateKey(s.Data[tokenSeedField])
 	if err != nil || av.Status.TenantTokenKey != tenanttoken.PublicText(key) {
 		t.Fatalf("The status must have the public key of the seed: %v", err)
 	}
 	pod := d.Spec.Template
-	check := pod.Spec.InitContainers[0]
+	check := pod.Spec.Containers[0]
 	file := tokenDir + "/" + tokenSeedField
 	if check.Name != claimContainer || !slices.Contains(check.Args, file) ||
 		check.Args[slices.Index(check.Args, file)-1] != "--tenant-token-key-file" {
@@ -101,19 +121,16 @@ func TestTenantTokenKeyOfAVersion(t *testing.T) {
 	if pod.Annotations[tokenKeyIDAnnotation] != tokenKeyID(av.Status.TenantTokenKey) {
 		t.Error("The pod template must have the ID of the public key.")
 	}
-	// Only the check container mounts the seed. No field of the pod has the seed or the public key.
-	for _, ct := range slices.Concat(pod.Spec.Containers, pod.Spec.InitContainers) {
-		mounts := slices.ContainsFunc(ct.VolumeMounts, func(m corev1.VolumeMount) bool { return m.Name == tokenVolume })
-		if mounts != (ct.Name == claimContainer) {
-			t.Errorf("Container %s: the mount of the seed is %v.", ct.Name, mounts)
-		}
+	// The container mounts the seed. No field of the pod has the seed or the public key.
+	if !slices.ContainsFunc(check.VolumeMounts, func(m corev1.VolumeMount) bool { return m.Name == tokenVolume && m.ReadOnly }) {
+		t.Error("The check container must mount the seed.")
 	}
 	if text := d.String(); strings.Contains(text, av.Status.TenantTokenKey) || strings.Contains(text, string(s.Data[tokenSeedField])) {
 		t.Error("The Deployment must not have the public key or the seed.")
 	}
 
 	// A second call uses the same Secret, so the pod template does not change.
-	again, err := r.deployment(ctx, av, "")
+	again, err := checkOf(t, c, r, av)
 	if err != nil || again.Annotations[templateHashAnnotation] != d.Annotations[templateHashAnnotation] {
 		t.Fatalf("The second call must give the same template: %v", err)
 	}
@@ -122,7 +139,7 @@ func TestTenantTokenKeyOfAVersion(t *testing.T) {
 	if err := c.Delete(ctx, s); err != nil {
 		t.Fatal(err)
 	}
-	lost, err := r.deployment(ctx, av, "")
+	lost, err := checkOf(t, c, r, av)
 	if err != nil || av.Status.TenantTokenKey == old || av.Status.TenantTokenKey == "" ||
 		lost.Annotations[templateHashAnnotation] == d.Annotations[templateHashAnnotation] {
 		t.Fatalf("A new Secret must give a new key and a new template: %v", err)
@@ -132,12 +149,11 @@ func TestTenantTokenKeyOfAVersion(t *testing.T) {
 func TestTenantTokenOff(t *testing.T) {
 	noClaim, noSwitch := tokenClaim, tokenClaim
 	noClaim.TenantClaim, noSwitch.TenantToken = "", false
-	for name, claim := range map[string]AppClaimCheck{"no tenant claim": noClaim, "the switch is off": noSwitch,
-		"no claim check": {TenantClaim: "tenant", TenantToken: true}} {
+	for name, claim := range map[string]AppClaimCheck{"no tenant claim": noClaim, "the switch is off": noSwitch} {
 		t.Run(name, func(t *testing.T) {
 			c, r, av := tokenWorld(t, claim)
 			av.Status.TenantTokenKey = "a key from an earlier configuration"
-			d, err := r.deployment(t.Context(), av, "")
+			d, err := checkOf(t, c, r, av)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -153,13 +169,11 @@ func TestTenantTokenSecretConflict(t *testing.T) {
 	ctx := t.Context()
 	for name, secret := range map[string]func(av *corev1beta1.AppVersion) *corev1.Secret{
 		"a Secret of a different owner": func(av *corev1beta1.AppVersion) *corev1.Secret {
-			return &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: av.Namespace, Name: tenantTokenName(av)},
+			return &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: checkTestNS, Name: claimCheckName(av)},
 				Data: map[string][]byte{tokenSeedField: make([]byte, tenanttoken.SeedSize)}}
 		},
 		"a seed that is not valid": func(av *corev1beta1.AppVersion) *corev1.Secret {
-			m := appVersionMeta(av)
-			m.Name = tenantTokenName(av)
-			return &corev1.Secret{ObjectMeta: m, Data: map[string][]byte{tokenSeedField: []byte("short")}}
+			return &corev1.Secret{ObjectMeta: tokenClaim.objectMeta(av), Data: map[string][]byte{tokenSeedField: []byte("short")}}
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -167,14 +181,12 @@ func TestTenantTokenSecretConflict(t *testing.T) {
 			if err := c.Create(ctx, secret(av)); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := r.deployment(ctx, av, ""); !errors.Is(err, errTokenSecret) {
+			if _, err := r.tenantTokenKey(ctx, av); !errors.Is(err, errTokenSecret) {
 				t.Fatalf("The error must be errTokenSecret: %v", err)
 			}
-			// The version waits, and it makes no object.
+			// The version waits, and it makes no object of the App.
 			key := client.ObjectKeyFromObject(av)
-			if _, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: key}); err != nil {
-				t.Fatal(err)
-			}
+			reconcileVersion(t, c, r, av)
 			got := &corev1beta1.AppVersion{}
 			if err := c.Get(ctx, key, got); err != nil {
 				t.Fatal(err)
@@ -191,59 +203,23 @@ func TestTenantTokenSecretConflict(t *testing.T) {
 	}
 }
 
-// A template that can give the seed to a container of the user is not valid, and it makes no
-// Secret. The token reserves the name of the seed volume. A rule of each pod template refuses a
-// reference to the Secret of the seed.
-func TestTenantTokenTemplateNames(t *testing.T) {
-	_, _, named := tokenWorld(t, tokenClaim)
-	secret := corev1.LocalObjectReference{Name: tenantTokenName(named)}
-	for name, c := range map[string]struct {
-		// tokenRule is true if the rule of the token refuses the template.
-		tokenRule bool
-		change    func(*corev1.PodSpec)
-	}{
-		"a volume with the reserved name": {true, func(p *corev1.PodSpec) {
-			p.Volumes = []corev1.Volume{{Name: tokenVolume, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}}}
-		}},
-		"a mount of the seed volume": {true, func(p *corev1.PodSpec) {
-			p.Containers[0].VolumeMounts = []corev1.VolumeMount{{Name: tokenVolume, MountPath: "/seed"}}
-		}},
-		"a mount in an init container": {true, func(p *corev1.PodSpec) {
-			p.InitContainers = []corev1.Container{{Name: "init-seed", Image: testAgentImage,
-				VolumeMounts: []corev1.VolumeMount{{Name: tokenVolume, MountPath: "/seed"}}}}
-		}},
-		"a volume of the Secret": {false, func(p *corev1.PodSpec) {
-			p.Volumes = []corev1.Volume{{Name: "mine", VolumeSource: corev1.VolumeSource{
-				Secret: &corev1.SecretVolumeSource{SecretName: secret.Name}}}}
-		}},
-		"a projected volume of the Secret": {false, func(p *corev1.PodSpec) {
-			p.Volumes = []corev1.Volume{{Name: "mine", VolumeSource: corev1.VolumeSource{Projected: &corev1.ProjectedVolumeSource{
-				Sources: []corev1.VolumeProjection{{Secret: &corev1.SecretProjection{LocalObjectReference: secret}}}}}}}
-		}},
-		"a variable from the Secret": {false, func(p *corev1.PodSpec) {
-			p.Containers[0].Env = []corev1.EnvVar{{Name: "SEED", ValueFrom: &corev1.EnvVarSource{
-				SecretKeyRef: &corev1.SecretKeySelector{LocalObjectReference: secret, Key: tokenSeedField}}}}
-		}},
-		"all variables from the Secret": {false, func(p *corev1.PodSpec) {
-			p.Containers[0].EnvFrom = []corev1.EnvFromSource{{SecretRef: &corev1.SecretEnvSource{LocalObjectReference: secret}}}
-		}},
-	} {
-		t.Run(name, func(t *testing.T) {
-			cl, r, av := tokenWorld(t, tokenClaim)
-			c.change(&av.Spec.Template.PodTemplate.Spec)
-			_, err := r.deployment(t.Context(), av, "")
-			if !isInvalidTemplate(err) || strings.Contains(err.Error(), msgTokenName) != c.tokenRule {
-				t.Fatalf("The template must not be valid: %v", err)
+// reconcileVersion does the reconciles that a new version needs.
+func reconcileVersion(t *testing.T, c client.Client, r *AppVersionReconciler, av *corev1beta1.AppVersion) {
+	t.Helper()
+	ctx := t.Context()
+	for range 3 {
+		if _, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(av)}); err != nil {
+			t.Fatal(err)
+		}
+		// The fake API does not copy StringData to Data as the API server does.
+		sec := &corev1.Secret{}
+		if c.Get(ctx, types.NamespacedName{Namespace: av.Namespace, Name: appVersionName(av)}, sec) == nil && len(sec.Data) == 0 {
+			sec.Data = map[string][]byte{appKeyField: []byte(sec.StringData[appKeyField])}
+			sec.StringData = nil
+			if err := c.Update(ctx, sec); err != nil {
+				t.Fatal(err)
 			}
-			if tokenSecret(t, cl, av) != nil || av.Status.TenantTokenKey != "" {
-				t.Error("A template that is not valid must make no Secret and no key.")
-			}
-			// With no tenant token, the name of the seed volume is not reserved.
-			r.Claim.TenantToken = false
-			if _, err := r.deployment(t.Context(), av, ""); isInvalidTemplate(err) && strings.Contains(err.Error(), msgTokenName) {
-				t.Errorf("With no tenant token, the name must not be reserved: %v", err)
-			}
-		})
+		}
 	}
 }
 
@@ -262,13 +238,13 @@ func TestTenantTokenKeyIsInTheStatusBeforeThePods(t *testing.T) {
 	}
 	watched := interceptor.NewClient(c, interceptor.Funcs{
 		Create: func(ctx context.Context, w client.WithWatch, o client.Object, opts ...client.CreateOption) error {
-			if _, ok := o.(*appsv1.Deployment); ok {
+			if _, ok := o.(*appsv1.Deployment); ok && o.GetNamespace() == checkTestNS {
 				record(ctx, w)
 			}
 			return w.Create(ctx, o, opts...)
 		},
 		Update: func(ctx context.Context, w client.WithWatch, o client.Object, opts ...client.UpdateOption) error {
-			if _, ok := o.(*appsv1.Deployment); ok {
+			if _, ok := o.(*appsv1.Deployment); ok && o.GetNamespace() == checkTestNS {
 				record(ctx, w)
 			}
 			return w.Update(ctx, o, opts...)
@@ -276,20 +252,7 @@ func TestTenantTokenKeyIsInTheStatusBeforeThePods(t *testing.T) {
 	})
 	r.Client = watched
 	// The first reconcile adds the finalizer. The next ones make the key and the objects.
-	for range 3 {
-		if _, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: key}); err != nil {
-			t.Fatal(err)
-		}
-		// The fake API does not copy StringData to Data as the API server does.
-		sec := &corev1.Secret{}
-		if c.Get(ctx, types.NamespacedName{Namespace: av.Namespace, Name: appVersionName(av)}, sec) == nil && len(sec.Data) == 0 {
-			sec.Data = map[string][]byte{appKeyField: []byte(sec.StringData[appKeyField])}
-			sec.StringData = nil
-			if err := c.Update(ctx, sec); err != nil {
-				t.Fatal(err)
-			}
-		}
-	}
+	reconcileVersion(t, c, r, av)
 	got := &corev1beta1.AppVersion{}
 	if err := c.Get(ctx, key, got); err != nil || got.Status.TenantTokenKey == "" {
 		t.Fatalf("The status must have the key: %v", err)

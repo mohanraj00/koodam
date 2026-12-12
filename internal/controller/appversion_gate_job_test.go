@@ -62,7 +62,11 @@ var _ = Describe("AppVersion gate Job", func() {
 		deploy := &appsv1.Deployment{Spec: appsv1.DeploymentSpec{Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{
 			Containers: []corev1.Container{{Name: "first"}, {Name: corev1beta1.AppContainerName,
 				Ports: []corev1.ContainerPort{{ContainerPort: 8080}, {ContainerPort: 9090}}}}}}}}
-		Expect(gateTarget(newVersion(), deploy)).To(Equal(target))
+		r := &AppVersionReconciler{}
+		Expect(r.gateTarget(newVersion(), deploy)).To(Equal(target))
+		// With the claim check, the gate sends its messages through the check.
+		r.Claim = AppClaimCheck{Issuer: "https://issuer.example.com", Namespace: checkTestNS}
+		Expect(r.gateTarget(newVersion(), deploy)).To(Equal("kd-uid." + checkTestNS + ".svc:8080"))
 	})
 
 	It("keeps the Job name in 63 characters for each valid version name", func() {
@@ -121,7 +125,8 @@ var _ = Describe("AppVersion gate Job", func() {
 
 	It("lets the gate pod reach only the pods of the version and the cluster DNS", func() {
 		av := newVersion()
-		np := gatePolicy(av, []corev1.ContainerPort{{ContainerPort: 15080}, {ContainerPort: 15081}})
+		r := &AppVersionReconciler{}
+		np := r.gatePolicy(av, []corev1.ContainerPort{{ContainerPort: 15080}, {ContainerPort: 15081}})
 		Expect(np.Name).To(Equal(gatePolicyName(av)))
 		Expect(metav1.IsControlledBy(np, av)).To(BeTrue())
 		Expect(np.Spec.PodSelector.MatchLabels).To(Equal(map[string]string{gateLabel: "v2"}))
@@ -138,6 +143,12 @@ var _ = Describe("AppVersion gate Job", func() {
 		for _, p := range toDNS.Ports {
 			Expect(p.Port.IntValue()).To(Equal(53))
 		}
+		// With the claim check, the gate pod reaches only the check pods of the version.
+		r.Claim = AppClaimCheck{Issuer: "https://issuer.example.com", Namespace: checkTestNS}
+		checked := r.gatePolicy(av, []corev1.ContainerPort{{ContainerPort: 8080}}).Spec.Egress[0]
+		Expect(checked.To).To(Equal([]networkingv1.NetworkPolicyPeer{r.Claim.podPeer(av)}))
+		Expect(checked.Ports).To(HaveLen(1))
+		Expect(checked.Ports[0].Port.IntValue()).To(Equal(claimPortBase))
 		// The rule of the version policy names only the gate pod of this version, on the same ports.
 		in := gateIngress(av, []corev1.ContainerPort{{ContainerPort: 15080}})
 		Expect(in.From).To(Equal([]networkingv1.NetworkPolicyPeer{{
@@ -149,12 +160,12 @@ var _ = Describe("AppVersion gate Job", func() {
 	It("gives the gate policy a name that is not the name of the policy of a version", func() {
 		av, other := newVersion(), newVersion()
 		other.Name = av.Name + "-gate"
-		name := gatePolicy(av, nil).Name
+		name := (&AppVersionReconciler{}).gatePolicy(av, nil).Name
 		Expect(name).To(Equal("kd-v2.gate"))
 		Expect(name).NotTo(Equal(appVersionName(other)))
 		Expect(gateName(av)).To(Equal(appVersionName(other)), "the Job name is not sufficient for the policy")
 		av.Name = strings.Repeat("a", 60)
-		Expect(validation.IsDNS1123Subdomain(gatePolicy(av, nil).Name)).To(BeEmpty())
+		Expect(validation.IsDNS1123Subdomain((&AppVersionReconciler{}).gatePolicy(av, nil).Name)).To(BeEmpty())
 	})
 
 	It("gives the weights only to a version with no gate or with an accepted pass", func() {

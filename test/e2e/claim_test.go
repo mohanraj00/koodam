@@ -27,11 +27,16 @@ import (
 	"encoding/base64"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"sync"
 	"time"
 
 	. "github.com/onsi/gomega"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	corev1beta1 "github.com/mohanraj00/koodam/api/v1beta1"
+	"github.com/mohanraj00/koodam/test/utils"
 )
 
 // The issuer of the App claim check in the suite. The test is the issuer: it makes a key at its
@@ -64,6 +69,26 @@ func claimValues() string {
 		Expect(os.WriteFile(claimFile, []byte(values), 0o600)).To(Succeed())
 	})
 	return claimFile
+}
+
+// claimCheckOf gives back the namespace and the name of the objects of the claim check of a
+// version. install is the namespace of the Koodam install.
+func claimCheckOf(g Gomega, install, namespace, version string) (string, string) {
+	av := &corev1beta1.AppVersion{}
+	g.Expect(k8s.Get(ctx, client.ObjectKey{Namespace: namespace, Name: version}, av)).To(Succeed())
+	return install + "-checks", "kd-" + string(av.UID)
+}
+
+// expectClaimCheck waits until each check pod of a version is Ready, and gives back the namespace
+// and the name of its objects.
+func expectClaimCheck(install, namespace, version string) (checks, name string) {
+	Eventually(func(g Gomega) {
+		checks, name = claimCheckOf(g, install, namespace, version)
+		_, err := utils.Run(exec.Command("kubectl", "-n", checks, "rollout", "status", "deployment/"+name,
+			"--timeout", "10s"))
+		g.Expect(err).NotTo(HaveOccurred())
+	}, 5*time.Minute, 2*time.Second).Should(Succeed(), "The claim check of "+version+" did not start.")
+	return checks, name
 }
 
 // claimToken signs a token of the test issuer for one hour.

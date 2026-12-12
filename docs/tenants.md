@@ -7,7 +7,7 @@ A tenant is a client group of an App. The tenant label comes from the signed cla
 ## What is active
 
 - The `TenantQuota` API is in `main`. The chart installs its CRD with `apps.enabled=true`.
-- The claim check container can refuse a tenant from a limits file. See "The refusals of the claim check".
+- The claim check can refuse a tenant from a limits file. See "The refusals of the claim check".
 - With `apps.enabled`, the TenantQuota controller makes the gateway customer of each tenant label and writes the use to the status. See "The gateway customer" and "The controller".
 - With a tenant claim, the tenant token binds each model call of an App pod to the tenant of a request. See "The tenant token".
 - With a tenant claim (`apps.claimCheck.tenantClaim`), each AppVersion pod gets the limits file of its tenants. Then the claim check refuses a tenant above its rate, a tenant at its quota and, if the chart says so, an unknown tenant. See "The limits file" and "A tenant with no TenantQuota".
@@ -61,7 +61,7 @@ Use one `TenantQuota` for each tenant label in a namespace. Two namespaces can u
 
 ## The refusals of the claim check
 
-The claim check container `koodam-claim` reads the limits of the tenants from a file, and it reads the file again each 10 seconds. A file that is not valid keeps the last valid limits. The container does not start with a file that is not valid.
+Each pod of the claim check reads the limits of the tenants from a file, and it reads the file again each 10 seconds. A file that is not valid keeps the last valid limits. The container does not start with a file that is not valid.
 
 The check examines a request after it verified the signed claim:
 
@@ -79,17 +79,17 @@ The check examines a request after it verified the signed claim:
 
 ## The limits file
 
-With `apps.claimCheck.tenantClaim`, the controller writes one ConfigMap for each AppVersion, with the name `kd-<version>-tenants`. The check container of each pod of the version mounts it as its limits file.
+With `apps.claimCheck.tenantClaim`, the controller writes one ConfigMap for each AppVersion, with the name `kd-<UID of the AppVersion>` in the check namespace ([apps.md](apps.md#the-signed-claim-check)). Each check pod of the version mounts it as its limits file.
 
 - The file has each `TenantQuota` of the namespace of the version that applies to its App: a `TenantQuota` with no `appRef`, or with the `appRef` of the App. A tenant label of a different App or a different namespace is an unknown tenant for the version.
-- Each pod gets the rate divided by the number of pods that share it. The burst of a pod is the burst divided by this number, to the next full number, with a minimum of 1. Thus the sum of the bursts can be more than the burst of the tenant.
+- The number of check pods of a version is its `spec.replicas`, or its `spec.scale.maxReplicas`. Each check pod gets the rate divided by the number of pods that share it. The burst of a pod is the burst divided by this number, to the next full number, with a minimum of 1. Thus the sum of the bursts can be more than the burst of the tenant.
   - The number is the sum of `spec.replicas` (or `spec.scale.maxReplicas` for a version with a scale) of the version and of each other version of the App with a weight above 0 in the spec of an endpoint. A caller can select each such version with the header `Koodam-App-Version`. Thus the rate is for the App, and a tenant does not get it one time for each version.
-  - A version with a complete revoke has no pods, so it is not in the sum.
+  - A version with a complete revoke has no check pods, so it is not in the sum.
   - If the replicas of the versions are not in proportion to their weights, a tenant gets less than its rate.
   - Each pod has its own token bucket, so a tenant can get one request from each pod at one time. This can be more than the burst of the `TenantQuota`. The rate over time stays correct. [#428](https://github.com/mohanraj00/koodam/issues/428) has the work for a burst that the pods share.
   - A `TenantQuota` with no `appRef` applies to each App of the namespace, and each App gives the tenant the full rate. For a rate of one App, set the `appRef`.
 - The file has the mark of the condition `QuotaExceeded`. While the mark is set, the claim check refuses each request of the tenant with `TenantQuotaExceeded`. Only the status `True` sets the mark. The status `Unknown` (the reason `RequestCountCapped`) sets no mark.
-- A change of a `TenantQuota`, of its mark, of the weights of the App or of `spec.replicas` of a version of the App changes the ConfigMap. The kubelet then updates the file in the pods, and the check container reads it again. This can take more than 1 minute. The pods do not start again.
+- A change of a `TenantQuota`, of its mark, of the weights of the App or of `spec.replicas` of a version of the App changes the ConfigMap. The kubelet then updates the file in the check pods, and the check reads it again. This can take more than 1 minute. The pods do not start again.
   - The pods do not read a new file at the same time. A new pod starts with the new, smaller rate. A pod that runs keeps its old rate until it reads the new file. Thus, after a new version gets a weight or a version gets more replicas, a tenant can get more than its rate for this time. Only a change of the App or of a version starts this time, and a tenant cannot make such a change. [#428](https://github.com/mohanraj00/koodam/issues/428) has the work for a limit that the pods share. See "How exact the limits are".
 - A ConfigMap has a maximum of 1 MiB. This is space for some thousand tenants of one App.
 - The mark comes from the gateway count of the tenant, so the mark is only as correct as that count:
@@ -185,8 +185,8 @@ Koodam has no count that all the pods share before each request. A limit that co
 
 The code in an App pod is not trusted. Thus the gateway must not count a model call for a tenant label that this code selects. With a tenant claim (`apps.claimCheck.tenantClaim`), the tenant token binds each model call of an App pod to the tenant of a request. The chart value `apps.claimCheck.tenantToken` sets it, and the default is `true`.
 
-1. The controller makes an Ed25519 key for each AppVersion. The private seed is in the Secret `kd-<version>-tenant-token`, and only the claim check container mounts it. The public key is in `status.tenantTokenKey` of the AppVersion.
-2. For each request with a tenant label, the claim check container signs a token with the label and an end time. The app container gets the token in the header `Koodam-Tenant-Token`. The token has a life of 10 minutes from the start of the request.
+1. The controller makes an Ed25519 key for each AppVersion. The private seed is in the Secret `kd-<UID of the AppVersion>` in the check namespace, and only the check pods mount it. The public key is in `status.tenantTokenKey` of the AppVersion.
+2. For each request with a tenant label, the claim check signs a token with the label and an end time. The app container gets the token in the header `Koodam-Tenant-Token`. The token has a life of 10 minutes from the start of the request.
 3. The app sends the header `Koodam-Tenant-Token` with each model call.
 4. The egress proxy reads the public key from the status of the AppVersion of the pod. It examines the signature and the end time of the token.
 5. For a valid token, the proxy sets the header `x-litellm-customer-id` to `<namespace>/<label>`. The proxy gets the namespace from the identified App pod and the label from the verified token. It removes the customer headers that the pod sent. The gateway reads this header before each field of the body, so a `user` field of the app has no effect on the count.

@@ -41,7 +41,11 @@ const (
 
 // versionPolicy makes the NetworkPolicy of the app pods.
 func (r *AppVersionReconciler) versionPolicy(av *corev1beta1.AppVersion, ports []corev1.ContainerPort) *networkingv1.NetworkPolicy {
-	policy := r.Egress.policy(appVersionMeta(av), appVersionLabels(av), ports, r.IngressNamespaces)
+	from := r.IngressNamespaces
+	if r.Claim.enabled() {
+		from = nil
+	}
+	policy := r.Egress.policy(appVersionMeta(av), appVersionLabels(av), ports, from)
 	if policy == nil {
 		return nil
 	}
@@ -50,7 +54,13 @@ func (r *AppVersionReconciler) versionPolicy(av *corev1beta1.AppVersion, ports [
 			policy.Spec.Egress = append(policy.Spec.Egress, *rule.DeepCopy())
 		}
 	}
-	if gateOpen(av) {
+	switch {
+	case r.Claim.enabled():
+		// Only the check pods of the version can send a request to the app pods. The Gateway and the
+		// gate pod send their requests to the check.
+		policy.Spec.Ingress = []networkingv1.NetworkPolicyIngressRule{{Ports: gatePorts(ports),
+			From: []networkingv1.NetworkPolicyPeer{r.Claim.podPeer(av)}}}
+	case gateOpen(av):
 		// The gate pod sends test messages to the app pods until the gate ends.
 		policy.Spec.Ingress = append(policy.Spec.Ingress, gateIngress(av, ports))
 	}
@@ -111,23 +121,33 @@ func gateIngress(av *corev1beta1.AppVersion, ports []corev1.ContainerPort) netwo
 func gatePolicyName(av *corev1beta1.AppVersion) string { return appVersionName(av) + ".gate" }
 
 // gatePolicy is the NetworkPolicy of the gate pod. The pod gets no ingress. It gets egress only to
-// the pods of the version on their ports, and to the cluster DNS.
-func gatePolicy(av *corev1beta1.AppVersion, ports []corev1.ContainerPort) *networkingv1.NetworkPolicy {
-	tcp, udp := corev1.ProtocolTCP, corev1.ProtocolUDP
-	dns := new(intstr.FromInt32(gateDNSPort))
+// the pods of the version on their ports, and to the cluster DNS. With the claim check, the pods
+// and the ports are those of the check.
+func (r *AppVersionReconciler) gatePolicy(av *corev1beta1.AppVersion, ports []corev1.ContainerPort) *networkingv1.NetworkPolicy {
+	to := networkingv1.NetworkPolicyPeer{PodSelector: &metav1.LabelSelector{MatchLabels: appVersionLabels(av)}}
+	if r.Claim.enabled() {
+		ports, to = claimListenPorts(ports), r.Claim.podPeer(av)
+	}
 	m := appVersionMeta(av)
 	m.Name, m.Labels = gatePolicyName(av), map[string]string{gateLabel: av.Name}
 	return &networkingv1.NetworkPolicy{ObjectMeta: m, Spec: networkingv1.NetworkPolicySpec{
 		PodSelector: metav1.LabelSelector{MatchLabels: map[string]string{gateLabel: av.Name}},
 		PolicyTypes: []networkingv1.PolicyType{networkingv1.PolicyTypeIngress, networkingv1.PolicyTypeEgress},
 		Egress: []networkingv1.NetworkPolicyEgressRule{
-			{Ports: gatePorts(ports), To: []networkingv1.NetworkPolicyPeer{{
-				PodSelector: &metav1.LabelSelector{MatchLabels: appVersionLabels(av)}}}},
-			{Ports: []networkingv1.NetworkPolicyPort{{Protocol: &udp, Port: dns}, {Protocol: &tcp, Port: dns}},
-				To: []networkingv1.NetworkPolicyPeer{{NamespaceSelector: &metav1.LabelSelector{
-					MatchLabels: map[string]string{corev1.LabelMetadataName: gateDNSNamespace}}}}},
+			{Ports: gatePorts(ports), To: []networkingv1.NetworkPolicyPeer{to}},
+			dnsEgress(),
 		},
 	}}
+}
+
+// dnsEgress permits egress to the cluster DNS.
+func dnsEgress() networkingv1.NetworkPolicyEgressRule {
+	tcp, udp := corev1.ProtocolTCP, corev1.ProtocolUDP
+	dns := new(intstr.FromInt32(gateDNSPort))
+	return networkingv1.NetworkPolicyEgressRule{
+		Ports: []networkingv1.NetworkPolicyPort{{Protocol: &udp, Port: dns}, {Protocol: &tcp, Port: dns}},
+		To: []networkingv1.NetworkPolicyPeer{{NamespaceSelector: &metav1.LabelSelector{
+			MatchLabels: map[string]string{corev1.LabelMetadataName: gateDNSNamespace}}}}}
 }
 
 // applyGatePolicy makes the NetworkPolicy of the gate pod, or makes it equal to want. It gives
