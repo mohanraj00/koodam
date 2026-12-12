@@ -4,6 +4,10 @@ This file records the changes for each Koodam version. The newest version is fir
 
 ## Unreleased
 
+### Docs
+
+- `SECURITY.md` names the current supported version and the current API. `make test-tools` fails if they do not agree with the release ([#663](https://github.com/mohanraj00/koodam/issues/663)).
+
 ## v0.7.4 (2026-12-08)
 
 v0.7.4 is a patch release of v0.7.3. The API stays `v1beta1`, and the storage version of each CRD does not change. [Upgrade notes for v0.7.4](#upgrade-notes-for-v074) lists the changes that need a step, and [docs/upgrade.md](docs/upgrade.md#upgrade-to-v074) has the steps. [docs/compatibility.md](docs/compatibility.md#the-gate-file-of-an-appversion) has the compatibility statement of the new gate fields.
