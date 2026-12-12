@@ -1,0 +1,79 @@
+{{- if and .Values.apps.enabled .Values.apps.claimCheck.issuer }}
+{{- $fullname := include "koodam.fullname" . -}}
+{{- $namespace := include "koodam.claimNamespace" . -}}
+{{- $apps := concat (.Values.zone.namespaces | default list) (.Values.workspace.networkPolicy.namespaces | default list) (.Values.apps.ingressNamespaces | default list) }}
+{{- if has $namespace (append $apps .Release.Namespace) }}
+{{- fail "apps.claimCheck.namespace must not be the namespace of the install, of an App or of the Gateway." }}
+{{- end }}
+# The namespace of the check pods of the Apps. Only the operator has access to it, because it
+# has the seeds of the tenant tokens. An uninstall deletes it, and then no App gets a request.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: {{ $namespace }}
+  labels:
+    {{- include "koodam.labels" . | nindent 4 }}
+    pod-security.kubernetes.io/enforce: restricted
+---
+# The check pods have no access to the API server, so this ServiceAccount has no Role and no token.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: koodam-claim
+  namespace: {{ $namespace }}
+  labels:
+    {{- include "koodam.labels" . | nindent 4 }}
+automountServiceAccountToken: false
+{{- with .Values.imagePullSecrets }}
+imagePullSecrets:
+  {{- toYaml . | nindent 2 }}
+{{- end }}
+---
+# Each pod of the namespace starts with no network access. The controller adds one policy for the
+# check pods of each AppVersion.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny
+  namespace: {{ $namespace }}
+  labels:
+    {{- include "koodam.labels" . | nindent 4 }}
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+---
+# The grants of the controller that apply only in this namespace. An owner reference cannot go
+# to a different namespace, so the controller deletes the objects of a check itself. The
+# ReferenceGrant lets the route of an App use the Service of its check.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $fullname }}-app-claim-role
+  namespace: {{ $namespace }}
+  labels:
+    {{- include "koodam.labels" . | nindent 4 }}
+rules:
+- apiGroups: [networking.k8s.io]
+  resources: [networkpolicies]
+  verbs: [delete]
+- apiGroups: [""]
+  resources: [configmaps]
+  verbs: [delete]
+- apiGroups: [gateway.networking.k8s.io]
+  resources: [referencegrants]
+  verbs: [get, create, update, delete]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $fullname }}-app-claim-rolebinding
+  namespace: {{ $namespace }}
+  labels:
+    {{- include "koodam.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $fullname }}-app-claim-role
+subjects:
+{{ include "koodam.subject" . }}
+{{- end }}

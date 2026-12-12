@@ -320,6 +320,10 @@ apps:
     issuer: ""
     # A value that the claim aud must have.
     audience: ""
+    # The namespace of the check pods. The chart makes it, and an uninstall deletes it. It must be
+    # a new namespace to which only the operator has access. If it is empty, the name is the
+    # namespace of the install with the suffix "-checks".
+    namespace: ""
     # The claim with the caller label. The app container gets it in the header Koodam-Caller.
     callerClaim: sub
     # The claim with the tenant label. The app container gets it in the header Koodam-Tenant. If

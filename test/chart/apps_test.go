@@ -17,13 +17,17 @@ limitations under the License.
 package chart
 
 import (
+	"errors"
 	"slices"
 	"strings"
 	"testing"
 
 	admissionv1 "k8s.io/api/admissionregistration/v1"
 	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
+	"sigs.k8s.io/yaml"
 )
 
 // The values that many tests set.
@@ -300,5 +304,84 @@ func TestAppTenantToken(t *testing.T) {
 		if slices.Contains(r.Resources, "appversions") {
 			t.Errorf("a proxy role of the install with no Apps has an AppVersion rule: %+v", r)
 		}
+	}
+}
+
+// With an issuer, the chart makes the namespace of the check pods, with a default deny and with
+// the grants of the controller that apply only there. With no issuer, it makes none of them.
+func TestAppClaimNamespace(t *testing.T) {
+	const name = "koodam-system-checks"
+	const base = "egressProxy: {enabled: true, clusterIP: 10.96.0.50, networkPolicy: {enabled: false}}\n" +
+		"workspace: {networkPolicy: {namespaces: [shop]}}\n" +
+		"apps:\n  enabled: true\n  ingressNamespaces: [gateway-system]\n  claimCheck:\n" +
+		"    audience: shop\n    jwks: '{\"keys\":[{\"kty\":\"EC\"}]}'\n"
+	const claim = base + "    issuer: https://issuer.example.com\n"
+	off, err := helmTemplate(t, base)
+	if err != nil || len(objects(t, off, "Namespace")) != 0 || strings.Contains(off, "--app-claim-namespace") {
+		t.Fatalf("the install with no issuer has the check namespace: %v", err)
+	}
+	on, err := helmTemplate(t, claim)
+	if err != nil {
+		t.Fatalf("helm template failed: %v\n%s", err, on)
+	}
+	namespaces := objects(t, on, "Namespace")
+	if len(namespaces) != 1 || !strings.Contains(namespaces[0], "name: "+name+"\n") ||
+		!strings.Contains(namespaces[0], "pod-security.kubernetes.io/enforce: restricted") ||
+		!strings.Contains(on, `"--app-claim-namespace=`+name+`"`) {
+		t.Errorf("the check namespace is not correct: %v", namespaces)
+	}
+	in := func(kind string) string {
+		var found []string
+		for _, doc := range objects(t, on, kind) {
+			if strings.Contains(doc, "namespace: "+name+"\n") {
+				found = append(found, doc)
+			}
+		}
+		if len(found) != 1 {
+			t.Fatalf("the check namespace has %d objects of the kind %s, want 1", len(found), kind)
+		}
+		return found[0]
+	}
+	var policy networkingv1.NetworkPolicy
+	if err := yaml.Unmarshal([]byte(in("NetworkPolicy")), &policy); err != nil {
+		t.Fatal(err)
+	}
+	if s := policy.Spec; len(s.PodSelector.MatchLabels)+len(s.PodSelector.MatchExpressions) != 0 ||
+		len(s.Ingress)+len(s.Egress) != 0 || len(s.PolicyTypes) != 2 {
+		t.Errorf("the policy of the check namespace is not a default deny: %+v", s)
+	}
+	var account corev1.ServiceAccount
+	if err := yaml.Unmarshal([]byte(in("ServiceAccount")), &account); err != nil {
+		t.Fatal(err)
+	}
+	if account.AutomountServiceAccountToken == nil || *account.AutomountServiceAccountToken {
+		t.Error("the ServiceAccount of the check pods mounts a token")
+	}
+	var role rbacv1.Role
+	var binding rbacv1.RoleBinding
+	if err := errors.Join(yaml.Unmarshal([]byte(in("Role")), &role),
+		yaml.Unmarshal([]byte(in("RoleBinding")), &binding)); err != nil {
+		t.Fatal(err)
+	}
+	// Only the manager has a grant in the namespace.
+	if len(role.Rules) != 3 || binding.RoleRef.Name != role.Name || len(binding.Subjects) != 1 ||
+		binding.Subjects[0].Name != "koodam-controller-manager" {
+		t.Errorf("the grants of the check namespace are not correct: %+v, %+v", role.Rules, binding)
+	}
+	for _, r := range role.Rules {
+		if slices.Contains(r.Verbs, "*") || slices.Contains(r.Resources, "*") {
+			t.Errorf("the grant of the check namespace has a wildcard: %+v", r)
+		}
+	}
+	// The namespace of the install, of an App or of the Gateway is open to other pods or users.
+	for _, used := range []string{"koodam-system", "shop", "gateway-system"} {
+		if out, err := helmTemplate(t, claim, "apps.claimCheck.namespace="+used); err == nil ||
+			!strings.Contains(out, "apps.claimCheck.namespace must not be") {
+			t.Errorf("the check namespace %q is accepted: %v", used, err)
+		}
+	}
+	if out, err := helmTemplate(t, claim, "apps.claimCheck.namespace=koodam-checks"); err != nil ||
+		!strings.Contains(out, `"--app-claim-namespace=koodam-checks"`) {
+		t.Errorf("the value of the check namespace has no effect: %v", err)
 	}
 }

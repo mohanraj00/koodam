@@ -177,6 +177,7 @@ spec:
         - --app-claim-require-zone
         {{- end }}
         - --app-claim-jwks-file=/etc/koodam/app-claim/jwks.json
+        - {{ printf "--app-claim-namespace=%s" (include "koodam.claimNamespace" $) | quote }}
         {{- end }}
         {{- end }}
         {{- end }}
