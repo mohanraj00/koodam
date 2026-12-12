@@ -167,6 +167,10 @@ func loadClaim(c controller.AppClaimCheck, jwksFile string) (controller.AppClaim
 	}
 	cfg := appclaim.Config{Issuer: c.Issuer, Audience: c.Audience, CallerClaim: c.CallerClaim, TenantClaim: c.TenantClaim,
 		Zone: c.Zone, ZoneClaim: c.ZoneClaim, RequireZoneClaim: c.RequireZoneClaim}
+	var err error
+	if cfg.ClaimHeaders, err = appclaim.ParseClaimHeaders(c.Headers); err != nil {
+		return c, fmt.Errorf("--app-claim-headers: %w", err)
+	}
 	if err := cfg.Valid(); err != nil {
 		return c, err
 	}
@@ -512,6 +516,9 @@ func main() {
 		"The claim with the zone of the caller. With it, the check refuses a caller of a zone that is not --zone.")
 	flag.BoolVar(&claim.RequireZoneClaim, "app-claim-require-zone", false,
 		"Refuse a token with no zone claim. It needs --app-claim-zone-claim.")
+	flag.StringVar(&claim.Headers, "app-claim-headers", "",
+		"A JSON list of more claims that the app container gets in a header, with claim, header and required. "+
+			"Each header starts with "+appclaim.ClaimHeaderPrefix+".")
 	flag.StringVar(&claim.Namespace, "app-claim-namespace", "",
 		"The namespace of the check pods of the Apps. Only the operator must have access to it.")
 	flag.StringVar(&claimJWKSFile, "app-claim-jwks-file", "",

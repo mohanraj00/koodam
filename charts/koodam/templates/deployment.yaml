@@ -176,6 +176,9 @@ spec:
         {{- if $.Values.zone.requireClaim }}
         - --app-claim-require-zone
         {{- end }}
+        {{- with .claimHeaders }}
+        - {{ printf "--app-claim-headers=%s" (toJson .) | quote }}
+        {{- end }}
         - --app-claim-jwks-file=/etc/koodam/app-claim/jwks.json
         - {{ printf "--app-claim-namespace=%s" (include "koodam.claimNamespace" $) | quote }}
         {{- end }}

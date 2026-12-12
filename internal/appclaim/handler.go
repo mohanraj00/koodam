@@ -22,6 +22,7 @@ import (
 	"errors"
 	"io"
 	"log"
+	"maps"
 	"math"
 	"net"
 	"net/http"
@@ -161,12 +162,10 @@ func (c *Check) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}()
 	id, err := c.Config.Verify(c.Keys.set.Load(), bearer(r), start)
-	// The app gets the labels of the claim only. A caller cannot set them, and the app does not
-	// get the token.
+	// The app gets the labels and the selected values of the claim only. A caller cannot set
+	// them, and the app does not get the token.
 	r.Header.Del("Authorization")
-	r.Header.Del(CallerHeader)
-	r.Header.Del(TenantHeader)
-	r.Header.Del(tenanttoken.Header)
+	maps.DeleteFunc(r.Header, func(name string, _ []string) bool { return isCheckHeader(name) })
 	if err != nil {
 		span.Outcome = string(RefusedSyntax)
 		if refusal, ok := errors.AsType[Refusal](err); ok {
@@ -190,6 +189,9 @@ func (c *Check) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	} else {
 		span.Outcome = outcomeOK
 		r.Header.Set(CallerHeader, id.Caller)
+		for name, value := range id.Headers {
+			r.Header.Set(name, value)
+		}
 		if id.Tenant != "" {
 			r.Header.Set(TenantHeader, id.Tenant)
 			// The egress proxy accepts a model call of the pod only with this token. Thus the
@@ -268,12 +270,11 @@ func Upstream(host string, port int) http.Handler {
 			pr.Out.Host = pr.In.Host
 			pr.Out.Header["X-Forwarded-For"] = pr.In.Header["X-Forwarded-For"]
 			pr.SetXForwarded()
-			// A Connection header of the caller can name the labels of the claim or the tenant
-			// token, and the proxy then removes them. Set them again from the request that Check
-			// made.
-			for _, h := range []string{CallerHeader, TenantHeader, tenanttoken.Header} {
-				if v := pr.In.Header.Get(h); v != "" {
-					pr.Out.Header.Set(h, v)
+			// A Connection header of the caller can name a header of the check, and the proxy then
+			// removes it. Set these headers again from the request that Check made.
+			for name, values := range pr.In.Header {
+				if isCheckHeader(name) {
+					pr.Out.Header[name] = values
 				}
 			}
 		},

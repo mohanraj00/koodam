@@ -217,7 +217,7 @@ Then each AppVersion gets a claim check in its own pods, in front of the pods of
 - The app must listen on the pod IP, or on all interfaces, on each declared port. An app that listens only on the loopback address gets no request from the check.
 - The check accepts the algorithms RS256 and ES256 only. It verifies the signature with the keys of `jwks`, and it checks `iss`, `aud`, `exp` and `nbf`.
 - A request with no valid claim gets the status 401. It does not get to the `app` container.
-- The `app` container does not get the token. It gets the caller label in the header `Koodam-Caller`, and the tenant label in `Koodam-Tenant` if `tenantClaim` is set. A caller cannot set these headers.
+- The `app` container does not get the token. It gets the caller label in the header `Koodam-Caller`, and the tenant label in `Koodam-Tenant` if `tenantClaim` is set. A caller cannot set these headers. The check can give it more claims, see [Selected claims](#selected-claims).
 - With a tenant claim, the `app` container also gets a tenant token in the header `Koodam-Tenant-Token`. The app must send this header with each model call. See [tenants.md](tenants.md#the-tenant-token).
 - The check writes one JSON line for each request to its log: the time, the App, the version, the method, the status, the outcome and the 2 labels. The line has no token, no path and no header.
 
@@ -230,6 +230,32 @@ The JWKS has public keys only. The manager refuses a JWKS with private or symmet
 The kubelet sends the probes of the `app` container directly to that container, with no claim.
 
 With `apps.claimCheck.zoneClaim`, the check also refuses a caller of a different zone with the status 403 and the reason `ZoneMismatch`. [zones.md](zones.md) has the rules.
+
+### Selected claims
+
+The `app` container does not get the token. If an App needs more claims, for example the roles of the caller, name them in `apps.claimCheck.claimHeaders`. The default is an empty list, and then the App gets no more claims.
+
+```yaml
+apps:
+  claimCheck:
+    claimHeaders:
+    - claim: roles
+      header: Koodam-Claim-Roles
+      required: false
+```
+
+With this list, a token with `"roles": ["desk", "reader"]` gives the App the header `Koodam-Claim-Roles: desk,reader`.
+
+- **The list.** It has a maximum of 8 entries. `claim` is the name of a claim at the top level of the token, with a maximum of 253 bytes. `header` is `Koodam-Claim-` and a name of letters, digits and hyphens, with a maximum of 64 bytes for the full name. Two entries cannot have the same header. The case of the letters makes no difference. If the list is not valid, the manager does not start.
+- **The value.** The claim is a text or a list of texts. The header has one text as it is, or the texts of a list in the order of the token with a comma between them and no space. Split the value at each comma. A text with no list gives the same header as a list with one text.
+- **The characters.** Each text has 1 or more printable ASCII characters. It has no comma, and no space at its start or its end.
+- **The limits.** A list has a maximum of 64 texts, and the header value has a maximum of 2048 bytes.
+- **A refusal.** If a claim breaks one of these rules, the request gets the status 401. This applies also to an optional claim. The check does not cut or change a value.
+- **An absent claim.** If the token does not have the claim, or if its list is empty, the App gets no header. With `required: true`, the request gets the status 401.
+- **The headers of the caller.** The check removes each header with the prefix `Koodam-Claim-` from the request, also a header that is not in the list. It compares the names with no difference between a hyphen and each other character that is not a letter or a digit. Thus it also removes `Koodam_Claim_Roles`, because some servers read the two names as one variable.
+- **The span.** A span has no selected claim. It shows a refusal with the outcome `claim-value` or `claim-missing` ([app-ingress-spans.md](app-ingress-spans.md#outcomes)).
+
+Koodam does not read a role. The App decides what a role can do. A change of the list gives new check pods, and the pods of the App stay. A role in a token stays until the token expires, so the issuer must give tokens with a short life.
 
 ## Tenants
 

@@ -45,6 +45,8 @@ The claim check of an AppVersion writes 1 JSON line to its stdout for each reque
 | `time` | `401` | The token has no `exp`, it expired, or its `nbf` is in the future. The check permits 30 seconds of clock difference. |
 | `caller` | `401` | The caller claim is missing, empty, not printable or longer than 253 characters. |
 | `tenant` | `401` | The tenant claim is not valid by the same rule. |
+| `claim-missing` | `401` | The token does not have a [selected claim](apps.md#selected-claims) with `required: true`. |
+| `claim-value` | `401` | A selected claim breaks a rule of its characters, its type or its limits. |
 | `ZoneMismatch` | `403` | The claim is valid, and its zone claim is not the zone of the install. With `zone.requireClaim`, a claim with no zone claim gets this outcome too. |
 | `TenantRateLimited` | `429` | The claim is valid, and the tenant sent more requests than its rate limit. |
 | `TenantQuotaExceeded` | `429` | The claim is valid, and the tenant is at its quota of the current period. |

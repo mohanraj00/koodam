@@ -55,6 +55,9 @@ type AppClaimCheck struct {
 	Zone, ZoneClaim string
 	// RequireZoneClaim refuses a token with no zone claim.
 	RequireZoneClaim bool
+	// Headers is the JSON list of the claims that the app container gets in a header
+	// (appclaim.ParseClaimHeaders). It is empty with no such claim.
+	Headers string
 	// JWKS is the JWKS document of the issuer.
 	JWKS string
 	// Namespace is the namespace of the check pods. Only the operator has access to it.

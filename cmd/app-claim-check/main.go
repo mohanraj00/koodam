@@ -65,6 +65,8 @@ func main() {
 	flag.StringVar(&cfg.Zone, "zone", "", "The zone of the install, in each span. Empty: the install has no zone.")
 	flag.StringVar(&cfg.ZoneClaim, "zone-claim", "", "The claim with the zone of the caller. Empty: no zone check.")
 	flag.BoolVar(&cfg.RequireZoneClaim, "zone-require-claim", false, "Refuse a token with no zone claim.")
+	flag.Func("claim-headers", "A JSON list of the claims that the app gets in a header, with claim, header and required.",
+		func(s string) (err error) { cfg.ClaimHeaders, err = appclaim.ParseClaimHeaders(s); return err })
 	jwks := flag.String("jwks-file", "", "The file with the JWKS of the issuer.")
 	reload := flag.Duration("jwks-reload", time.Minute, "The time between 2 reads of the JWKS file.")
 	limitsFile := flag.String("tenants-file", "", "The file with the limits of the tenants. Empty: a tenant has no limit.")

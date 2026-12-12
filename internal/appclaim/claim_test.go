@@ -29,6 +29,7 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -130,7 +131,7 @@ func TestVerifyAcceptsBothAlgorithms(t *testing.T) {
 		header(algRS256, "r1"), header(algES256, "e1"), header(algRS256, ""), header(algES256, ""),
 	} {
 		id, err := testCfg.Verify(f.keys, f.sign(t, head, claims(func(c map[string]any) { c["aud"] = testAud })), now)
-		if err != nil || id != (Identity{Caller: testCaller, Tenant: testTenant}) {
+		if err != nil || !reflect.DeepEqual(id, Identity{Caller: testCaller, Tenant: testTenant}) {
 			t.Errorf("%v: %v, %v", head, id, err)
 		}
 	}
@@ -138,7 +139,7 @@ func TestVerifyAcceptsBothAlgorithms(t *testing.T) {
 	noTenant.TenantClaim = ""
 	id, err := noTenant.Verify(f.keys, f.sign(t, header(algES256, ""),
 		claims(func(c map[string]any) { delete(c, "tenant") })), now)
-	if err != nil || id != (Identity{Caller: testCaller}) {
+	if err != nil || !reflect.DeepEqual(id, Identity{Caller: testCaller}) {
 		t.Errorf("no tenant claim: %v, %v", id, err)
 	}
 }
