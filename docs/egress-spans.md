@@ -99,7 +99,7 @@ A reader must accept other reason text. The reason is for people, and new reason
 
 ## The tenant token
 
-The proxy can bind each `llm` call of an App pod to a tenant. Then it accepts such a call only with a tenant token in the header `Koodam-Tenant-Token`. The claim check container of the pod signs this token for the tenant of each request, with a short life.
+The proxy can bind each `llm` call of an App pod to a tenant. Then it accepts such a call only with a tenant token in the header `Koodam-Tenant-Token`. The claim check of the version signs this token for the tenant of each request, with a short life.
 
 - The proxy flag `--tenant-tokens` sets this. The proxy then reads the public key of the token from the status of the AppVersion of the pod. The key does not come from the pod. [tenants.md](tenants.md#the-tenant-token) has the full flow.
 - The proxy examines the signature and the end time of the token. If the token is not valid, the pod gets `403` with the typed reason in the header `Koodam-Reason`.
@@ -164,7 +164,7 @@ Each release has 3 sample files as assets. A consumer, for example Nookku, can t
 |---|---|---|
 | `egress-spans.jsonl` | The spans of one Agent and one Workspace, from `koodam trace <target> --json`. | This contract. Each line has `v` (version 2 for this contract). |
 | `gateway-log.jsonl` | The spend logs of the key of the same Agent, from `GET /spend/logs?api_key=<key hash>` of the gateway. | 1 log object on each line, in the format of the bundled LiteLLM image of the chart. |
-| `app-ingress-spans.jsonl` | The App ingress spans of the thin App test, from the log of the container `koodam-claim`. | [app-ingress-spans.md](app-ingress-spans.md). Each line has `v` (version 1 for that contract). |
+| `app-ingress-spans.jsonl` | The App ingress spans of the thin App test, from the log of the claim check pods. | [app-ingress-spans.md](app-ingress-spans.md). Each line has `v` (version 1 for that contract). |
 
 The release workflow makes the files. Its job `samples` runs the egress e2e tests and the App e2e tests on kind with the tagged commit. A person does not write the files. Before the e2e test writes a file, it checks the file:
 

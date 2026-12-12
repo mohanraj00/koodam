@@ -2,7 +2,7 @@
 
 Release: v0.7.4.
 
-The claim check container `koodam-claim` of an App pod writes 1 JSON line to its stdout for each request to the App. This line is an App ingress span. This page is the contract for the programs that read the spans, for example Nookku.
+The claim check of an AppVersion writes 1 JSON line to its stdout for each request to the App. The check runs in its own pods. This line is an App ingress span. This page is the contract for the programs that read the spans, for example Nookku.
 
 [apps.md](apps.md) tells how to turn on the claim check. [egress-spans.md](egress-spans.md) is the contract of the egress spans, which record the calls from the App pods. [ingress-spans.md](ingress-spans.md) is a different contract: the spans of the Agent ingress proxy.
 
@@ -57,14 +57,15 @@ A reader must accept other outcome words. New outcomes can come in the same vers
 
 A span has no token, no path, no query string, no header and no body. Thus the `Authorization` header, the signed claim and the request data are never in a span. A request with a refused claim has no `caller` and no `tenant`, because the check does not trust a claim that it refused. A refused zone and a refused tenant have a valid claim, so their spans have the 2 labels. The zone of a refused caller is not in the span. [zones.md](zones.md) has the zone refusal, and [tenants.md](tenants.md) has the tenant refusals.
 
-`caller` and `tenant` are the labels of a valid claim, not the claim. The issuer chooses them, so they can identify a person. Give the spans the same protection as the logs of the App pods: only the people who can read the logs of the namespace can read its spans.
+`caller` and `tenant` are the labels of a valid claim, not the claim. The issuer chooses them, so they can identify a person. Give the spans the same protection as the logs of the App pods. The spans of all Apps are in the check namespace, so a person who can read the logs of that namespace can read the spans of each App. Only the operator has access to it by default.
 
 ## Read the spans
 
-The spans are in the log of the container `koodam-claim`. To read the spans of the App `shop` in the namespace `dev`, run:
+The spans are in the log of the check pods, in the check namespace ([apps.md](apps.md#the-signed-claim-check)). The labels `koodam.dev/claim-namespace`, `koodam.dev/claim-app` and `koodam.dev/claim-app-version` of a check pod name the AppVersion. For an install in the namespace `koodam-system`, run this command to read the spans of the App `shop` in the namespace `dev`:
 
 ```sh
-kubectl -n dev logs -l koodam.dev/app=shop -c koodam-claim --tail=-1 --max-log-requests=10 | grep '^{'
+kubectl -n koodam-system-checks logs -l koodam.dev/claim-namespace=dev,koodam.dev/claim-app=shop \
+  --tail=-1 --max-log-requests=10 | grep '^{'
 ```
 
 The container writes its errors to stderr, and `kubectl logs` shows them too. Only a line that starts with `{` is a span.

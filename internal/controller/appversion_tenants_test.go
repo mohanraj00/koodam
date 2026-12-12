@@ -26,6 +26,7 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -159,6 +160,8 @@ func TestTenantLimitsOfVersion(t *testing.T) {
 // The check container gets the zone flags only if the install has a zone.
 func TestClaimZoneArgs(t *testing.T) {
 	const zone, zoneClaim, flag = "zone-a", "zone", "--zone"
+	pod := &corev1.PodSpec{Containers: []corev1.Container{{Name: corev1beta1.AppContainerName,
+		Ports: []corev1.ContainerPort{{ContainerPort: 8080}}}}}
 	av := &corev1beta1.AppVersion{ObjectMeta: metav1.ObjectMeta{Name: "v1"},
 		Spec: corev1beta1.AppVersionSpec{AppRef: corev1beta1.AppReference{Name: limitsApp}}}
 	for name, tc := range map[string]struct {
@@ -172,11 +175,11 @@ func TestClaimZoneArgs(t *testing.T) {
 			want: []string{flag, zone, "--zone-claim", zoneClaim, "--zone-require-claim"}},
 	} {
 		tc.claim.Issuer, tc.claim.Image = limitsIssuer, "registry.example.com/koodam:zone"
-		tmpl := &corev1.PodTemplateSpec{}
-		if err := tc.claim.add(tmpl, av, []corev1.ContainerPort{{ContainerPort: 8080}}); err != nil {
+		d, err := tc.claim.deployment(av, pod, "cluster.local", "")
+		if err != nil {
 			t.Fatal(err)
 		}
-		args := tmpl.Spec.InitContainers[0].Args
+		args := d.Spec.Template.Spec.Containers[0].Args
 		var got []string
 		for _, a := range args {
 			if strings.HasPrefix(a, flag) || a == zone || a == zoneClaim {
@@ -225,14 +228,14 @@ func TestTenantRateIsForAllTheVersionsOfTheApp(t *testing.T) {
 	quota := limitsQuota("a", limitsNS, limitsTenantA, limitsRate("10", new(int32(20))))
 	c := fake.NewClientBuilder().WithScheme(ingWorld(t).Scheme()).
 		WithObjects(app, v1, v2, v3, v4, v5, other, alone, outside, &quota).Build()
-	claim := AppClaimCheck{Issuer: limitsIssuer, TenantClaim: limitsClaimKey}
+	claim := AppClaimCheck{Issuer: limitsIssuer, TenantClaim: limitsClaimKey, Namespace: checkTestNS}
 	pod := func(av *corev1beta1.AppVersion) appclaim.TenantLimit {
 		t.Helper()
-		if err := applyTenantLimits(t.Context(), c, c, claim, av); err != nil {
+		if err := applyTenantLimits(t.Context(), c, c, claim, av, true); err != nil {
 			t.Fatal(err)
 		}
 		cm := &corev1.ConfigMap{}
-		if err := c.Get(t.Context(), types.NamespacedName{Namespace: limitsNS, Name: tenantLimitsName(av)}, cm); err != nil {
+		if err := c.Get(t.Context(), types.NamespacedName{Namespace: checkTestNS, Name: claimCheckName(av)}, cm); err != nil {
 			t.Fatal(err)
 		}
 		limits, err := appclaim.ParseTenantLimits([]byte(cm.Data[tenantsFile]))
@@ -298,30 +301,27 @@ func TestTenantRateIsForAllTheVersionsOfTheApp(t *testing.T) {
 }
 
 func TestClaimTenantsVolume(t *testing.T) {
-	av := &corev1beta1.AppVersion{ObjectMeta: metav1.ObjectMeta{Name: "v1"},
+	av := &corev1beta1.AppVersion{ObjectMeta: metav1.ObjectMeta{Name: "v1", UID: "limits-uid"},
 		Spec: corev1beta1.AppVersionSpec{AppRef: corev1beta1.AppReference{Name: limitsApp}}}
-	ports := []corev1.ContainerPort{{ContainerPort: 8080}}
+	pod := &corev1.PodSpec{Containers: []corev1.Container{{Name: corev1beta1.AppContainerName,
+		Ports: []corev1.ContainerPort{{ContainerPort: 8080}}}}}
 	for _, tenantClaim := range []string{"", limitsClaimKey} {
 		claim := AppClaimCheck{Issuer: limitsIssuer, TenantClaim: tenantClaim, Image: "registry.example.com/koodam:tenants"}
-		tmpl := &corev1.PodTemplateSpec{}
-		if err := claim.add(tmpl, av, ports); err != nil {
+		d, err := claim.deployment(av, pod, "cluster.local", "")
+		if err != nil {
 			t.Fatal(err)
 		}
-		check := tmpl.Spec.InitContainers[0]
+		tmpl := d.Spec.Template
+		check := tmpl.Spec.Containers[0]
 		hasArg := slices.Contains(check.Args, "--tenants-file")
 		hasVolume := slices.ContainsFunc(tmpl.Spec.Volumes, func(v corev1.Volume) bool {
-			return v.Name == tenantsVolume && v.ConfigMap != nil && v.ConfigMap.Name == "kd-v1-tenants"
+			return v.Name == tenantsVolume && v.ConfigMap != nil && v.ConfigMap.Name == "kd-limits-uid"
 		})
 		hasMount := slices.ContainsFunc(check.VolumeMounts, func(m corev1.VolumeMount) bool {
 			return m.Name == tenantsVolume && m.MountPath == tenantsDir && m.ReadOnly && m.SubPath == ""
 		})
 		if on := tenantClaim != ""; hasArg != on || hasVolume != on || hasMount != on {
 			t.Errorf("tenant claim %q: arg %v, volume %v, mount %v", tenantClaim, hasArg, hasVolume, hasMount)
-		}
-		// A volume of the user with the reserved name is refused only if the check uses the name.
-		taken := &corev1.PodTemplateSpec{Spec: corev1.PodSpec{Volumes: []corev1.Volume{{Name: tenantsVolume}}}}
-		if err := claim.add(taken, av, ports); (err != nil) != (tenantClaim != "") {
-			t.Errorf("tenant claim %q: a user volume with the reserved name gives %v", tenantClaim, err)
 		}
 	}
 }
@@ -335,6 +335,9 @@ var _ = Describe("Tenant limits file", func() {
 		n := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "tl-"}}
 		Expect(k8sClient.Create(ctx, n)).To(Succeed())
 		ns = n.Name
+		checks := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "tl-checks-"}}
+		Expect(k8sClient.Create(ctx, checks)).To(Succeed())
+		claim.Namespace = checks.Name
 	})
 
 	newVersion := func(name string) *corev1beta1.AppVersion {
@@ -342,7 +345,7 @@ var _ = Describe("Tenant limits file", func() {
 			Spec: corev1beta1.AppVersionSpec{AppRef: corev1beta1.AppReference{Name: limitsApp},
 				Template: corev1beta1.AppVersionTemplate{PodTemplate: corev1beta1.PodTemplate{Spec: corev1.PodSpec{
 					Containers: []corev1.Container{{Name: corev1beta1.AppContainerName, Image: "registry.example.com/app:t",
-						Ports: []corev1.ContainerPort{{Name: "web", ContainerPort: 8080}},
+						Ports: []corev1.ContainerPort{{Name: jobIngWebPort, ContainerPort: 8080}},
 						ReadinessProbe: &corev1.Probe{ProbeHandler: corev1.ProbeHandler{
 							TCPSocket: &corev1.TCPSocketAction{Port: intstr.FromInt32(8080)}}}}}}}}}}
 		Expect(k8sClient.Create(ctx, av)).To(Succeed())
@@ -350,8 +353,8 @@ var _ = Describe("Tenant limits file", func() {
 	}
 	file := func(av *corev1beta1.AppVersion) appclaim.TenantLimits {
 		cm := &corev1.ConfigMap{}
-		Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: ns, Name: tenantLimitsName(av)}, cm)).To(Succeed())
-		Expect(metav1.IsControlledBy(cm, av)).To(BeTrue())
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: claim.Namespace, Name: claimCheckName(av)}, cm)).To(Succeed())
+		Expect(cm.Labels).To(HaveKeyWithValue(claimUIDLabel, string(av.UID)))
 		limits, err := appclaim.ParseTenantLimits([]byte(cm.Data[tenantsFile]))
 		Expect(err).NotTo(HaveOccurred())
 		return *limits
@@ -363,6 +366,11 @@ var _ = Describe("Tenant limits file", func() {
 		req := reconcile.Request{NamespacedName: client.ObjectKeyFromObject(av)}
 		_, err := r.Reconcile(ctx, req)
 		Expect(err).NotTo(HaveOccurred())
+		// Only the AppVersion controller makes the ConfigMap. Thus this controller makes none after
+		// the revoke deleted it.
+		err = k8sClient.Get(ctx, types.NamespacedName{Namespace: claim.Namespace, Name: claimCheckName(av)}, &corev1.ConfigMap{})
+		Expect(apierrors.IsNotFound(err)).To(BeTrue())
+		Expect(applyTenantLimits(ctx, k8sClient, k8sClient, claim, av, true)).To(Succeed())
 		Expect(file(av).Tenants).To(BeEmpty())
 		q := &corev1beta1.TenantQuota{ObjectMeta: metav1.ObjectMeta{Name: "tl-q", Namespace: ns},
 			Spec: corev1beta1.TenantQuotaSpec{Tenant: "tl-" + ns}}
@@ -383,7 +391,7 @@ var _ = Describe("Tenant limits file", func() {
 
 		// A reconcile with no change does not write the ConfigMap.
 		cm := &corev1.ConfigMap{}
-		key := types.NamespacedName{Namespace: ns, Name: tenantLimitsName(av)}
+		key := types.NamespacedName{Namespace: claim.Namespace, Name: claimCheckName(av)}
 		Expect(k8sClient.Get(ctx, key, cm)).To(Succeed())
 		version := cm.ResourceVersion
 		_, err = r.Reconcile(ctx, req)
@@ -394,10 +402,10 @@ var _ = Describe("Tenant limits file", func() {
 
 	It("does not change a ConfigMap that is not from the version, and writes no file with no tenant claim", func() {
 		av := newVersion("tl-v2")
-		foreign := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: tenantLimitsName(av), Namespace: ns},
+		foreign := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: claimCheckName(av), Namespace: claim.Namespace},
 			Data: map[string]string{tenantsFile: "user data"}}
 		Expect(k8sClient.Create(ctx, foreign)).To(Succeed())
-		Expect(applyTenantLimits(ctx, k8sClient, k8sClient, claim, av)).To(MatchError(errNotOwned))
+		Expect(applyTenantLimits(ctx, k8sClient, k8sClient, claim, av, true)).To(MatchError(errNotOwned))
 		r := &TenantLimitsReconciler{Client: k8sClient, APIReader: k8sClient, Claim: claim}
 		_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(av)})
 		Expect(err).NotTo(HaveOccurred())
@@ -405,8 +413,9 @@ var _ = Describe("Tenant limits file", func() {
 		Expect(foreign.Data[tenantsFile]).To(Equal("user data"))
 
 		other := newVersion("tl-v3")
-		Expect(applyTenantLimits(ctx, k8sClient, k8sClient, AppClaimCheck{Issuer: limitsIssuer}, other)).To(Succeed())
-		err = k8sClient.Get(ctx, types.NamespacedName{Namespace: ns, Name: tenantLimitsName(other)}, &corev1.ConfigMap{})
+		Expect(applyTenantLimits(ctx, k8sClient, k8sClient,
+			AppClaimCheck{Issuer: limitsIssuer, Namespace: claim.Namespace}, other, true)).To(Succeed())
+		err = k8sClient.Get(ctx, types.NamespacedName{Namespace: claim.Namespace, Name: claimCheckName(other)}, &corev1.ConfigMap{})
 		Expect(client.IgnoreNotFound(err)).To(Succeed())
 		Expect(err).To(HaveOccurred())
 	})

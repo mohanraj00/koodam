@@ -1,0 +1,428 @@
+/*
+Copyright 2026 Mohan Raj.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package controller
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"time"
+
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/intstr"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	logf "sigs.k8s.io/controller-runtime/pkg/log"
+
+	corev1beta1 "github.com/mohanraj00/koodam/api/v1beta1"
+)
+
+// The claim check of an AppVersion runs in its own pods in the namespace AppClaimCheck.Namespace.
+// The route sends each request to the Service of the check, and the check sends a permitted
+// request to the Service of the version. An App pod has no check container, so a container of
+// the user shares no port with the check. If no check pod can serve, the request fails.
+const (
+	// claimUIDLabel has the UID of the AppVersion on each object of its check. An owner reference
+	// cannot go to a different namespace, so the label shows the owner.
+	claimUIDLabel = "koodam.dev/claim-check"
+	// These labels are for the reader of the logs. They are not appLabel and appVersionLabel,
+	// because the egress proxy finds the pods of an App with those labels.
+	claimNamespaceLabel = "koodam.dev/claim-namespace"
+	claimAppLabel       = "koodam.dev/claim-app"
+	claimVersionLabel   = "koodam.dev/claim-app-version"
+	// claimServiceAccount is the ServiceAccount of the check pods. The chart makes it, and it has
+	// no token.
+	claimServiceAccount = "koodam-claim"
+	// reasonClaimCheckNotReady is the reason of a version that waits for its check pods before the
+	// controller changes the objects from a release with the check in the App pod.
+	reasonClaimCheckNotReady = "ClaimCheckNotReady"
+	// claimCheckWait is the time between two checks of a version that waits for its check pods or
+	// for the end of its old pods.
+	claimCheckWait = 5 * time.Second
+	// groupKey and kindKey are the JSON fields "group" and "kind" of a reference of the Gateway API.
+	groupKey = "group"
+	kindKey  = "kind"
+)
+
+var referenceGrantGVK = schema.GroupVersionKind{Group: gatewayAPIGroup, Version: "v1beta1", Kind: "ReferenceGrant"}
+
+// claimCheckName is the name of each object of the check of a version. The UID makes it unique
+// for two versions with the same name in two namespaces.
+func claimCheckName(av *corev1beta1.AppVersion) string { return "kd-" + string(av.UID) }
+
+func (c AppClaimCheck) objectMeta(av *corev1beta1.AppVersion) metav1.ObjectMeta {
+	return metav1.ObjectMeta{Name: claimCheckName(av), Namespace: c.Namespace, Labels: map[string]string{
+		claimUIDLabel: string(av.UID), claimNamespaceLabel: av.Namespace,
+		claimAppLabel: av.Spec.AppRef.Name, claimVersionLabel: av.Name}}
+}
+
+// podPeer selects the check pods of a version in a NetworkPolicy of a different namespace.
+func (c AppClaimCheck) podPeer(av *corev1beta1.AppVersion) networkingv1.NetworkPolicyPeer {
+	return networkingv1.NetworkPolicyPeer{
+		NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{corev1.LabelMetadataName: c.Namespace}},
+		PodSelector:       &metav1.LabelSelector{MatchLabels: map[string]string{claimUIDLabel: string(av.UID)}}}
+}
+
+// claimListenPorts gives back one port of the check container for each port of the app container,
+// in the same order.
+func claimListenPorts(app []corev1.ContainerPort) []corev1.ContainerPort {
+	out := make([]corev1.ContainerPort, 0, len(app))
+	for i := range app {
+		out = append(out, corev1.ContainerPort{ContainerPort: claimPortBase + int32(i), Protocol: corev1.ProtocolTCP})
+	}
+	return out
+}
+
+// service is the Service that the route and the gate pod use. It has the port names and the port
+// numbers of the Service of the version.
+func (c AppClaimCheck) service(av *corev1beta1.AppVersion, app []corev1.ContainerPort) *corev1.Service {
+	ports := make([]corev1.ServicePort, 0, len(app))
+	for i, p := range claimListenPorts(app) {
+		ports = append(ports, corev1.ServicePort{Name: app[i].Name, Port: app[i].ContainerPort,
+			TargetPort: intstr.FromInt32(p.ContainerPort), Protocol: corev1.ProtocolTCP})
+	}
+	return &corev1.Service{ObjectMeta: c.objectMeta(av), Spec: corev1.ServiceSpec{
+		Selector: map[string]string{claimUIDLabel: string(av.UID)}, Ports: ports}}
+}
+
+// referenceGrant lets a route in the namespace of the version use the Service of the check.
+func (c AppClaimCheck) referenceGrant(av *corev1beta1.AppVersion) *unstructured.Unstructured {
+	u := &unstructured.Unstructured{Object: map[string]any{"spec": map[string]any{
+		"from": []any{map[string]any{groupKey: httpRouteGVK.Group, kindKey: httpRouteGVK.Kind, "namespace": av.Namespace}},
+		"to":   []any{map[string]any{groupKey: "", kindKey: "Service", metaNameKey: claimCheckName(av)}}}}}
+	m := c.objectMeta(av)
+	u.SetGroupVersionKind(referenceGrantGVK)
+	u.SetName(m.Name)
+	u.SetNamespace(m.Namespace)
+	u.SetLabels(m.Labels)
+	return u
+}
+
+// policy is the NetworkPolicy of the check pods. They get ingress from the namespaces of the
+// Gateway data plane and, while the gate is open, from the gate pod of the version. They get
+// egress only to the pods of the version on their ports, and to the cluster DNS.
+func (c AppClaimCheck) policy(av *corev1beta1.AppVersion, app []corev1.ContainerPort,
+	from []string) *networkingv1.NetworkPolicy {
+	listen := gatePorts(claimListenPorts(app))
+	var ingress []networkingv1.NetworkPolicyIngressRule
+	if len(from) > 0 {
+		ingress = append(ingress, networkingv1.NetworkPolicyIngressRule{Ports: listen,
+			From: []networkingv1.NetworkPolicyPeer{{NamespaceSelector: &metav1.LabelSelector{
+				MatchExpressions: []metav1.LabelSelectorRequirement{{
+					Key: corev1.LabelMetadataName, Operator: metav1.LabelSelectorOpIn, Values: from}}}}}})
+	}
+	namespace := &metav1.LabelSelector{MatchLabels: map[string]string{corev1.LabelMetadataName: av.Namespace}}
+	if gateOpen(av) {
+		ingress = append(ingress, networkingv1.NetworkPolicyIngressRule{Ports: listen,
+			From: []networkingv1.NetworkPolicyPeer{{NamespaceSelector: namespace,
+				PodSelector: &metav1.LabelSelector{MatchLabels: map[string]string{gateLabel: av.Name}}}}})
+	}
+	return &networkingv1.NetworkPolicy{ObjectMeta: c.objectMeta(av), Spec: networkingv1.NetworkPolicySpec{
+		PodSelector: metav1.LabelSelector{MatchLabels: map[string]string{claimUIDLabel: string(av.UID)}},
+		PolicyTypes: []networkingv1.PolicyType{networkingv1.PolicyTypeIngress, networkingv1.PolicyTypeEgress},
+		Ingress:     ingress,
+		Egress: []networkingv1.NetworkPolicyEgressRule{
+			{Ports: gatePorts(app), To: []networkingv1.NetworkPolicyPeer{{NamespaceSelector: namespace,
+				PodSelector: &metav1.LabelSelector{MatchLabels: appVersionLabels(av)}}}},
+			dnsEgress(),
+		},
+	}}
+}
+
+// deployment is the Deployment of the check of a version. app is the pod of the version: the
+// check pods use its placement, so that they stay on the nodes of the zone of the App. public is
+// the public key of the tenant token, or empty.
+func (c AppClaimCheck) deployment(av *corev1beta1.AppVersion, app *corev1.PodSpec, domain, public string) (
+	*appsv1.Deployment, error) {
+	ports := appContainer(app).Ports
+	listen := claimListenPorts(ports)
+	m := c.objectMeta(av)
+	args := []string{"--issuer", c.Issuer, "--audience", c.Audience, "--caller-claim", c.CallerClaim,
+		"--tenant-claim", c.TenantClaim, "--jwks-file", claimDir + "/jwks.json",
+		"--app", av.Spec.AppRef.Name, "--version", av.Name,
+		"--upstream-host", fmt.Sprintf("%s.%s.svc.%s.", appVersionName(av), av.Namespace, domain)}
+	args = append(args, c.zoneArgs()...)
+	for i, p := range ports {
+		args = append(args, "--route", fmt.Sprintf("%d=%d", listen[i].ContainerPort, p.ContainerPort))
+	}
+	tmpl := corev1.PodTemplateSpec{ObjectMeta: metav1.ObjectMeta{Labels: m.Labels,
+		Annotations: map[string]string{claimJWKSAnnotation: c.JWKS}}}
+	tmpl.Spec = corev1.PodSpec{
+		ServiceAccountName: claimServiceAccount, AutomountServiceAccountToken: new(false), EnableServiceLinks: new(false),
+		NodeSelector: app.NodeSelector, Tolerations: app.Tolerations,
+		// The seed file has mode 0440 and this group.
+		SecurityContext: &corev1.PodSecurityContext{FSGroup: new(appKeyGroup)},
+		Volumes: []corev1.Volume{{Name: claimContainer, VolumeSource: corev1.VolumeSource{
+			DownwardAPI: &corev1.DownwardAPIVolumeSource{Items: []corev1.DownwardAPIVolumeFile{{Path: "jwks.json",
+				FieldRef: &corev1.ObjectFieldSelector{FieldPath: "metadata.annotations['" + claimJWKSAnnotation + "']"}}}}}}},
+	}
+	if app.Affinity != nil && app.Affinity.NodeAffinity != nil {
+		tmpl.Spec.Affinity = &corev1.Affinity{NodeAffinity: app.Affinity.NodeAffinity}
+	}
+	mounts := []corev1.VolumeMount{{Name: claimContainer, MountPath: claimDir, ReadOnly: true}}
+	if c.tenantsEnabled() {
+		// The volume is the full ConfigMap with no subPath, so the kubelet updates the file.
+		args = append(args, "--tenants-file", tenantsDir+"/"+tenantsFile)
+		tmpl.Spec.Volumes = append(tmpl.Spec.Volumes, corev1.Volume{Name: tenantsVolume, VolumeSource: corev1.VolumeSource{
+			ConfigMap: &corev1.ConfigMapVolumeSource{LocalObjectReference: corev1.LocalObjectReference{Name: m.Name}}}})
+		mounts = append(mounts, corev1.VolumeMount{Name: tenantsVolume, MountPath: tenantsDir, ReadOnly: true})
+	}
+	if public != "" {
+		tmpl.Annotations[tokenKeyIDAnnotation] = tokenKeyID(public)
+		args = append(args, "--tenant-token-key-file", tokenDir+"/"+tokenSeedField)
+		tmpl.Spec.Volumes = append(tmpl.Spec.Volumes, corev1.Volume{Name: tokenVolume, VolumeSource: corev1.VolumeSource{
+			Secret: &corev1.SecretVolumeSource{SecretName: m.Name, DefaultMode: new(int32(0o440)),
+				Items: []corev1.KeyToPath{{Key: tokenSeedField, Path: tokenSeedField}}}}})
+		mounts = append(mounts, corev1.VolumeMount{Name: tokenVolume, MountPath: tokenDir, ReadOnly: true})
+	}
+	tmpl.Spec.Containers = []corev1.Container{{
+		Name: claimContainer, Image: c.Image, Command: []string{"/app-claim-check"}, Args: args, Ports: listen,
+		VolumeMounts: mounts, SecurityContext: helperSecurityContext(),
+		Resources: corev1.ResourceRequirements{Requests: corev1.ResourceList{
+			corev1.ResourceCPU: resource.MustParse("10m"), corev1.ResourceMemory: resource.MustParse("16Mi")}},
+		// The check binds its ports in order, so the last port shows that it has all of them.
+		ReadinessProbe: &corev1.Probe{PeriodSeconds: 5, ProbeHandler: corev1.ProbeHandler{
+			TCPSocket: &corev1.TCPSocketAction{Port: intstr.FromInt32(listen[len(listen)-1].ContainerPort)}}},
+	}}
+	hash, err := templateHash(tmpl)
+	if err != nil {
+		return nil, err
+	}
+	m.Annotations = map[string]string{templateHashAnnotation: hash}
+	// The rate of a tenant is divided by the number of App pods, so the check has the same number
+	// of pods.
+	return &appsv1.Deployment{ObjectMeta: m, Spec: appsv1.DeploymentSpec{Replicas: new(versionReplicas(av)),
+		Selector: &metav1.LabelSelector{MatchLabels: map[string]string{claimUIDLabel: string(av.UID)}}, Template: tmpl}}, nil
+}
+
+// getCheck reads the object of this kind of the check of a version into o. It gives back false if
+// there is no object, and errNotOwned if the object is not from the version.
+func (c AppClaimCheck) getCheck(ctx context.Context, reader client.Reader, av *corev1beta1.AppVersion,
+	o client.Object) (bool, error) {
+	err := reader.Get(ctx, types.NamespacedName{Namespace: c.Namespace, Name: claimCheckName(av)}, o)
+	if apierrors.IsNotFound(err) {
+		return false, nil
+	}
+	if err == nil && o.GetLabels()[claimUIDLabel] != string(av.UID) {
+		return true, errNotOwned
+	}
+	return err == nil, err
+}
+
+// prepareCheck makes the check pods of a version with their policy, their limits file and their
+// seed. A version from a release with the check in the App pod keeps its old path until the new
+// check pods are ready: then prepareCheck gives back reasonClaimCheckNotReady. The public key of
+// the tenant token is in the status before a check pod that serves can have the seed.
+func (r *AppVersionReconciler) prepareCheck(ctx context.Context, av *corev1beta1.AppVersion,
+	old *corev1beta1.AppVersionStatus, deploy *appsv1.Deployment) (string, error) {
+	app := &appsv1.Deployment{}
+	found, err := r.getOwned(ctx, av, app)
+	if err != nil {
+		return refusal(err)
+	}
+	oldPath := found && hasClaimSidecar(&app.Spec.Template.Spec)
+
+	if err := applyTenantLimits(ctx, r.Client, r.APIReader, r.Claim, av, true); err != nil {
+		return refusal(err)
+	}
+	public := ""
+	if r.Claim.tokenEnabled() {
+		if public, err = r.tenantTokenKey(ctx, av); err != nil {
+			return refusal(err)
+		}
+	}
+	writeKey := func() error {
+		av.Status.TenantTokenKey = public
+		if err := r.writeStatus(ctx, av, old); err != nil {
+			return err
+		}
+		*old = *av.Status.DeepCopy()
+		return nil
+	}
+	if !oldPath {
+		if err := writeKey(); err != nil {
+			return "", err
+		}
+	}
+	// The policy is first, so that no check pod starts before its policy.
+	pod := &deploy.Spec.Template.Spec
+	want := r.Claim.policy(av, appContainer(pod).Ports, r.IngressNamespaces)
+	policy := &networkingv1.NetworkPolicy{}
+	switch found, err := r.Claim.getCheck(ctx, r.APIReader, av, policy); {
+	case err != nil:
+		return refusal(err)
+	case !found:
+		err = r.Create(ctx, want)
+		if err != nil {
+			return refusal(err)
+		}
+	case !equality.Semantic.DeepEqual(policy.Spec, want.Spec):
+		policy.Spec = want.Spec
+		if err := r.Update(ctx, policy); err != nil {
+			return refusal(err)
+		}
+	}
+	check, err := r.Claim.deployment(av, pod, r.Egress.ClusterDomain, public)
+	if err != nil {
+		return "", err
+	}
+	have := &appsv1.Deployment{}
+	switch found, err := r.Claim.getCheck(ctx, r.APIReader, av, have); {
+	case err != nil:
+		return refusal(err)
+	case !found:
+		if err := r.Create(ctx, check); err != nil {
+			return refusal(err)
+		}
+	case have.Annotations[templateHashAnnotation] != check.Annotations[templateHashAnnotation] ||
+		have.Spec.Replicas == nil || *have.Spec.Replicas != *check.Spec.Replicas:
+		have.Spec.Template, have.Spec.Replicas = check.Spec.Template, check.Spec.Replicas
+		metav1.SetMetaDataAnnotation(&have.ObjectMeta, templateHashAnnotation, check.Annotations[templateHashAnnotation])
+		if err := r.Update(ctx, have); err != nil {
+			return refusal(err)
+		}
+	}
+	if !oldPath {
+		return "", nil
+	}
+	if !podsReady(have) {
+		return reasonClaimCheckNotReady, nil
+	}
+	return "", writeKey()
+}
+
+// openCheck makes the Service of the check after the old path is closed. The App controller sends
+// the route to the check when this Service exists.
+func (r *AppVersionReconciler) openCheck(ctx context.Context, av *corev1beta1.AppVersion,
+	deploy *appsv1.Deployment) (string, error) {
+	err := r.Create(ctx, r.Claim.referenceGrant(av))
+	if meta.IsNoMatchError(err) {
+		// The App controller shows in the route state that a Gateway does not accept the route.
+		logf.FromContext(ctx).Info("The cluster has no ReferenceGrant, so a route cannot use the claim check")
+	} else if err != nil && !apierrors.IsAlreadyExists(err) {
+		return refusal(err)
+	}
+	want, have := r.Claim.service(av, appContainer(&deploy.Spec.Template.Spec).Ports), &corev1.Service{}
+	found, err := r.Claim.getCheck(ctx, r.APIReader, av, have)
+	if err != nil {
+		return refusal(err)
+	}
+	if found && equality.Semantic.DeepEqual(have.Spec.Ports, want.Spec.Ports) {
+		return "", nil
+	}
+	if found {
+		// The controller has no update grant for a Service.
+		uid := have.UID
+		if err := r.Delete(ctx, have, client.Preconditions{UID: &uid}); client.IgnoreNotFound(err) != nil {
+			return "", err
+		}
+	}
+	return refusal(r.Create(ctx, want))
+}
+
+// refusal changes an error of an object into the reason of the condition Provisioned. An error
+// that a retry can correct stays an error.
+func refusal(err error) (string, error) {
+	switch {
+	case errors.Is(err, errNotOwned) || errors.Is(err, errTokenSecret):
+		return reasonNameConflict, nil
+	case permanent(err):
+		return reasonRefused, nil
+	}
+	return "", err
+}
+
+// hasClaimSidecar tells if a pod has the check container of a release before the check pods.
+func hasClaimSidecar(pod *corev1.PodSpec) bool {
+	return slices.ContainsFunc(pod.InitContainers, func(c corev1.Container) bool { return c.Name == claimContainer })
+}
+
+// sidecarPods tells if a pod of the version with the check container of an earlier release stays.
+func (r *AppVersionReconciler) sidecarPods(ctx context.Context, av *corev1beta1.AppVersion) (bool, error) {
+	pods := &corev1.PodList{}
+	if err := r.APIReader.List(ctx, pods, client.InNamespace(av.Namespace),
+		client.MatchingLabels(appVersionLabels(av))); err != nil {
+		return false, err
+	}
+	return slices.ContainsFunc(pods.Items, func(p corev1.Pod) bool { return hasClaimSidecar(&p.Spec) }), nil
+}
+
+// claimCondition writes the condition ClaimCheck of a version, or removes it if the check is off.
+// oldPods is true while a pod with the check container of an earlier release stays.
+func (r *AppVersionReconciler) claimCondition(ctx context.Context, av *corev1beta1.AppVersion,
+	policy metav1.ConditionStatus, applied bool) (oldPods bool, err error) {
+	if !r.Claim.enabled() {
+		meta.RemoveStatusCondition(&av.Status.Conditions, condClaimCheck)
+		return false, nil
+	}
+	if oldPods, err = r.sidecarPods(ctx, av); err != nil {
+		return false, err
+	}
+	meta.SetStatusCondition(&av.Status.Conditions, r.Claim.condition(policy, applied, oldPods, av.Generation))
+	return oldPods, nil
+}
+
+// gateWaitsForCheck tells if the gate of a version can wait for its check pods. The controller
+// does not watch these pods, so it must read them again.
+func (r *AppVersionReconciler) gateWaitsForCheck(av *corev1beta1.AppVersion) bool {
+	c := meta.FindStatusCondition(av.Status.Conditions, corev1beta1.AppVersionEvidence)
+	return r.Claim.enabled() && gateOpen(av) && c != nil && c.Reason == corev1beta1.EvidenceWaiting
+}
+
+// podsReady tells if each pod of a Deployment has the last template and is Ready.
+func podsReady(d *appsv1.Deployment) bool {
+	n := d.Status
+	return d.Spec.Replicas != nil && n.ObservedGeneration >= d.Generation && n.Replicas == *d.Spec.Replicas &&
+		n.UpdatedReplicas == *d.Spec.Replicas && n.ReadyReplicas == *d.Spec.Replicas
+}
+
+// deleteCheck deletes the objects of the check of a version. The Service is first, so that the
+// version gets no new request. The namespace has a policy that permits no traffic, so a check pod
+// that stops after its own policy has no network access.
+func (r *AppVersionReconciler) deleteCheck(ctx context.Context, av *corev1beta1.AppVersion) error {
+	if !r.Claim.enabled() {
+		return nil
+	}
+	grant := &unstructured.Unstructured{}
+	grant.SetGroupVersionKind(referenceGrantGVK)
+	for _, o := range []client.Object{&corev1.Service{}, grant, &appsv1.Deployment{}, &corev1.Secret{},
+		&corev1.ConfigMap{}, &networkingv1.NetworkPolicy{}} {
+		found, err := r.Claim.getCheck(ctx, r.APIReader, av, o)
+		if meta.IsNoMatchError(err) || errors.Is(err, errNotOwned) || (err == nil && !found) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		uid := o.GetUID()
+		if err := r.Delete(ctx, o, client.Preconditions{UID: &uid},
+			client.PropagationPolicy(metav1.DeletePropagationBackground)); client.IgnoreNotFound(err) != nil {
+			return err
+		}
+	}
+	return nil
+}

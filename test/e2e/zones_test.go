@@ -375,7 +375,8 @@ gateway:
 				return err
 			}, 5*time.Minute, 2*time.Second).Should(Succeed(), "The pod of the App of "+z.zone+" did not start.")
 			// 15080 is the first port of the check container.
-			z.forward(z.appsNS, "deployment/kd-"+version, z.appPort+":15080")
+			checks, check := expectClaimCheck(z.systemNS, z.appsNS, version)
+			z.forward(checks, "deployment/"+check, z.appPort+":15080")
 			// The first answer shows that the forward and the claim check are in operation.
 			Eventually(func() int {
 				req, err := http.NewRequest(http.MethodGet, z.appURL(), nil)
@@ -403,7 +404,8 @@ gateway:
 				{"get", "tenantquotas", "-n", z.appsNS, "-o", "yaml"},
 				{"get", "pods", "-n", z.systemNS, "-o", "wide"},
 				{"logs", "-n", z.systemNS, "-l", "control-plane=controller-manager", "--tail", "100"},
-				{"logs", "-n", z.appsNS, "deployment/kd-" + version, "-c", "koodam-claim", "--tail", "50"},
+				{"get", "deployments,pods,services,networkpolicies", "-n", z.systemNS + "-checks", "-o", "wide"},
+				{"logs", "-n", z.systemNS + "-checks", "-l", "koodam.dev/claim-app=" + appName, "--tail", "50"},
 			} {
 				out, _ := utils.Run(exec.Command("kubectl", args...))
 				_, _ = fmt.Fprintln(GinkgoWriter, out)
@@ -474,8 +476,8 @@ gateway:
 				Expect([]any{status, reason}).To(Equal([]any{http.StatusOK, ""}))
 			}
 			By("reading the span of the refusal")
-			out, err := exec.Command("kubectl", "-n", z.appsNS, "logs", "deployment/kd-"+version, "-c", "koodam-claim",
-				"--tail=-1").Output()
+			checks, check := expectClaimCheck(z.systemNS, z.appsNS, version)
+			out, err := exec.Command("kubectl", "-n", checks, "logs", "deployment/"+check, "--tail=-1").Output()
 			Expect(err).NotTo(HaveOccurred())
 			found := false
 			for line := range strings.Lines(string(out)) {

@@ -309,12 +309,12 @@ var _ = Describe("AppVersion evidence gate", func() {
 		av := version()
 		gate := policy(gatePolicyName(av))
 		Expect(metav1.IsControlledBy(gate, av)).To(BeTrue())
-		Expect(gate.Spec).To(Equal(gatePolicy(av, ports).Spec))
+		Expect(gate.Spec).To(Equal(rec.gatePolicy(av, ports).Spec))
 		// A policy that a user deleted comes back while the Job runs.
 		Expect(k8sClient.Delete(ctx, gate)).To(Succeed())
 		run()
 		expectEvidence(metav1.ConditionUnknown, corev1beta1.EvidenceRunning)
-		Expect(policy(gatePolicyName(av)).Spec).To(Equal(gatePolicy(av, ports).Spec))
+		Expect(policy(gatePolicyName(av)).Spec).To(Equal(rec.gatePolicy(av, ports).Spec))
 		pod(job, report(0, "pass", subject()), nil)
 		end(job, true)
 		run()
@@ -532,7 +532,7 @@ func TestAppVersionInconclusiveGate(t *testing.T) {
 	svc := &corev1.Service{ObjectMeta: appVersionMeta(av),
 		Spec: corev1.ServiceSpec{Ports: []corev1.ServicePort{{Name: port.Name, Port: port.ContainerPort}}}}
 	subject := evidence.AppVersionSubject(av.Namespace, av.Name, av.UID, digest)
-	job := gateJob(av, gateTarget(av, deploy), subject)
+	job := gateJob(av, (&AppVersionReconciler{}).gateTarget(av, deploy), subject)
 	job.UID = "job-uid"
 	job.Status.Conditions = []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}}
 	report := fmt.Sprintf(`{"v":1,"exit":3,"gate":"gate-20261119-030000-0a1b2c3d","subject":%q,"verdict":"inconclusive","sha256":%q,"format":1,"nookku":"1.0.0"}`,

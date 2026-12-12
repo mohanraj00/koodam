@@ -233,7 +233,7 @@ func setupApps(mgr ctrl.Manager, versions *controller.AppVersionReconciler,
 	if err := limits.SetupWithManager(mgr); err != nil {
 		return fmt.Errorf("tenantlimits: %w", err)
 	}
-	apps := &controller.AppReconciler{Client: mgr.GetClient(), APIReader: mgr.GetAPIReader()}
+	apps := &controller.AppReconciler{Client: mgr.GetClient(), APIReader: mgr.GetAPIReader(), Claim: versions.Claim}
 	if err := apps.SetupWithManager(mgr); err != nil {
 		return fmt.Errorf("app: %w", err)
 	}

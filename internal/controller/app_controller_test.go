@@ -116,7 +116,7 @@ var _ = Describe("App controller", func() {
 	}
 	// backend is the backendRef of the Service of a version.
 	backend := func(suffix string, number, w int32) map[string]any {
-		return backendRef("kd-"+appName+suffix, number, w)
+		return backendRef(ns, nn("kd-"+appName+suffix), number, w)
 	}
 	backends := func(u *unstructured.Unstructured) []any {
 		rules, _, _ := unstructured.NestedSlice(u.Object, "spec", "rules")
