@@ -165,7 +165,7 @@ var _ = Describe("Claim check hop", Ordered, Label("hop"), func() {
 			"platform": runtime.GOOS + "/" + runtime.GOARCH, "cpus": runtime.NumCPU(),
 			// GitHub sets these 2 variables in a hosted runner.
 			"runner": strings.TrimSpace(os.Getenv("RUNNER_ENVIRONMENT") + " " + os.Getenv("ImageOS")),
-			"nodes": nodes, "check_in_app_pod_ms": inApp, "check_in_own_pod_ms": own,
+			"nodes":  nodes, "check_in_app_pod_ms": inApp, "check_in_own_pod_ms": own,
 		}, "", "  ")
 		Expect(err).NotTo(HaveOccurred())
 		_, _ = fmt.Fprintf(GinkgoWriter, "The times of the claim check hop:\n%s\n", out)
