@@ -59,6 +59,8 @@ type AppClaimCheck struct {
 	RequireZoneClaim bool
 	// JWKS is the JWKS document of the issuer.
 	JWKS string
+	// Namespace is the namespace of the check pods. Only the operator has access to it.
+	Namespace string
 	// Image is the image with /app-claim-check.
 	Image string
 	// TenantToken makes the check container sign a tenant token for the tenant of each request.

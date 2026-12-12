@@ -45,6 +45,11 @@ from config/rbac, so the chart has the same rules as the generated RBAC. Do not 
   namespace: {{ .Release.Namespace }}
 {{- end -}}
 
+{{/* The namespace of the check pods of the Apps. */}}
+{{- define "koodam.claimNamespace" -}}
+{{- default (printf "%s-checks" (.Release.Namespace | trunc 56 | trimSuffix "-")) .Values.apps.claimCheck.namespace -}}
+{{- end -}}
+
 {{/* The controller gateway address. In the bundled mode, it is the bundled LiteLLM Service. */}}
 {{- define "koodam.gatewayUrl" -}}
 {{- if eq .Values.gateway.mode "bundled" -}}
