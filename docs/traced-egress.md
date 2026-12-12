@@ -37,6 +37,23 @@ For HTTP and CONNECT, the proxy returns 403 with the text `egress denied: Egress
 
 The zone and address rules also apply to hosts in the list. The proxy checks the resolved addresses on each new connection. The `/llm/` route uses its configured gateway.
 
+## The connection limits
+
+Each proxy pod has these limits. A limit applies to each listener separately: the proxy port, the transparent TLS listener and the transparent HTTP listener.
+
+| Limit | Value | At the limit |
+|---|---|---|
+| Open connections from one pod | 64 | The proxy closes a new connection of the pod. The reason of the span is `connection limit`. |
+| Open connections from one namespace | `egressProxy.maxConnectionsPerNamespace`, 256 by default | The proxy closes a new connection of the namespace. The reason of the span is `namespace connection limit`. |
+| Open connections in total | 1024 | The TLS listener closes a new connection. The other two listeners accept no new connection until one ends. |
+| The life of a tunnel or of a plain HTTP call | `egressProxy.maxLife`, 24 hours by default | The proxy closes the connection, also while bytes move. The reason of the span is `maximum life`. |
+
+- All the sources that the proxy cannot identify share one namespace limit.
+- The proxy closes the connection after each refusal, so a refused pod does not hold a place.
+- The limit of the life does not apply to a model call to the gateway.
+- Four namespaces at the default limit can use a full listener. If you have more namespaces with many connections, decrease `maxConnectionsPerNamespace` or increase `egressProxy.replicas`.
+- If `workspace.networkPolicy.namespaces` has namespaces, only the Agent, Workspace and App pods of these namespaces can connect to the proxy.
+
 ## Turn it on
 
 1. Use a CNI that enforces NetworkPolicy, for example Calico, Cilium or the kindnet of kind.
@@ -49,7 +66,7 @@ The zone and address rules also apply to hosts in the list. The proxy checks the
 
 4. Add the values below, and run `helm upgrade`. Put each namespace with Agents or Workspaces in `workspace.networkPolicy.namespaces`, also a namespace with no Profile.
 
-> **Caution:** Do not omit a namespace that has Agents. The proxy watches the pods only in these namespaces, and only these namespaces get the NetworkPolicy. An Agent in a different namespace gets the proxy DNS, but the proxy cannot identify the pod.
+> **Caution:** Do not omit a namespace that has Agents. The proxy watches the pods only in these namespaces, and only these namespaces get the NetworkPolicy. An Agent in a different namespace gets the proxy DNS address, but the NetworkPolicy of the proxy refuses its connections and its DNS queries.
 
 ```yaml
 egressProxy:

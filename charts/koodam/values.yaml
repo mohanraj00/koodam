@@ -235,6 +235,12 @@ egressProxy:
   # The permitted ports for plain HTTP and for CONNECT. Each list must have items.
   httpPorts: ["80"]
   connectPorts: ["443"]
+  # The limit of the open connections from the pods of one namespace, on each listener of a proxy
+  # pod. A listener accepts 1024 connections in total, so use a value from 1 to 1024.
+  maxConnectionsPerNamespace: 256
+  # The time limit of a tunnel and of a plain HTTP call, also while bytes move. Then the proxy
+  # closes the connection. It does not apply to a model call to the gateway.
+  maxLife: 24h
   # The DNS responder of the Koodam pods. It sends a name in clusterDomain to clusterDNS, and
   # answers each other name with clusterIP.
   dns:

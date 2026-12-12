@@ -66,8 +66,11 @@ const (
 	reasonSNI      = "the SNI is not the CONNECT host"
 	reasonNoSNI    = "no SNI"
 	reasonLimit    = "connection limit"
-	reasonIdle     = "idle"
-	reasonUpstream = "upstream"
+	// reasonNamespaceLimit tells that the namespace of the source has too many open connections.
+	reasonNamespaceLimit = "namespace connection limit"
+	reasonIdle           = "idle"
+	reasonLife           = "maximum life"
+	reasonUpstream       = "upstream"
 )
 
 // The typed reasons of a model call that the proxy refuses because of the tenant token. They
@@ -104,6 +107,9 @@ const SpanVersion = 2
 
 // DefaultIdle is the default of Proxy.Idle. A model stream sends bytes more frequently.
 const DefaultIdle = 10 * time.Minute
+
+// DefaultMaxLife is the default of Proxy.MaxLife.
+const DefaultMaxLife = 24 * time.Hour
 
 // schemeHTTP is the URL scheme of plain HTTP.
 const schemeHTTP = "http"
@@ -203,6 +209,15 @@ type Proxy struct {
 	// Idle is the time limit with no bytes on a tunnel, a request body or a response. When it
 	// ends, the proxy closes the connection. The default is DefaultIdle.
 	Idle time.Duration
+	// MaxLife is the time limit of a tunnel and of a plain HTTP call, also while bytes move. When
+	// it ends, the proxy closes the connection. It does not apply to a model call. The default is
+	// DefaultMaxLife.
+	MaxLife time.Duration
+	// MaxPerNamespace is the limit of the open connections from the pods of one namespace, on each
+	// listener. The default is DefaultMaxPerNamespace. NamespaceOf gives the namespace of the pod
+	// with a source IP. If it is nil, there is no limit for a namespace.
+	MaxPerNamespace int
+	NamespaceOf     func(ip string) string
 	// Permit returns true for an address that the proxy can dial. The default is IsPublic.
 	Permit func(netip.Addr) bool
 	// Resolve finds the addresses of a host name. The default is the system resolver.
@@ -307,9 +322,10 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		r = r.WithContext(ctx)
 	}
 	if sp.Result == "" && sp.Kind != KindLLM {
-		// The context ends when the meter closes the connections of the run at the cap.
-		ctx, cancel := context.WithCancel(r.Context())
-		defer cancel()
+		// The context ends when the meter closes the connections of the run at the cap, and at the
+		// end of the life of the call.
+		ctx, cancel, endLife := p.callContext(r.Context(), &sp)
+		defer endLife()
 		end, ok := p.Meter.Open(&sp, cancel)
 		// This deferred call runs before the span write, so that the span has the run total.
 		defer end()
@@ -353,7 +369,30 @@ func (p *Proxy) admit(ctx context.Context, sp *Span) (_ context.Context, end fun
 	}, true
 }
 
+// errMaxLife ends the context of a call at its maximum life.
+var errMaxLife = errors.New("the call is at its maximum life")
+
+// callContext gives a context for a call that is not a model call. It ends at the maximum life of
+// the call, and when cancel is called. The caller must call end before the span is written: it
+// records the end of the life in sp.
+func (p *Proxy) callContext(ctx context.Context, sp *Span) (_ context.Context, cancel, end func()) {
+	life := p.MaxLife
+	if life <= 0 {
+		life = DefaultMaxLife
+	}
+	ctx, cancel = context.WithTimeoutCause(ctx, life, errMaxLife)
+	return ctx, cancel, func() {
+		if errors.Is(context.Cause(ctx), errMaxLife) {
+			sp.Result, sp.Reason = ResultError, reasonLife
+		}
+		cancel()
+	}
+}
+
+// deny refuses a call. The server closes the connection after the answer, so a refused caller does
+// not hold a place of the listener.
 func (p *Proxy) deny(w http.ResponseWriter, sp *Span, reason string) {
+	w.Header().Set("Connection", "close")
 	sp.Result, sp.Reason, sp.Status = ResultDenied, reason, http.StatusForbidden
 	http.Error(w, "egress denied: "+reason, http.StatusForbidden)
 }

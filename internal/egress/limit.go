@@ -19,58 +19,110 @@ package egress
 import (
 	"net"
 	"sync"
+	"time"
 )
 
-// MaxPerSource is the limit of the open connections from one source IP on a proxy listener.
-const MaxPerSource = 64
+const (
+	// MaxPerSource is the limit of the open connections from one source IP on a proxy listener.
+	MaxPerSource = 64
+	// DefaultMaxPerNamespace is the default of Proxy.MaxPerNamespace.
+	DefaultMaxPerNamespace = 256
+)
 
-// SourceLimit returns a listener that closes a new connection at once if its source IP has max
-// open connections.
-func SourceLimit(ln net.Listener, max int) net.Listener {
-	return &sourceListener{Listener: ln, max: max, open: map[string]int{}}
+// connLimit counts the open connections of one listener, for each source IP and for each
+// namespace. All the sources with no identity share one limit, as a namespace with no name.
+type connLimit struct {
+	perSource, perNamespace int
+	// namespaceOf gives the namespace of the pod with the source IP, or an empty string.
+	namespaceOf func(ip string) string
+
+	mu         sync.Mutex
+	sources    map[string]int
+	namespaces map[string]int
 }
 
-type sourceListener struct {
+func (p *Proxy) newConnLimit() *connLimit {
+	l := &connLimit{perSource: MaxPerSource, perNamespace: p.MaxPerNamespace, namespaceOf: p.NamespaceOf,
+		sources: map[string]int{}, namespaces: map[string]int{}}
+	if l.perNamespace <= 0 {
+		l.perNamespace = DefaultMaxPerNamespace
+	}
+	return l
+}
+
+// take counts a connection of src. If a limit is reached, release is nil and reason is the reason
+// of the span. release gives the place back, and more calls of it have no effect.
+func (l *connLimit) take(src string) (namespace, reason string, release func()) {
+	if l.namespaceOf != nil {
+		namespace = l.namespaceOf(src)
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.sources[src] >= l.perSource {
+		return namespace, reasonLimit, nil
+	}
+	if l.namespaceOf != nil && l.namespaces[namespace] >= l.perNamespace {
+		return namespace, reasonNamespaceLimit, nil
+	}
+	l.sources[src]++
+	l.namespaces[namespace]++
+	return namespace, "", sync.OnceFunc(func() {
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		drop(l.sources, src)
+		drop(l.namespaces, namespace)
+	})
+}
+
+// drop counts one connection less for key.
+func drop(open map[string]int, key string) {
+	if open[key]--; open[key] == 0 {
+		delete(open, key)
+	}
+}
+
+// Limit returns a listener for an HTTP server of the proxy. It closes a new connection at once, with
+// a span, if its source IP or its namespace is at its limit.
+func (p *Proxy) Limit(ln net.Listener) net.Listener {
+	return &limitListener{Listener: ln, proxy: p, limit: p.newConnLimit()}
+}
+
+type limitListener struct {
 	net.Listener
-	max  int
-	mu   sync.Mutex
-	open map[string]int
+	proxy *Proxy
+	limit *connLimit
 }
 
-func (l *sourceListener) Accept() (net.Conn, error) {
+func (l *limitListener) Accept() (net.Conn, error) {
 	for {
 		c, err := l.Listener.Accept()
 		if err != nil {
 			return nil, err
 		}
 		src := sourceIP(c.RemoteAddr().String())
-		l.mu.Lock()
-		ok := l.open[src] < l.max
-		if ok {
-			l.open[src]++
-		}
-		l.mu.Unlock()
-		if !ok {
+		namespace, reason, release := l.limit.take(src)
+		if release == nil {
 			_ = c.Close()
+			l.proxy.refuseConn(KindHTTP, src, namespace, reason)
 			continue
 		}
-		return &sourceConn{Conn: c, release: sync.OnceFunc(func() {
-			l.mu.Lock()
-			if l.open[src]--; l.open[src] == 0 {
-				delete(l.open, src)
-			}
-			l.mu.Unlock()
-		})}, nil
+		return &limitedConn{Conn: c, release: release}, nil
 	}
 }
 
-// sourceConn gives its place back to the listener on the first Close.
-type sourceConn struct {
+// refuseConn writes the span of a connection that a limit refuses before its first byte.
+func (p *Proxy) refuseConn(kind, src, namespace, reason string) {
+	p.Sink.Write(Span{V: SpanVersion, Time: time.Now().UTC(), Source: src, Kind: kind, Namespace: namespace,
+		Zone: p.Zone, Result: ResultDenied, Reason: reason})
+}
+
+// limitedConn gives its place back to the listener on the first Close.
+type limitedConn struct {
 	net.Conn
 	release func()
 }
 
-func (c *sourceConn) Close() error {
+func (c *limitedConn) Close() error {
 	c.release()
 	return c.Conn.Close()
 }

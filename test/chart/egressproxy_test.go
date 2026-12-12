@@ -26,7 +26,9 @@ import (
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
 	"sigs.k8s.io/yaml"
 )
@@ -207,6 +209,13 @@ func TestEgressProxyNetworkPolicy(t *testing.T) {
 	}
 	if !slices.Equal(podPorts, []string{"TCP/3128", "UDP/5353", "TCP/5353", "TCP/8443", "TCP/8080"}) {
 		t.Fatalf("the pods can use the ports %q, want the proxy and DNS ports", podPorts)
+	}
+	named := render(t, proxyValues, "workspace.networkPolicy.namespaces={egress-a,egress-b}")
+	for _, from := range decode[networkingv1.NetworkPolicy](t, named, "NetworkPolicy", proxyName)[0].Spec.Ingress[0].From {
+		if e := from.NamespaceSelector.MatchExpressions; len(e) != 1 || e[0].Key != corev1.LabelMetadataName ||
+			e[0].Operator != metav1.LabelSelectorOpIn || !slices.Equal(e[0].Values, []string{"egress-a", "egress-b"}) {
+			t.Fatalf("the proxy admits the namespaces %+v, want egress-a and egress-b only", from.NamespaceSelector)
+		}
 	}
 	keys := make([]string, 0, len(ing[0].From))
 	for _, from := range ing[0].From {
