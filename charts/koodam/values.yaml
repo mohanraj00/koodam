@@ -95,6 +95,16 @@ gateway:
     key: master-key
   # The values for the bundled mode only.
   bundled:
+    networkPolicy:
+      # Only the controller, the egress proxy and a spend API in this namespace can connect to the
+      # gateway, and only the gateway can connect to its database. With no egress proxy, the Agent,
+      # Workspace and App pods can also connect to the gateway. This list has more sources for the
+      # gateway, as NetworkPolicyPeer items. For example:
+      # extraFrom:
+      # - namespaceSelector:
+      #     matchLabels:
+      #       kubernetes.io/metadata.name: my-tools
+      extraFrom: []
     litellm:
       # LiteLLM uses the MIT License. Use the image with the database support.
       # The digest pins the image. Do not use v1.107.0, latest or main-* (see the chart README).
