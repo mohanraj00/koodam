@@ -7,6 +7,7 @@ This file records the changes for each Koodam version. The newest version is fir
 ### Apps
 
 - The signed claim check runs in its own pods, in a namespace that only the operator controls. If the check is down, each request fails, and no container of the App can receive it. The upgrade gives a short outage to each App with the claim check, and the App ingress spans are in the log of the check pods. [docs/upgrade.md](docs/upgrade.md#the-claim-check-runs-in-a-separate-pod) has the upgrade path ([#492](https://github.com/mohanraj00/koodam/issues/492)).
+- The claim check can give the `app` container more claims of the token, for example the roles of the caller. `apps.claimCheck.claimHeaders` names each claim and its header, with the prefix `Koodam-Claim-`. The default is an empty list ([docs/apps.md](docs/apps.md#selected-claims), [#655](https://github.com/mohanraj00/koodam/issues/655)).
 
 ## v0.7.4 (2026-12-08)
 

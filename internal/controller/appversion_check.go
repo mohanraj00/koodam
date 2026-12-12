@@ -166,6 +166,9 @@ func (c AppClaimCheck) deployment(av *corev1beta1.AppVersion, app *corev1.PodSpe
 		"--app", av.Spec.AppRef.Name, "--version", av.Name,
 		"--upstream-host", fmt.Sprintf("%s.%s.svc.%s.", appVersionName(av), av.Namespace, domain)}
 	args = append(args, c.zoneArgs()...)
+	if c.Headers != "" {
+		args = append(args, "--claim-headers", c.Headers)
+	}
 	for i, p := range ports {
 		args = append(args, "--route", fmt.Sprintf("%d=%d", listen[i].ContainerPort, p.ContainerPort))
 	}

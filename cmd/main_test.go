@@ -242,6 +242,12 @@ func TestLoadClaim(t *testing.T) {
 	if c, err := loadClaim(full, good); err != nil || c.JWKS != jwks {
 		t.Errorf("valid configuration: %v", err)
 	}
+	headers, badHeaders := full, full
+	headers.Headers = `[{"claim":"roles","header":"Koodam-Claim-Roles"}]`
+	badHeaders.Headers = `[{"claim":"roles","header":"Koodam-Caller"}]`
+	if c, err := loadClaim(headers, good); err != nil || c.Headers != headers.Headers {
+		t.Errorf("valid configuration with a claim header: %v", err)
+	}
 	noAudience, noImage, noZone, noZoneClaim, noNamespace, badNamespace := full, full, full, full, full, full
 	noAudience.Audience, noImage.Image, noNamespace.Namespace, badNamespace.Namespace = "", "", "", "a.b"
 	noZone.ZoneClaim, noZoneClaim.Zone, noZoneClaim.RequireZoneClaim = "zone", "zone-a", true
@@ -256,6 +262,7 @@ func TestLoadClaim(t *testing.T) {
 		"no audience":            second(loadClaim(noAudience, good)), "no image": second(loadClaim(noImage, good)),
 		"no namespace": second(loadClaim(noNamespace, good)), "bad namespace": second(loadClaim(badNamespace, good)),
 		"no file": second(loadClaim(full, "")), "no key": second(loadClaim(full, bad)),
+		"bad header":  second(loadClaim(badHeaders, good)),
 		"private key": second(loadClaim(full, private)),
 	} {
 		if err == nil {
