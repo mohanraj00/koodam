@@ -80,7 +80,8 @@ func main() {
 	flag.Parse()
 
 	keys := &appclaim.Keys{}
-	if err := errors.Join(cfg.Valid(), appclaim.ValidUpstreamHost(*host), keys.Load(*jwks)); err != nil || len(pairs) == 0 {
+	err := errors.Join(cfg.Valid(), appclaim.ValidUpstreamHost(*host), keys.Load(*jwks))
+	if err != nil || len(pairs) == 0 {
 		fmt.Fprintln(os.Stderr, "The configuration is not valid:", err)
 		os.Exit(2)
 	}
