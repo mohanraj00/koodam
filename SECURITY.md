@@ -2,12 +2,12 @@
 
 ## Supported versions
 
-I fix security problems only in the latest release. The API is `v1alpha1`, so a fix can need an upgrade to the next minor version.
+I fix security problems only in the latest release. The current API is `v1beta1`. A fix can need an upgrade to the latest release. [docs/compatibility.md](docs/compatibility.md) has the promise of the API.
 
 | Version | Supported |
 | --- | --- |
-| 0.4.x | Yes |
-| 0.3.x and earlier | No |
+| 0.7.x | Yes |
+| 0.6.x and earlier | No |
 
 ## Report a problem
 
