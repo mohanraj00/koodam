@@ -307,15 +307,20 @@ func TestAppTenantToken(t *testing.T) {
 	}
 }
 
+// claimChartValues is an install with Apps and no claim check, and claimChartIssuer adds the issuer.
+const (
+	claimChartValues = "egressProxy: {enabled: true, clusterIP: 10.96.0.50, networkPolicy: {enabled: false}}\n" +
+		"workspace: {networkPolicy: {namespaces: [shop]}}\n" +
+		"apps:\n  enabled: true\n  ingressNamespaces: [gateway-system]\n  claimCheck:\n" +
+		"    audience: shop\n    jwks: '{\"keys\":[{\"kty\":\"EC\"}]}'\n"
+	claimChartIssuer = "    issuer: https://issuer.example.com\n"
+)
+
 // With an issuer, the chart makes the namespace of the check pods, with a default deny and with
 // the grants of the controller that apply only there. With no issuer, it makes none of them.
 func TestAppClaimNamespace(t *testing.T) {
 	const name = "koodam-system-checks"
-	const base = "egressProxy: {enabled: true, clusterIP: 10.96.0.50, networkPolicy: {enabled: false}}\n" +
-		"workspace: {networkPolicy: {namespaces: [shop]}}\n" +
-		"apps:\n  enabled: true\n  ingressNamespaces: [gateway-system]\n  claimCheck:\n" +
-		"    audience: shop\n    jwks: '{\"keys\":[{\"kty\":\"EC\"}]}'\n"
-	const claim = base + "    issuer: https://issuer.example.com\n"
+	const base, claim = claimChartValues, claimChartValues + claimChartIssuer
 	off, err := helmTemplate(t, base)
 	if err != nil || len(objects(t, off, "Namespace")) != 0 || strings.Contains(off, "--app-claim-namespace") {
 		t.Fatalf("the install with no issuer has the check namespace: %v", err)
@@ -373,7 +378,12 @@ func TestAppClaimNamespace(t *testing.T) {
 			t.Errorf("the grant of the check namespace has a wildcard: %+v", r)
 		}
 	}
-	// The namespace of the install, of an App or of the Gateway is open to other pods or users.
+}
+
+// The chart refuses a check namespace that is open to other pods or users: the namespace of the
+// install, of an App or of the Gateway.
+func TestAppClaimNamespaceValue(t *testing.T) {
+	const claim = claimChartValues + claimChartIssuer
 	for _, used := range []string{"koodam-system", "shop", "gateway-system"} {
 		if out, err := helmTemplate(t, claim, "apps.claimCheck.namespace="+used); err == nil ||
 			!strings.Contains(out, "apps.claimCheck.namespace must not be") {

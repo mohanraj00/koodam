@@ -310,8 +310,8 @@ apps:
   # A list with rules needs egressProxy.enabled and apps.sharedResources. It permits template.rules
   # in the namespaces the manager watches. An empty list keeps the admission refusal.
   apiServerEgress: []
-  # The signed claim check at the ingress of each App. With an issuer, each AppVersion pod gets a
-  # check container, and a request with no valid JWT of the issuer gets the status 401. The check
+  # The signed claim check at the ingress of each App. With an issuer, each AppVersion gets
+  # a claim check, and a request with no valid JWT of the issuer gets the status 401. The check
   # accepts RS256 and ES256. An issuer needs egressProxy.enabled, because only then a
   # NetworkPolicy stops a direct call to the app container. With no egress proxy, the chart
   # refuses the issuer.
@@ -330,7 +330,7 @@ apps:
     # it is empty, the check reads no tenant label.
     tenantClaim: ""
     # With a tenant claim, bind each model call of an App pod to the tenant of a request. The
-    # check container gives the app a signed token in the header Koodam-Tenant-Token, with a life
+    # claim check gives the app a signed token in the header Koodam-Tenant-Token, with a life
     # of 10 minutes. The app must send this header with each model call, or the egress proxy
     # refuses the call. The proxy also gives each model call of an Agent pod and a Workspace pod
     # the reserved customer koodam-no-tenant. If false, the gateway counts a model call for the
