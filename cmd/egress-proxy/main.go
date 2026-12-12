@@ -50,10 +50,10 @@ import (
 // maxConns is the limit of the open connections on each HTTP listener of the proxy.
 const maxConns = 1024
 
-// limit applies maxConns, and egress.MaxPerSource for each source IP, to ln. A connection over
-// the limit for its source does not hold a place in maxConns.
-func limit(ln net.Listener) net.Listener {
-	return netutil.LimitListener(egress.SourceLimit(ln, egress.MaxPerSource), maxConns)
+// limit applies maxConns, and the limits of the proxy for each source IP and each namespace, to ln.
+// A connection over the limit of its source or its namespace does not hold a place in maxConns.
+func limit(p *egress.Proxy, ln net.Listener) net.Listener {
+	return netutil.LimitListener(p.Limit(ln), maxConns)
 }
 
 func main() {
@@ -97,6 +97,20 @@ func syncCaches(ctx context.Context, cfg *rest.Config, cs kubernetes.Interface, 
 	return nil
 }
 
+// checkLimits refuses a limit that would switch off a limit of the proxy or refuse each call.
+func checkLimits(replicas, perNamespace int, maxLife time.Duration) error {
+	if replicas < 1 {
+		return errors.New("--replicas must be 1 or more")
+	}
+	if perNamespace < 1 || perNamespace > maxConns {
+		return fmt.Errorf("--max-connections-per-namespace must be from 1 to %d", maxConns)
+	}
+	if maxLife <= 0 {
+		return errors.New("--max-life must be more than 0")
+	}
+	return nil
+}
+
 func run() error {
 	listen := flag.String("listen", ":3128", "the address of the proxy")
 	probe := flag.String("probe-address", ":8081", "the address of /healthz and /readyz")
@@ -120,6 +134,10 @@ func run() error {
 			"named namespaces")
 	idle := flag.Duration("idle-timeout", egress.DefaultIdle,
 		"the time limit with no bytes on a tunnel, a request body or a response")
+	maxLife := flag.Duration("max-life", egress.DefaultMaxLife,
+		"the time limit of a tunnel and of a plain HTTP call, also while bytes move. It does not apply to a model call")
+	perNamespace := flag.Int("max-connections-per-namespace", egress.DefaultMaxPerNamespace,
+		"the limit of the open connections from the pods of one namespace on each listener, from 1 to 1024")
 	zone := flag.String("zone", "", "the zone of the install, in each span. Empty: the install has no zone")
 	hostZones := flag.String("host-zones", "",
 		"the declared zone of egress hosts, as host=zone pairs separated by commas. A host can start with *.")
@@ -136,8 +154,8 @@ func run() error {
 	if *totalsListen != "" && (*totalsUser == "" || *totalsAudience == "") {
 		return errors.New("--totals-listen needs --totals-user and --totals-audience")
 	}
-	if *replicas < 1 {
-		return errors.New("--replicas must be 1 or more")
+	if err := checkLimits(*replicas, *perNamespace, *maxLife); err != nil {
+		return err
 	}
 
 	var dns *egress.Resolver
@@ -155,8 +173,9 @@ func run() error {
 		HTTPPorts:    list(*httpPorts),
 		ConnectPorts: list(*connectPorts),
 		Idle:         *idle,
-		Permit:       permitPublic(apiIP, proxyIP),
-		Meter:        egress.NewRunMeter(),
+		MaxLife:      *maxLife, MaxPerNamespace: *perNamespace,
+		Permit: permitPublic(apiIP, proxyIP),
+		Meter:  egress.NewRunMeter(),
 	}
 	p.Meter.Replicas = *replicas
 	if err := setZone(p, *zone, *hostZones); err != nil {
@@ -206,7 +225,7 @@ func run() error {
 		// For example, the RBAC refuses the pod watch. A restart shows the problem.
 		return errors.New("the pod, Hold, Profile or AppVersion caches did not sync in the time limit")
 	}
-	p.Identify = pods.Identify
+	p.Identify, p.NamespaceOf = pods.Identify, pods.Namespace
 
 	ln, err := net.Listen("tcp", *listen)
 	if err != nil {
@@ -254,7 +273,7 @@ func run() error {
 	transparent := &http.Server{Handler: p.Transparent(), ReadHeaderTimeout: 30 * time.Second,
 		IdleTimeout: 90 * time.Second}
 	go func() {
-		if err := transparent.Serve(limit(httpLn)); !errors.Is(err, http.ErrServerClosed) {
+		if err := transparent.Serve(limit(p, httpLn)); !errors.Is(err, http.ErrServerClosed) {
 			serveErr <- fmt.Errorf("the HTTP listener: %w", err)
 			stop()
 		}
@@ -273,7 +292,7 @@ func run() error {
 		}
 		shutdown(probes)
 	}()
-	if err := srv.Serve(limit(ln)); !errors.Is(err, http.ErrServerClosed) {
+	if err := srv.Serve(limit(p, ln)); !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}
 	// Serve returns when the shutdown starts. Wait until the open calls end and the TLS

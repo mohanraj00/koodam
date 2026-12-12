@@ -251,6 +251,8 @@ connects in the pod network namespace. These connections work with an empty `ssh
 | `egressProxy.port` | `3128` | The proxy port, for CONNECT, the explicit proxy and the `/llm` route to the gateway. |
 | `egressProxy.totalsPort` | `8082` | The private port where the controller reads the egress bytes of a run. The Service does not have it. The proxy NetworkPolicy permits only the controller pods to it. See [Egress bytes](../../docs/spend-budgets.md#egress-bytes). |
 | `egressProxy.httpPorts`, `.connectPorts` | `["80"]`, `["443"]` | The permitted ports for plain HTTP and for CONNECT. Each list must have items. |
+| `egressProxy.maxConnectionsPerNamespace` | `256` | The limit of the open connections from the pods of one namespace, on each listener of a proxy pod. A listener accepts 1024 connections in total. See [The connection limits](../../docs/traced-egress.md#the-connection-limits). |
+| `egressProxy.maxLife` | `24h` | The time limit of a tunnel and of a plain HTTP call, also while bytes move. It does not apply to a model call to the gateway. |
 | `egressProxy.dns.clusterDNS`, `.clusterDomain` | `kube-dns.kube-system.svc.cluster.local:53`, `cluster.local` | The proxy sends a name in `clusterDomain` to `clusterDNS`, and answers each other name with `clusterIP`. |
 | `egressProxy.replicas` | `2` | The number of proxy pods. For a run of a SpendBudget with `egressBytesPerRun`, each pod applies the egress byte cap of the run divided by this number. Change the number only with the chart. |
 | `egressProxy.resources` | 50m and 64Mi requests, 1 CPU and 256Mi limits | The resources of a proxy pod. |

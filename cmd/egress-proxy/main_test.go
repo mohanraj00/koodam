@@ -25,6 +25,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/mohanraj00/koodam/internal/egress"
 )
@@ -106,6 +107,21 @@ func TestParseGateway(t *testing.T) {
 			t.Errorf("parseGateway(%q) gave no error", bad)
 		} else if strings.Contains(err.Error(), "pass") {
 			t.Errorf("the error of %q holds the URL: %v", bad, err)
+		}
+	}
+}
+
+func TestCheckLimits(t *testing.T) {
+	for _, tc := range []struct {
+		replicas, perNamespace int
+		maxLife                time.Duration
+		ok                     bool
+	}{
+		{1, 1, time.Second, true}, {2, maxConns, time.Hour, true},
+		{0, 1, time.Second, false}, {1, 0, time.Second, false}, {1, maxConns + 1, time.Second, false}, {1, 1, 0, false},
+	} {
+		if err := checkLimits(tc.replicas, tc.perNamespace, tc.maxLife); (err == nil) != tc.ok {
+			t.Errorf("%+v: got the error %v", tc, err)
 		}
 	}
 }

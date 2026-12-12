@@ -37,7 +37,7 @@ const loopback = "127.0.0.1"
 // and dials port. If strict is false, it permits all addresses. It returns the listener address.
 func startTLS(t *testing.T, strict bool, port string, opts ...func(*Proxy)) (string, chanSink) {
 	t.Helper()
-	sink := make(chanSink, 2*maxTLSPerSource)
+	sink := make(chanSink, 2*MaxPerSource)
 	p := &Proxy{Sink: sink, TLSPort: port, ConnectPorts: []string{port},
 		Resolve: func(context.Context, string) ([]netip.Addr, error) {
 			return []netip.Addr{netip.MustParseAddr(loopback)}, nil
@@ -131,8 +131,8 @@ func TestTransparentTLSRefused(t *testing.T) {
 
 func TestTransparentTLSLimit(t *testing.T) {
 	addr, sink := startTLS(t, false, "443")
-	conns := make([]net.Conn, 0, maxTLSPerSource+1)
-	for range maxTLSPerSource + 1 {
+	conns := make([]net.Conn, 0, MaxPerSource+1)
+	for range MaxPerSource + 1 {
 		c, err := net.Dial("tcp", addr)
 		if err != nil {
 			t.Fatal(err)
