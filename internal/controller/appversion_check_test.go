@@ -34,6 +34,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
@@ -48,6 +49,7 @@ const (
 	checkTestUID   = "shop-uid"
 	checkTestAdmin = "admin"
 	checkTestImage = "registry.example.com/koodam:test"
+	checkTestJWKS  = `{"keys":[]}`
 	checkTestEntry = "gateway-ns"
 )
 
@@ -77,9 +79,42 @@ func checkTestVersion() (*corev1beta1.AppVersion, *corev1.PodSpec) {
 	return av, pod
 }
 
+// TestClaimCheckReplicas checks the maximum of the check pods. They are in the shared namespace,
+// so the quota of the namespace of the App does not count them.
+func TestClaimCheckReplicas(t *testing.T) {
+	claim := AppClaimCheck{Issuer: limitsIssuer, JWKS: checkTestJWKS, Namespace: checkTestNS, Image: checkTestImage}
+	for name, c := range map[string]struct {
+		replicas *int32
+		scale    *corev1beta1.AppVersionScale
+		want     int32
+	}{
+		"no value":        {want: 1},
+		"zero":            {replicas: new(int32(0)), want: 0},
+		"at the maximum":  {replicas: new(int32(10)), want: 10},
+		"above it":        {replicas: new(int32(5000)), want: 10},
+		"scale":           {scale: &corev1beta1.AppVersionScale{MaxReplicas: 6}, want: 6},
+		"scale, above it": {scale: &corev1beta1.AppVersionScale{MaxReplicas: 1000}, want: 10},
+	} {
+		av, app := checkTestVersion()
+		av.Spec.Replicas, av.Spec.Scale = c.replicas, c.scale
+		d, err := claim.deployment(av, app, testEgress.ClusterDomain, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if *d.Spec.Replicas != c.want {
+			t.Errorf("%s: the check has %d pods, want %d.", name, *d.Spec.Replicas, c.want)
+		}
+		// The rate of a tenant is divided by the number of check pods, not of App pods.
+		n, err := appReplicas(t.Context(), fake.NewClientBuilder().WithScheme(ingWorld(t).Scheme()).Build(), av)
+		if err != nil || n != c.want {
+			t.Errorf("%s: %d pods share the rate, want %d (%v).", name, n, c.want, err)
+		}
+	}
+}
+
 func TestClaimCheckDeployment(t *testing.T) {
 	av, app := checkTestVersion()
-	claim := AppClaimCheck{Issuer: limitsIssuer, JWKS: `{"keys":[]}`, Namespace: checkTestNS,
+	claim := AppClaimCheck{Issuer: limitsIssuer, JWKS: checkTestJWKS, Namespace: checkTestNS,
 		Image: checkTestImage}
 	d, err := claim.deployment(av, app, testEgress.ClusterDomain, "")
 	if err != nil {

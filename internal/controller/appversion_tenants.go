@@ -94,6 +94,17 @@ func tenantOwners(all []corev1beta1.TenantQuota) map[string]*corev1beta1.TenantQ
 	return owners
 }
 
+// maxCheckReplicas is the largest number of check pods of a version. The check pods of all the
+// Apps are in one namespace, so the ResourceQuota of the namespace of the App does not count them.
+// Without this maximum, the owner of one version could ask for an unlimited number of them.
+const maxCheckReplicas = 10
+
+// checkReplicas gives back the number of check pods of a version. The rate of a tenant is divided
+// by this number.
+func checkReplicas(av *corev1beta1.AppVersion) int32 {
+	return min(versionReplicas(av), maxCheckReplicas)
+}
+
 // versionReplicas gives back the number of pods of a version. For a version with a scale, it is
 // the maximum. Thus the pods of a tenant never get more than its rate together.
 func versionReplicas(av *corev1beta1.AppVersion) int32 {
@@ -106,14 +117,14 @@ func versionReplicas(av *corev1beta1.AppVersion) int32 {
 	return 1
 }
 
-// appReplicas gives back the number of pods that share the rate of a tenant with the pods of a
-// version: the replicas of the version, and of each other version of its App with a weight above
+// appReplicas gives back the number of check pods that share the rate of a tenant with those of a
+// version: the check pods of the version, and of each other version of its App with a weight above
 // 0 in the spec of an endpoint and no complete revoke. A caller can select each such version with the header
 // Koodam-App-Version. With a rate for each version, a tenant gets the rate one time for each
 // version. If the replicas are not in proportion to the weights, a tenant gets less than its
 // rate.
 func appReplicas(ctx context.Context, c client.Client, av *corev1beta1.AppVersion) (int32, error) {
-	total := int64(versionReplicas(av))
+	total := int64(checkReplicas(av))
 	app := &corev1beta1.App{}
 	err := c.Get(ctx, types.NamespacedName{Namespace: av.Namespace, Name: av.Spec.AppRef.Name}, app)
 	if apierrors.IsNotFound(err) {
@@ -142,7 +153,7 @@ func appReplicas(ctx context.Context, c client.Client, av *corev1beta1.AppVersio
 		// A version in delete has pods until they stop, so it is in the sum. After a complete
 		// revoke, a version has no pods, and it can stay in the spec of the App with its weight.
 		if !revokeComplete(v) {
-			total += int64(versionReplicas(v))
+			total += int64(checkReplicas(v))
 		}
 	}
 	return int32(min(total, math.MaxInt32)), nil

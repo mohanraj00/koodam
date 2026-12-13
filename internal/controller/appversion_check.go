@@ -213,9 +213,7 @@ func (c AppClaimCheck) deployment(av *corev1beta1.AppVersion, app *corev1.PodSpe
 		return nil, err
 	}
 	m.Annotations = map[string]string{templateHashAnnotation: hash}
-	// The rate of a tenant is divided by the number of App pods, so the check has the same number
-	// of pods.
-	return &appsv1.Deployment{ObjectMeta: m, Spec: appsv1.DeploymentSpec{Replicas: new(versionReplicas(av)),
+	return &appsv1.Deployment{ObjectMeta: m, Spec: appsv1.DeploymentSpec{Replicas: new(checkReplicas(av)),
 		Selector: &metav1.LabelSelector{MatchLabels: map[string]string{claimUIDLabel: string(av.UID)}}, Template: tmpl}}, nil
 }
 
