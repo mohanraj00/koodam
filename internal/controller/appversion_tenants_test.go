@@ -157,9 +157,11 @@ func TestTenantLimitsOfVersion(t *testing.T) {
 	}
 }
 
-// The check container gets the zone flags only if the install has a zone.
-func TestClaimZoneArgs(t *testing.T) {
+// The check container gets the zone flags only if the install has a zone, and the claim headers only if
+// the install has them.
+func TestClaimOptionalArgs(t *testing.T) {
 	const zone, zoneClaim, flag = "zone-a", "zone", "--zone"
+	const claimHeaders = `[{"claim":"roles","header":"Koodam-Claim-Roles"}]`
 	pod := &corev1.PodSpec{Containers: []corev1.Container{{Name: corev1beta1.AppContainerName,
 		Ports: []corev1.ContainerPort{{ContainerPort: 8080}}}}}
 	av := &corev1beta1.AppVersion{ObjectMeta: metav1.ObjectMeta{Name: "v1"},
@@ -173,6 +175,7 @@ func TestClaimZoneArgs(t *testing.T) {
 		"claim":   {claim: AppClaimCheck{Zone: zone, ZoneClaim: zoneClaim}, want: []string{flag, zone, "--zone-claim", zoneClaim}},
 		"necessary": {claim: AppClaimCheck{Zone: zone, ZoneClaim: zoneClaim, RequireZoneClaim: true},
 			want: []string{flag, zone, "--zone-claim", zoneClaim, "--zone-require-claim"}},
+		"claim headers": {claim: AppClaimCheck{Headers: claimHeaders}, want: []string{"--claim-headers", claimHeaders}},
 	} {
 		tc.claim.Issuer, tc.claim.Image = limitsIssuer, "registry.example.com/koodam:zone"
 		d, err := tc.claim.deployment(av, pod, "cluster.local", "")
@@ -182,7 +185,7 @@ func TestClaimZoneArgs(t *testing.T) {
 		args := d.Spec.Template.Spec.Containers[0].Args
 		var got []string
 		for _, a := range args {
-			if strings.HasPrefix(a, flag) || a == zone || a == zoneClaim {
+			if strings.HasPrefix(a, flag) || a == zone || a == zoneClaim || a == "--claim-headers" || a == claimHeaders {
 				got = append(got, a)
 			}
 		}

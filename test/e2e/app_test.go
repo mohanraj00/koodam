@@ -67,7 +67,8 @@ const resultsEnv = "KOODAM_E2E_RESULTS"
 // path /model, it makes a model call and answers with the status of that call. The body and a
 // header of the model call have the label of a different tenant, in each field from which the
 // gateway can read a customer. With the query "token", the call has the tenant token of the
-// request. The app also listens on 15080, the port of the claim check in its own pod, and it writes
+// request. For the path /claims, it answers with each request header that has "claim" in its name.
+// The app also listens on 15080, the port of the claim check in its own pod, and it writes
 // the path of each request with the text "marker" to its log, with the port.
 const appServer = `
 import http.server, json, os, threading, urllib.error, urllib.request
@@ -77,6 +78,8 @@ class H(http.server.BaseHTTPRequestHandler):
         body = os.environ["KOODAM_APP_VERSION"].encode()
         if self.path.startswith("/model"):
             body = self.model().encode()
+        if self.path.startswith("/claims"):
+            body = json.dumps({k: v for k, v in self.headers.items() if "claim" in k.lower()}).encode()
         self.send_response(200)
         self.send_header("Koodam-Test-Version", os.environ["KOODAM_APP_VERSION"])
         self.send_header("Content-Length", str(len(body)))
@@ -208,7 +211,8 @@ var _ = Describe("Thin App", Ordered, Label("app"), func() {
 			ObjectMeta: metav1.ObjectMeta{Name: appNS}}))).To(Succeed())
 		proxy := filepath.Join(GinkgoT().TempDir(), "values-app-proxy.yaml")
 		Expect(os.WriteFile(proxy, []byte(egressProxyValues()+fmt.Sprintf(
-			"workspace:\n  networkPolicy:\n    namespaces: [%s]\napps:\n  ingressNamespaces: [%s]\n", appNS, egNS)),
+			"workspace:\n  networkPolicy:\n    namespaces: [%s]\napps:\n  ingressNamespaces: [%s]\n"+
+				"  claimCheck:\n    claimHeaders: [{claim: roles, header: Koodam-Claim-Roles}]\n", appNS, egNS)),
 			0o600)).To(Succeed())
 		By("upgrading the chart with the egress proxy and the claim check")
 		installChart("-f", proxy, "-f", claimValues())
@@ -403,6 +407,28 @@ var _ = Describe("Thin App", Ordered, Label("app"), func() {
 
 	// A container of the App can listen on the port of the claim check. While the check is down, no
 	// request, and thus no bearer token, gets to that listener or to the app container (#492).
+	It("gives the App the selected claims of the token", func() {
+		claims := func(token string) string {
+			req, err := http.NewRequest(http.MethodGet, localURL+"claims", nil)
+			Expect(err).NotTo(HaveOccurred())
+			req.Header.Set("Authorization", "Bearer "+token)
+			req.Header.Set("Koodam-Claim-Roles", "forged")
+			req.Header.Set("Koodam-Claim-Other", "forged")
+			resp, err := httpClient.Do(req)
+			Expect(err).NotTo(HaveOccurred())
+			defer func() { _ = resp.Body.Close() }()
+			body, _ := io.ReadAll(resp.Body)
+			return fmt.Sprintf("%d %s", resp.StatusCode, body)
+		}
+		By("sending a token with 2 roles, and forged headers")
+		Expect(claims(claimTokenWith("e2e-client", "team-e2e", `"roles":["desk","reader"],`))).
+			To(Equal(`200 {"Koodam-Claim-Roles": "desk,reader"}`))
+		By("sending a token with no role, and the same forged headers")
+		Expect(claims(token)).To(Equal("200 {}"))
+		By("sending a token with a line break in a role")
+		Expect(claims(claimTokenWith("e2e-client", "team-e2e", `"roles":"desk\nreader",`))).To(HavePrefix("401 "))
+	})
+
 	It("sends no request to the App while the claim check is down", func() {
 		checks, check := expectClaimCheck(systemNS, appNS, v1)
 		// get sends one request with the signed claim to v1, and it gives back the status.

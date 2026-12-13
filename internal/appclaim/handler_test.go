@@ -62,8 +62,8 @@ func TestCheckHandler(t *testing.T) {
 	token := f.sign(t, header(algES256, "e1"), claims(nil))
 	call := func(method string, set func(*http.Request)) *httptest.ResponseRecorder {
 		r := httptest.NewRequest(method, "/orders?secret=1", nil)
-		r.Header.Set(CallerHeader, "forged")
-		r.Header.Set(TenantHeader, "forged")
+		r.Header.Set(CallerHeader, forged)
+		r.Header.Set(TenantHeader, forged)
 		set(r)
 		w := httptest.NewRecorder()
 		check.ServeHTTP(w, r)
@@ -97,7 +97,7 @@ func TestCheckHandler(t *testing.T) {
 	if first != want {
 		t.Errorf("span: %+v", first)
 	}
-	for _, secret := range []string{token, strings.Split(token, ".")[2], "forged", "secret=1", "PROPFIND"} {
+	for _, secret := range []string{token, strings.Split(token, ".")[2], forged, "secret=1", "PROPFIND"} {
 		if strings.Contains(spans.String(), secret) {
 			t.Errorf("A span has %q.", secret)
 		}
@@ -259,7 +259,7 @@ func TestCheckGivesTheTenantToken(t *testing.T) {
 		r := httptest.NewRequest(http.MethodGet, "/", nil)
 		r.Header.Set("Authorization", "Bearer "+claim)
 		// A caller cannot give a token to the app.
-		r.Header.Set(tenanttoken.Header, "forged")
+		r.Header.Set(tenanttoken.Header, forged)
 		got = nil
 		check.ServeHTTP(httptest.NewRecorder(), r)
 	}

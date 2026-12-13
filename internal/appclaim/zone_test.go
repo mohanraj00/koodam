@@ -22,6 +22,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -67,7 +68,7 @@ func TestZoneMismatch(t *testing.T) {
 		}))
 		id, err := zoneCfg(tc.require).Verify(f.keys, token, now)
 		want := Identity{Caller: testCaller, Tenant: testTenant, ZoneMismatch: tc.mismatch}
-		if err != nil || id != want {
+		if err != nil || !reflect.DeepEqual(id, want) {
 			t.Errorf("%s: got %+v and %v, want %+v", name, id, err, want)
 		}
 	}

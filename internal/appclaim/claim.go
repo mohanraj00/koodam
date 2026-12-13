@@ -67,6 +67,10 @@ const (
 	RefusedTime      Refusal = "time"
 	RefusedCaller    Refusal = "caller"
 	RefusedTenant    Refusal = "tenant"
+	// RefusedClaimMissing is a token with no claim that a ClaimHeader makes necessary.
+	RefusedClaimMissing Refusal = "claim-missing"
+	// RefusedClaimValue is a selected claim that breaks a rule of its value.
+	RefusedClaimValue Refusal = "claim-value"
 )
 
 // Config has the values that the operator configures for the check.
@@ -88,6 +92,8 @@ type Config struct {
 	// RequireZoneClaim refuses a token with no zone claim. If it is false, the check accepts
 	// such a token.
 	RequireZoneClaim bool
+	// ClaimHeaders are the more claims that the app container gets in a header.
+	ClaimHeaders []ClaimHeader
 }
 
 // Valid gives back an error if a necessary value is empty.
@@ -101,7 +107,7 @@ func (c Config) Valid() error {
 	if c.RequireZoneClaim && c.ZoneClaim == "" {
 		return errors.New("a necessary zone claim needs the name of the zone claim")
 	}
-	return nil
+	return validClaimHeaders(c.ClaimHeaders)
 }
 
 // Identity has the labels of a caller from a valid claim.
@@ -110,6 +116,8 @@ type Identity struct {
 	// ZoneMismatch shows that the zone of the claim is not the zone of the install. The claim is
 	// valid, so the check knows the caller, but it does not send the request to the app.
 	ZoneMismatch bool
+	// Headers has the value of each selected claim, with the name of its header.
+	Headers map[string]string
 }
 
 // KeySet has the public keys of the issuer.
@@ -290,6 +298,10 @@ func (c Config) claims(payload []byte, now time.Time) (Identity, error) {
 	}
 	if c.ZoneClaim != "" {
 		id.ZoneMismatch = c.zoneMismatch(set)
+	}
+	var err error
+	if id.Headers, err = c.claimHeaders(set); err != nil {
+		return Identity{}, err
 	}
 	return id, nil
 }

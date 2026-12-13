@@ -236,6 +236,16 @@ func TestAppClaimCheck(t *testing.T) {
 			t.Errorf("the install with an issuer does not have %q", s)
 		}
 	}
+	const headers = "--app-claim-headers"
+	if strings.Contains(on, headers) {
+		t.Error("the install with no claim headers has the flag")
+	}
+	on, err = helmTemplate(t, proxy+values+
+		"    claimHeaders: [{claim: roles, header: Koodam-Claim-Roles, required: true}]\n", set...)
+	want := `"` + headers + `=[{\"claim\":\"roles\",\"header\":\"Koodam-Claim-Roles\",\"required\":true}]"`
+	if err != nil || !strings.Contains(on, want) {
+		t.Errorf("the manager does not get the claim headers: %v", err)
+	}
 }
 
 // With a claim check and a tenant claim, the tenant token is on by default. The manager and the
