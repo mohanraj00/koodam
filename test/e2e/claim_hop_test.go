@@ -58,10 +58,29 @@ http.server.ThreadingHTTPServer(("", 8080), H).serve_forever()
 
 // hopClient reads the token from its standard input. It sends requests to the addresses of its
 // arguments in turn, with one connection for each address, and writes the percentiles in ms.
+// Before the measurement, it waits until each address answers with 200. A Ready pod is not
+// sufficient for that: by default, kube-proxy writes the rules of the node at most one time each
+// second, and the node refuses a connection to a Service with no address in the rules. A measured
+// request has no second try.
 const hopClient = `
 import http.client, json, sys, time
 count, warm, hosts = int(sys.argv[1]), int(sys.argv[2]), sys.argv[3:]
 headers = {"Authorization": "Bearer " + sys.stdin.read().strip()}
+def first(h):
+    c = http.client.HTTPConnection(h, timeout=10)
+    try:
+        c.request("GET", "/", headers=headers)
+        return "status %d" % c.getresponse().status
+    except (OSError, http.client.HTTPException) as e:
+        return repr(e)
+    finally:
+        c.close()
+end = time.monotonic() + 60
+for h in hosts:
+    while (got := first(h)) != "status 200":
+        if time.monotonic() > end:
+            sys.exit("%s did not answer with 200 in 60 seconds: %s" % (h, got))
+        time.sleep(0.1)
 conns, times = {h: http.client.HTTPConnection(h, timeout=10) for h in hosts}, {h: [] for h in hosts}
 for i in range(warm + count):
     for h in hosts:
@@ -144,8 +163,10 @@ var _ = Describe("Claim check hop", Ordered, Label("hop"), func() {
 			cmd := exec.Command("kubectl", "-n", ns, "exec", "-i", runner, "--", "python", "-c", hopClient,
 				strconv.Itoa(count), strconv.Itoa(warm), sidecar+":15080", separate+":15080")
 			cmd.Stdin = strings.NewReader(claimToken(runner))
+			var stderr strings.Builder
+			cmd.Stderr = &stderr
 			out, err := cmd.Output()
-			Expect(err).NotTo(HaveOccurred())
+			Expect(err).NotTo(HaveOccurred(), "The client failed: %s", &stderr)
 			var got []times
 			Expect(json.Unmarshal(out, &got)).To(Succeed())
 			Expect(got).To(HaveLen(2))
