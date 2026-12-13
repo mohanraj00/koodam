@@ -86,7 +86,9 @@ var _ = Describe("Traced egress", Ordered, Label("egress"), func() {
 		egNS, egProfile = "koodam-e2e-egress", "koodam-e2e-egress"
 		agentName       = "egress-run"
 		wsTraceName     = "egress-ws"
-		proxyAddr       = proxyIP + ":3128"
+		// control is the control pod of the bypass attempts, and the value of its label "app".
+		control   = "egress-control"
+		proxyAddr = proxyIP + ":3128"
 		// upstream is the fake upstream Service. The values give it to extraEgress.
 		upstream = fakeUpstream + "." + systemNS + ".svc.cluster.local"
 	)
@@ -162,7 +164,17 @@ var _ = Describe("Traced egress", Ordered, Label("egress"), func() {
       ports:
       - protocol: TCP
         port: 8080
-`, egNS, systemNS, fakeUpstream)
+gateway:
+  bundled:
+    networkPolicy:
+      extraFrom:
+      - namespaceSelector:
+          matchLabels:
+            kubernetes.io/metadata.name: %s
+        podSelector:
+          matchLabels:
+            app: %s
+`, egNS, systemNS, fakeUpstream, egNS, control)
 		file := filepath.Join(GinkgoT().TempDir(), "values-egress.yaml")
 		Expect(os.WriteFile(file, []byte(values), 0o600)).To(Succeed())
 
@@ -288,9 +300,8 @@ var _ = Describe("Traced egress", Ordered, Label("egress"), func() {
 		Expect(k8s.Get(ctx, client.ObjectKey{Namespace: systemNS, Name: release + "-litellm"}, svc)).To(Succeed())
 
 		// The control pod has no Koodam label, so no NetworkPolicy selects it and it uses the cluster
-		// DNS. Each attempt must work from it, so that a blocked attempt shows the policy of the source.
+		// DNS. The policy of the gateway admits it through extraFrom. Each attempt must work from it, so that a blocked attempt shows the policy of the source.
 		By("starting a control pod with a listener, for the same-namespace attempt")
-		const control = "egress-control"
 		Expect(k8s.Create(ctx, &corev1.Pod{
 			ObjectMeta: metav1.ObjectMeta{Name: control, Namespace: egNS, Labels: map[string]string{"app": control}},
 			Spec: corev1.PodSpec{
