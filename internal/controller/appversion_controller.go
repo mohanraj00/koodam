@@ -352,7 +352,7 @@ func (r *AppVersionReconciler) apply(ctx context.Context, av *corev1beta1.AppVer
 	// key refuses.
 	// applied shows that this reconcile made the objects equal to the template. Objects that stay
 	// from an earlier template can be without the claim check.
-	applied, waits := false, false
+	applied, checkState := false, ""
 	if deploy != nil && !renewErr {
 		// The record of the start is in the status before the first object exists.
 		if err := r.recordStart(ctx, av, old); err != nil {
@@ -362,7 +362,7 @@ func (r *AppVersionReconciler) apply(ctx context.Context, av *corev1beta1.AppVer
 		if err != nil {
 			return ctrl.Result{}, err
 		}
-		waits = reason == reasonClaimCheckNotReady
+		checkState = reason
 		// A version that waits for an object keeps the renew of its key.
 		setProvisioned(av, reason)
 		applied = reason == ""
@@ -401,10 +401,10 @@ func (r *AppVersionReconciler) apply(ctx context.Context, av *corev1beta1.AppVer
 	} else {
 		after = sooner(after, res.RequeueAfter)
 	}
-	if waits || oldPods || r.gateWaitsForCheck(av) {
-		after = claimCheckWait
+	if oldPods {
+		checkState = reasonClaimCheckNotReady
 	}
-	return ctrl.Result{RequeueAfter: after}, nil
+	return ctrl.Result{RequeueAfter: r.checkWait(av, checkState, after)}, nil
 }
 
 // applyVersionKey makes or renews the key of a version with a model. A version with no model
@@ -605,8 +605,12 @@ func setProvisioned(av *corev1beta1.AppVersion, reason string) {
 		c.Status, c.Reason = metav1.ConditionFalse, reason
 		c.Message = "The controller cannot make an object of the version."
 	}
-	if reason == reasonClaimCheckNotReady {
+	switch reason {
+	case reasonClaimCheckNotReady:
 		c.Message = "The version keeps its old path until each pod of its claim check is Ready."
+	case reasonClaimCheckFull:
+		c.Message = fmt.Sprintf("The versions of the namespace can have %d claim check pods together. This version waits.",
+			maxNamespaceCheckReplicas)
 	}
 	meta.SetStatusCondition(&av.Status.Conditions, c)
 }
@@ -1144,7 +1148,13 @@ func (r *AppVersionReconciler) versionsOfApp(ctx context.Context, obj client.Obj
 
 // SetupWithManager sets up the controller with the Manager.
 func (r *AppVersionReconciler) SetupWithManager(mgr ctrl.Manager) error {
-	return ctrl.NewControllerManagedBy(mgr).
+	b := ctrl.NewControllerManagedBy(mgr)
+	if r.Claim.enabled() {
+		// The check objects are in a different namespace, so they have no owner reference.
+		b = b.Watches(&appsv1.Deployment{}, handler.EnqueueRequestsFromMapFunc(r.versionOfCheck)).
+			Watches(&corev1.Service{}, handler.EnqueueRequestsFromMapFunc(r.versionOfCheck))
+	}
+	return b.
 		For(&corev1beta1.AppVersion{}).
 		Owns(&appsv1.Deployment{}).
 		Owns(&corev1.Service{}).

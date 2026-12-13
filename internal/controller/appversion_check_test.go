@@ -22,6 +22,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
@@ -109,6 +110,86 @@ func TestClaimCheckReplicas(t *testing.T) {
 		if err != nil || n != c.want {
 			t.Errorf("%s: %d pods share the rate, want %d (%v).", name, n, c.want, err)
 		}
+	}
+}
+
+// The check pods of all the versions of one namespace have a maximum together. A version with no
+// place makes no object in the check namespace, and a version that has its pods keeps them.
+func TestClaimCheckNamespaceMaximum(t *testing.T) {
+	ctx := t.Context()
+	c, r, av := tokenWorld(t, tokenClaim)
+	r.Egress = checkTestProxy()
+	other := func(name, namespace string, replicas int32) *appsv1.Deployment {
+		return &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: checkTestNS,
+			Labels: map[string]string{claimUIDLabel: name, claimNamespaceLabel: namespace}},
+			Spec: appsv1.DeploymentSpec{Replicas: &replicas}}
+	}
+	full := other("kd-other", av.Namespace, maxNamespaceCheckReplicas)
+	// The pods of a different namespace are not in the sum.
+	for _, o := range []client.Object{full, other("kd-far", "far", maxNamespaceCheckReplicas)} {
+		if err := c.Create(ctx, o); err != nil {
+			t.Fatal(err)
+		}
+	}
+	key := client.ObjectKeyFromObject(av)
+	run := func(reason string, want time.Duration) {
+		t.Helper()
+		reconcileVersion(t, c, r, av)
+		res, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		if err != nil {
+			t.Fatal(err)
+		}
+		live := &corev1beta1.AppVersion{}
+		if err := c.Get(ctx, key, live); err != nil {
+			t.Fatal(err)
+		}
+		if got := meta.FindStatusCondition(live.Status.Conditions, condProvisioned); got == nil || got.Reason != reason {
+			t.Fatalf("The condition is %+v, want the reason %s.", got, reason)
+		}
+		if want != 0 && res.RequeueAfter != want {
+			t.Errorf("The next reconcile is after %s, want %s.", res.RequeueAfter, want)
+		}
+	}
+	run(reasonClaimCheckFull, appLiveWait)
+	for _, o := range []client.Object{&appsv1.Deployment{}, &corev1.ConfigMap{}, &corev1.Secret{}, &networkingv1.NetworkPolicy{}} {
+		if err := c.Get(ctx, checkKey(av), o); !apierrors.IsNotFound(err) {
+			t.Errorf("A version with no place has a %T in the check namespace: %v", o, err)
+		}
+	}
+
+	// One place is free, and the version has 1 replica.
+	set := func(n int32) {
+		t.Helper()
+		full.Spec.Replicas = &n
+		if err := c.Update(ctx, full); err != nil {
+			t.Fatal(err)
+		}
+	}
+	set(maxNamespaceCheckReplicas - 1)
+	run("Provisioned", 0)
+	set(maxNamespaceCheckReplicas)
+	run("Provisioned", 0)
+	if err := c.Get(ctx, checkKey(av), &appsv1.Deployment{}); err != nil {
+		t.Errorf("A version with its check pods must keep them: %v", err)
+	}
+}
+
+// A change of an object in the check namespace starts a reconcile of its version. The same labels
+// in a different namespace have no effect.
+func TestVersionOfCheck(t *testing.T) {
+	av, _ := checkTestVersion()
+	r := &AppVersionReconciler{Claim: AppClaimCheck{Issuer: limitsIssuer, Namespace: checkTestNS}}
+	check := &appsv1.Deployment{ObjectMeta: r.Claim.objectMeta(av)}
+	got := r.versionOfCheck(t.Context(), check)
+	if len(got) != 1 || got[0].NamespacedName != client.ObjectKeyFromObject(av) {
+		t.Errorf("The check Deployment gives %v.", got)
+	}
+	check.Namespace = checkTestApp
+	if got := r.versionOfCheck(t.Context(), check); got != nil {
+		t.Errorf("A Deployment of an App namespace gives %v.", got)
+	}
+	if got := r.versionOfCheck(t.Context(), &corev1.Service{ObjectMeta: metav1.ObjectMeta{Namespace: checkTestNS}}); got != nil {
+		t.Errorf("A Service with no labels gives %v.", got)
 	}
 }
 

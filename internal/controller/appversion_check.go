@@ -37,6 +37,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	corev1beta1 "github.com/mohanraj00/koodam/api/v1beta1"
 )
@@ -60,6 +61,9 @@ const (
 	// reasonClaimCheckNotReady is the reason of a version that waits for its check pods before the
 	// controller changes the objects from a release with the check in the App pod.
 	reasonClaimCheckNotReady = "ClaimCheckNotReady"
+	// reasonClaimCheckFull is the reason of a version whose check pods do not fit in the maximum of
+	// its namespace.
+	reasonClaimCheckFull = "ClaimCheckFull"
 	// claimCheckWait is the time between two checks of a version that waits for its check pods or
 	// for the end of its old pods.
 	claimCheckWait = 5 * time.Second
@@ -236,12 +240,54 @@ func (c AppClaimCheck) getCheck(ctx context.Context, reader client.Reader, av *c
 	return err == nil, err
 }
 
+// checkFull is true if the check pods of a version do not fit in the maximum of its namespace. A
+// version that has its check pods keeps them. The controller has 1 worker, thus 2 versions do not
+// take the last places at the same time.
+func (r *AppVersionReconciler) checkFull(ctx context.Context, av *corev1beta1.AppVersion) (bool, error) {
+	list := &appsv1.DeploymentList{}
+	if err := r.APIReader.List(ctx, list, client.InNamespace(r.Claim.Namespace),
+		client.MatchingLabels{claimNamespaceLabel: av.Namespace}); err != nil {
+		return false, err
+	}
+	want, others := int64(checkReplicas(av)), int64(0)
+	for i := range list.Items {
+		d := &list.Items[i]
+		n := int64(1)
+		if d.Spec.Replicas != nil {
+			n = int64(*d.Spec.Replicas)
+		}
+		if d.Labels[claimUIDLabel] != string(av.UID) {
+			others += n
+		} else if n >= want {
+			return false, nil
+		}
+	}
+	return want > 0 && others+want > maxNamespaceCheckReplicas, nil
+}
+
+// versionOfCheck gives back the version of an object in the check namespace. An object of a
+// different namespace with the same labels has no effect.
+func (r *AppVersionReconciler) versionOfCheck(_ context.Context, obj client.Object) []reconcile.Request {
+	l := obj.GetLabels()
+	if obj.GetNamespace() != r.Claim.Namespace || l[claimNamespaceLabel] == "" || l[claimVersionLabel] == "" {
+		return nil
+	}
+	return []reconcile.Request{{NamespacedName: types.NamespacedName{
+		Namespace: l[claimNamespaceLabel], Name: l[claimVersionLabel]}}}
+}
+
 // prepareCheck makes the check pods of a version with their policy, their limits file and their
 // seed. A version from a release with the check in the App pod keeps its old path until the new
 // check pods are ready: then prepareCheck gives back reasonClaimCheckNotReady. The public key of
 // the tenant token is in the status before a check pod that serves can have the seed.
 func (r *AppVersionReconciler) prepareCheck(ctx context.Context, av *corev1beta1.AppVersion,
 	old *corev1beta1.AppVersionStatus, deploy *appsv1.Deployment) (string, error) {
+	// This is first, so that a version with no place makes no object in the check namespace.
+	if full, err := r.checkFull(ctx, av); err != nil {
+		return "", err
+	} else if full {
+		return reasonClaimCheckFull, nil
+	}
 	app := &appsv1.Deployment{}
 	found, err := r.getOwned(ctx, av, app)
 	if err != nil {
@@ -394,6 +440,18 @@ func (r *AppVersionReconciler) claimCondition(ctx context.Context, av *corev1bet
 func (r *AppVersionReconciler) gateWaitsForCheck(av *corev1beta1.AppVersion) bool {
 	c := meta.FindStatusCondition(av.Status.Conditions, corev1beta1.AppVersionEvidence)
 	return r.Claim.enabled() && gateOpen(av) && c != nil && c.Reason == corev1beta1.EvidenceWaiting
+}
+
+// checkWait gives back the time to the next reconcile of a version. reason is the reason of the
+// condition Provisioned, and after is the time with no wait for the check.
+func (r *AppVersionReconciler) checkWait(av *corev1beta1.AppVersion, reason string, after time.Duration) time.Duration {
+	if reason == reasonClaimCheckNotReady || r.gateWaitsForCheck(av) {
+		return claimCheckWait
+	}
+	if reason == reasonClaimCheckFull {
+		return sooner(after, appLiveWait)
+	}
+	return after
 }
 
 // podsReady tells if each pod of a Deployment has the last template and is Ready.

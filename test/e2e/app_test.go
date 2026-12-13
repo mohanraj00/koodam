@@ -467,6 +467,17 @@ for a in sys.argv[1:]:
 			Expect(string(out)).To(ContainSubstring(address + " blocked"))
 		}
 
+		By("deleting the check Deployment while the controller runs")
+		deleted := &appsv1.Deployment{}
+		Expect(k8s.Get(ctx, client.ObjectKey{Namespace: checks, Name: check}, deleted)).To(Succeed())
+		Expect(k8s.Delete(ctx, deleted)).To(Succeed())
+		Eventually(func(g Gomega) {
+			again := &appsv1.Deployment{}
+			g.Expect(k8s.Get(ctx, client.ObjectKey{Namespace: checks, Name: check}, again)).To(Succeed())
+			g.Expect(again.UID).NotTo(Equal(deleted.UID))
+			g.Expect(get("")).To(Equal(http.StatusOK))
+		}, 2*time.Minute, time.Second).Should(Succeed(), "The controller did not make the check again.")
+
 		By("stopping the check pods of the version and the controller that makes them again")
 		controllers := &appsv1.DeploymentList{}
 		Expect(k8s.List(ctx, controllers, client.InNamespace(systemNS),

@@ -99,6 +99,10 @@ func tenantOwners(all []corev1beta1.TenantQuota) map[string]*corev1beta1.TenantQ
 // Without this maximum, the owner of one version could ask for an unlimited number of them.
 const maxCheckReplicas = 10
 
+// maxNamespaceCheckReplicas is the largest number of check pods of all the versions of one
+// namespace. The number of versions has no limit, so the maximum of a version is not sufficient.
+const maxNamespaceCheckReplicas = 100
+
 // checkReplicas gives back the number of check pods of a version. The rate of a tenant is divided
 // by this number.
 func checkReplicas(av *corev1beta1.AppVersion) int32 {
