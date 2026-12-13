@@ -174,6 +174,11 @@ func (c AppClaimCheck) deployment(av *corev1beta1.AppVersion, app *corev1.PodSpe
 	tmpl.Spec = corev1.PodSpec{
 		ServiceAccountName: claimServiceAccount, AutomountServiceAccountToken: new(false), EnableServiceLinks: new(false),
 		NodeSelector: app.NodeSelector, Tolerations: app.Tolerations,
+		// The check finds the Service of the version by name. The default wait for one DNS answer is
+		// 5 seconds, the full limit of the check for a new connection to the App. Then one lost DNS
+		// packet gives a 502. With these values, 3 tries are in that limit.
+		DNSConfig: &corev1.PodDNSConfig{Options: []corev1.PodDNSConfigOption{
+			{Name: "timeout", Value: new("1")}, {Name: "attempts", Value: new("3")}}},
 		// The seed file has mode 0440 and this group.
 		SecurityContext: &corev1.PodSecurityContext{FSGroup: new(appKeyGroup)},
 		Volumes: []corev1.Volume{{Name: claimContainer, VolumeSource: corev1.VolumeSource{

@@ -144,6 +144,14 @@ func TestClaimCheckDeployment(t *testing.T) {
 			t.Errorf("The arguments %q must have %q.", args, want)
 		}
 	}
+	// A second DNS try must be in the 5 seconds that the check has for a new connection.
+	options := map[string]string{}
+	for _, o := range pod.DNSConfig.Options {
+		options[o.Name] = *o.Value
+	}
+	if options["timeout"] != "1" || options["attempts"] != "3" {
+		t.Errorf("The DNS options are %v.", options)
+	}
 	if check.ReadinessProbe.TCPSocket.Port.IntVal != 15081 {
 		t.Error("The readiness probe must use the last port.")
 	}

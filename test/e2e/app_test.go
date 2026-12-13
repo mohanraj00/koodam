@@ -715,7 +715,9 @@ for a in sys.argv[1:]:
 					return
 				default:
 				}
+				sent := time.Now()
 				got, out := model()
+				took := time.Since(sent).Round(time.Millisecond)
 				mu.Lock()
 				total++
 				if out == "200 200" && (got == v2 || got == v3) {
@@ -724,9 +726,9 @@ for a in sys.argv[1:]:
 						afterRevoke++
 					}
 				} else {
-					failures = append(failures, fmt.Sprintf("%s after %s, in %s: version %q, %s",
+					failures = append(failures, fmt.Sprintf("%s after %s, in %s: %s, version %q, %s",
 						time.Now().UTC().Format(time.RFC3339Nano), time.Since(start).Round(time.Millisecond), step,
-						got, out))
+						took, got, out))
 				}
 				mu.Unlock()
 				time.Sleep(100 * time.Millisecond)
