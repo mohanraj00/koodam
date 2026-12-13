@@ -1,0 +1,73 @@
+{
+  "check_in_app_pod_ms": [
+    {
+      "p50": 0.508,
+      "p95": 0.595,
+      "p99": 0.717
+    },
+    {
+      "p50": 0.509,
+      "p95": 0.582,
+      "p99": 0.715
+    },
+    {
+      "p50": 0.509,
+      "p95": 0.594,
+      "p99": 0.767
+    },
+    {
+      "p50": 0.505,
+      "p95": 0.588,
+      "p99": 0.694
+    },
+    {
+      "p50": 0.506,
+      "p95": 0.582,
+      "p99": 0.721
+    }
+  ],
+  "check_in_own_pod_ms": [
+    {
+      "p50": 0.53,
+      "p95": 0.607,
+      "p99": 0.712
+    },
+    {
+      "p50": 0.525,
+      "p95": 0.604,
+      "p99": 0.759
+    },
+    {
+      "p50": 0.528,
+      "p95": 0.603,
+      "p99": 0.725
+    },
+    {
+      "p50": 0.526,
+      "p95": 0.598,
+      "p99": 0.747
+    },
+    {
+      "p50": 0.527,
+      "p95": 0.612,
+      "p99": 0.723
+    }
+  ],
+  "ci_run": "https://github.com/mohanraj00/koodam/actions/runs/48975082501",
+  "connections": 1,
+  "cpus": 4,
+  "date_utc": "2026-12-12T13:27:11Z",
+  "nodes": {
+    "hop-app": "koodam-test-e2e-control-plane",
+    "hop-client": "koodam-test-e2e-control-plane",
+    "hop-separate": "koodam-test-e2e-control-plane",
+    "hop-sidecar": "koodam-test-e2e-control-plane"
+  },
+  "platform": "linux/amd64",
+  "requests_per_round": 1000,
+  "rounds": 5,
+  "runner": "github-hosted ubuntu24",
+  "source_commit": "9a79a2328763144ef76f9748aa9b3e04841bfb94",
+  "test": "Claim check hop measures the same check in the pod of the app and in its own pod",
+  "warm_up_requests": 100
+}

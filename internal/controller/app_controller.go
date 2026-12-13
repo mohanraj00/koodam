@@ -260,7 +260,7 @@ func (r *AppReconciler) servingPort(ctx context.Context, app *corev1beta1.App, v
 // check, it is the Service of the check. Before the check Service exists, a version of an earlier
 // release serves with the check container in its pods: then each port of its Service goes to a port
 // number of that container. A Service with a port name goes to the app container, so the route
-// must not use it.
+// must not use it. A version that never served with the claim check gets no traffic.
 func (r *AppReconciler) servingService(ctx context.Context, av *corev1beta1.AppVersion) (*corev1.Service, error) {
 	svc := &corev1.Service{}
 	if r.Claim.enabled() {
@@ -270,6 +270,9 @@ func (r *AppReconciler) servingService(ctx context.Context, av *corev1beta1.AppV
 		}
 		if found || err != nil {
 			return svc, err
+		}
+		if !claimOldPath(av) {
+			return nil, nil
 		}
 	}
 	err := r.APIReader.Get(ctx, types.NamespacedName{Namespace: av.Namespace, Name: appVersionName(av)}, svc)

@@ -94,6 +94,7 @@ This runs one Agent on a local kind cluster, from a clean checkout. The bundled 
 | [Profiles](docs/profiles.md) | `Profile`: the namespace binding, the login and the global files |
 | [Test keys](docs/test-keys.md) | `TestKey`: a short-lived key for one Nookku test |
 | [Apps](docs/apps.md) | `App` and `AppVersion`: versions, weights, the gate and key rotation |
+| [Secrets from an external secret manager](docs/external-secrets.md) | A Secret with an external source, its rotation and the failure case |
 | [Holds](docs/holds.md) | `Hold`: stop or quarantine a workload |
 | [Spend budgets](docs/spend-budgets.md) | `SpendBudget`: a spend limit for each day or month |
 | [Batch runs](docs/batch-runs.md) | A batch run as an Agent, with the egress proxy, the zone rule and a spend budget |

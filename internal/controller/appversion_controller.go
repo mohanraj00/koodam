@@ -352,7 +352,7 @@ func (r *AppVersionReconciler) apply(ctx context.Context, av *corev1beta1.AppVer
 	// key refuses.
 	// applied shows that this reconcile made the objects equal to the template. Objects that stay
 	// from an earlier template can be without the claim check.
-	applied, waits := false, false
+	applied, checkState := false, ""
 	if deploy != nil && !renewErr {
 		// The record of the start is in the status before the first object exists.
 		if err := r.recordStart(ctx, av, old); err != nil {
@@ -362,10 +362,10 @@ func (r *AppVersionReconciler) apply(ctx context.Context, av *corev1beta1.AppVer
 		if err != nil {
 			return ctrl.Result{}, err
 		}
-		waits = reason == reasonClaimCheckNotReady
+		checkState = reason
 		// A version that waits for an object keeps the renew of its key.
 		setProvisioned(av, reason)
-		applied = reason == ""
+		applied = reason == "" || reason == reasonClaimCheckFewer
 	}
 	if av.Spec.Lifecycle != corev1beta1.AppVersionRetiring {
 		meta.SetStatusCondition(&av.Status.Conditions, metav1.Condition{Type: corev1beta1.AppVersionTrafficAllowed,
@@ -401,10 +401,10 @@ func (r *AppVersionReconciler) apply(ctx context.Context, av *corev1beta1.AppVer
 	} else {
 		after = sooner(after, res.RequeueAfter)
 	}
-	if waits || oldPods || r.gateWaitsForCheck(av) {
-		after = claimCheckWait
+	if oldPods {
+		checkState = reasonClaimCheckNotReady
 	}
-	return ctrl.Result{RequeueAfter: after}, nil
+	return ctrl.Result{RequeueAfter: r.checkWait(av, checkState, after)}, nil
 }
 
 // applyVersionKey makes or renews the key of a version with a model. A version with no model
@@ -605,8 +605,19 @@ func setProvisioned(av *corev1beta1.AppVersion, reason string) {
 		c.Status, c.Reason = metav1.ConditionFalse, reason
 		c.Message = "The controller cannot make an object of the version."
 	}
-	if reason == reasonClaimCheckNotReady {
+	switch reason {
+	case reasonNameConflict:
+		c.Message = "An object with a name that the version needs is not from this AppVersion, " +
+			"or the Secret of its tenant token key has no valid seed."
+	case reasonClaimCheckNotReady:
 		c.Message = "The version keeps its old path until each pod of its claim check is Ready."
+	case reasonClaimCheckFull:
+		c.Message = fmt.Sprintf("The versions of the namespace can have %d claim check pods together. This version waits.",
+			maxNamespaceCheckReplicas)
+	case reasonClaimCheckFewer:
+		c.Status = metav1.ConditionTrue
+		c.Message = fmt.Sprintf("The version serves with fewer claim check pods than it asks for. The versions of the namespace can have %d together.",
+			maxNamespaceCheckReplicas)
 	}
 	meta.SetStatusCondition(&av.Status.Conditions, c)
 }
@@ -772,15 +783,43 @@ func (r *AppVersionReconciler) applyKey(ctx context.Context, av *corev1beta1.App
 func (r *AppVersionReconciler) applyVersion(ctx context.Context, av *corev1beta1.AppVersion,
 	old *corev1beta1.AppVersionStatus, deploy *appsv1.Deployment) (string, error) {
 	if !r.Claim.enabled() {
+		// The key of an earlier configuration has no signer now.
+		if err := r.publishTokenKey(ctx, av, old, ""); err != nil {
+			return "", err
+		}
 		return r.applyObjects(ctx, av, deploy)
 	}
-	if reason, err := r.prepareCheck(ctx, av, old, deploy); reason != "" || err != nil {
+	// This is first, so that a version with no place makes no object in the check namespace.
+	places, err := r.checkPlaces(ctx, av)
+	if err != nil {
+		return "", err
+	}
+	if places == 0 && checkReplicas(av) > 0 {
+		return reasonClaimCheckFull, nil
+	}
+	if reason, err := r.prepareCheck(ctx, av, old, deploy, places); reason != "" || err != nil {
 		return reason, err
 	}
 	if reason, err := r.applyObjects(ctx, av, deploy); reason != "" || err != nil {
 		return reason, err
 	}
-	return r.openCheck(ctx, av, deploy)
+	// The old path is closed now, so no old check container signs a token for a new request.
+	public := ""
+	if r.Claim.tokenEnabled() {
+		if public, err = r.tenantTokenKey(ctx, av); err != nil {
+			return refusal(err)
+		}
+	}
+	if err := r.publishTokenKey(ctx, av, old, public); err != nil {
+		return "", err
+	}
+	if reason, err := r.openCheck(ctx, av, deploy); reason != "" || err != nil {
+		return reason, err
+	}
+	if places < checkReplicas(av) {
+		return reasonClaimCheckFewer, nil
+	}
+	return "", nil
 }
 
 // applyObjects makes the ServiceAccount, the Role, the RoleBinding, the Service and the
@@ -1144,7 +1183,13 @@ func (r *AppVersionReconciler) versionsOfApp(ctx context.Context, obj client.Obj
 
 // SetupWithManager sets up the controller with the Manager.
 func (r *AppVersionReconciler) SetupWithManager(mgr ctrl.Manager) error {
-	return ctrl.NewControllerManagedBy(mgr).
+	b := ctrl.NewControllerManagedBy(mgr)
+	if r.Claim.enabled() {
+		// The check objects are in a different namespace, so they have no owner reference.
+		b = b.Watches(&appsv1.Deployment{}, handler.EnqueueRequestsFromMapFunc(r.versionOfCheck)).
+			Watches(&corev1.Service{}, handler.EnqueueRequestsFromMapFunc(r.versionOfCheck))
+	}
+	return b.
 		For(&corev1beta1.AppVersion{}).
 		Owns(&appsv1.Deployment{}).
 		Owns(&corev1.Service{}).

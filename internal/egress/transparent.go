@@ -24,17 +24,16 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
 // The DNS responder answers an external name with the proxy address. Thus the pod sends the call
 // to the proxy without a proxy setting. The transparent listeners receive these calls.
 
-// The limits of the transparent TLS listener. A connection over a limit is closed at once.
-const (
-	maxTLSConns     = 1024
-	maxTLSPerSource = MaxPerSource
-)
+// maxTLSConns is the limit of the open connections on the transparent TLS listener. A connection
+// over a limit is closed at once.
+const maxTLSConns = 1024
 
 // ServeTLS accepts the TLS connections on ln until ctx ends. The target is the SNI on TLSPort.
 // The proxy does not decrypt. It sends the ClientHello to the target and copies the bytes. When
@@ -43,11 +42,10 @@ func (p *Proxy) ServeTLS(ctx context.Context, ln net.Listener) error {
 	p.init()
 	defer context.AfterFunc(ctx, func() { _ = ln.Close() })()
 	var (
-		wg       sync.WaitGroup
-		mu       sync.Mutex
-		total    int
-		bySource = map[string]int{}
-		delay    time.Duration
+		wg    sync.WaitGroup
+		total atomic.Int64
+		limit = p.newConnLimit()
+		delay time.Duration
 	)
 	defer wg.Wait()
 	for {
@@ -70,27 +68,22 @@ func (p *Proxy) ServeTLS(ctx context.Context, ln net.Listener) error {
 		}
 		delay = 0
 		src := sourceIP(c.RemoteAddr().String())
-		mu.Lock()
-		admit := total < maxTLSConns && bySource[src] < maxTLSPerSource
-		if admit {
-			total++
-			bySource[src]++
+		namespace, reason, release := limit.take(src)
+		// Only this loop makes total larger.
+		if release != nil && total.Load() >= maxTLSConns {
+			release()
+			reason, release = reasonLimit, nil
 		}
-		mu.Unlock()
-		if !admit {
+		if release == nil {
 			_ = c.Close()
-			p.Sink.Write(Span{V: SpanVersion, Time: time.Now().UTC(), Source: src, Kind: KindTLS,
-				Result: ResultDenied, Reason: reasonLimit})
+			p.refuseConn(KindTLS, src, namespace, reason)
 			continue
 		}
+		total.Add(1)
 		wg.Go(func() {
 			defer func() {
-				mu.Lock()
-				total--
-				if bySource[src]--; bySource[src] == 0 {
-					delete(bySource, src)
-				}
-				mu.Unlock()
+				total.Add(-1)
+				release()
 			}()
 			p.transparentTLS(ctx, c)
 		})
@@ -126,9 +119,10 @@ func (p *Proxy) transparentTLS(ctx context.Context, client net.Conn) {
 		sp.Result, sp.Reason = ResultDenied, ReasonQuarantined
 		return
 	}
-	// The context ends when the meter closes the connections of the run at the cap.
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
+	// The context ends when the meter closes the connections of the run at the cap, and at the end
+	// of the life of the tunnel.
+	ctx, cancel, endLife := p.callContext(ctx, &sp)
+	defer endLife()
 	done, ok := p.Meter.Open(&sp, cancel)
 	// This deferred call runs before the span write, so that the span has the run total.
 	defer done()

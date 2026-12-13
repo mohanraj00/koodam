@@ -42,6 +42,9 @@ const (
 	// reasonClaimOldPods is the reason of ClaimCheck=False until the last pod with the check
 	// container of an earlier release stops.
 	reasonClaimOldPods = "OldPods"
+	// reasonClaimOldPath is the reason of ClaimCheck=False while a version from an earlier release
+	// serves with the check container in its pods.
+	reasonClaimOldPath = "OldPath"
 	// condClaimCheck shows if the claim check protects the version.
 	condClaimCheck = "ClaimCheck"
 )
