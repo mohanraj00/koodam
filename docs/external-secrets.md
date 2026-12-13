@@ -223,7 +223,8 @@ If a person knows the old value who must not know it, do not wait for the drain 
 
 | | While the source does not answer |
 |---|---|
-| The ExternalSecret | `Ready=False` with the reason `SecretSyncedError`, after the next refresh |
+| The ExternalSecret | `Ready=False` with the reason `SecretSyncedError`, after the next refresh. Before that, it stays `Ready=True`, so a failure can stay hidden for the time of `refreshInterval` |
+| The SecretStore | The operator examines it each 5 minutes by default. If the source does not answer at that time, it gets `Ready=False` |
 | The Secret | It keeps the last value |
 | The pods that run | They continue |
 | A new pod, a restart or a new version | It starts with the last value |
@@ -231,7 +232,12 @@ If a person knows the old value who must not know it, do not wait for the drain 
 | A new ExternalSecret | It makes no Secret. A pod that names the Secret does not start |
 | A Secret that a person deletes | The operator cannot write it again. The pods that run continue, and a new pod does not start |
 
-After the source answers, the operator writes the Secret again. It tries again by itself, and the time between two tries increases. The annotation of step 3 of the rotation makes it try immediately.
+After the source answers, the operator writes the Secret again. It tries again by itself, and the time between two tries increases. The annotation of step 3 of the rotation makes it try immediately. If the SecretStore has `Ready=False`, the operator does not read the source for an ExternalSecret. Then annotate the SecretStore first, and wait until it is ready:
+
+```sh
+kubectl annotate -n library secretstore library force-sync="$(date +%s)" --overwrite
+kubectl wait -n library secretstore/library --for=condition=Ready --timeout=1m
+```
 
 Koodam does not show this failure, because it does not read the ExternalSecret. Monitor the condition `Ready` of each ExternalSecret:
 

@@ -129,12 +129,16 @@ GRANT USAGE ON SEQUENCE loans_id_seq TO librarian;
 		return utils.Run(exec.Command("kubectl", "get", "externalsecret", dbName, "-n", appNS, "-o",
 			`jsonpath={range .status.conditions[?(@.type=="Ready")]}{.status} {.reason}{end}`))
 	}
-	// sync tells the operator to read the store now, and not at the end of the refresh interval.
-	sync := func() {
+	// again tells the operator to examine an object now, and not at the end of an interval.
+	again := func(kind, name string) {
 		GinkgoHelper()
-		_, err := utils.Run(exec.Command("kubectl", "annotate", "externalsecret", dbName, "-n", appNS, "--overwrite",
+		_, err := utils.Run(exec.Command("kubectl", "annotate", kind, name, "-n", appNS, "--overwrite",
 			fmt.Sprintf("force-sync=%d", time.Now().UnixNano())))
 		Expect(err).NotTo(HaveOccurred())
+	}
+	sync := func() {
+		GinkgoHelper()
+		again("externalsecret", dbName)
 	}
 	scaleStore := func(replicas string) {
 		GinkgoHelper()
@@ -143,6 +147,14 @@ GRANT USAGE ON SEQUENCE loans_id_seq TO librarian;
 		_, err = utils.Run(exec.Command("kubectl", "rollout", "status", "deployment/"+store, "-n", storeNS,
 			"--timeout", "3m"))
 		Expect(err).NotTo(HaveOccurred())
+		if replicas == "0" {
+			// The rollout is complete while the last pod stops, and that pod still answers.
+			Eventually(func() (int, error) {
+				pods := &corev1.PodList{}
+				err := k8s.List(ctx, pods, client.InNamespace(storeNS), client.MatchingLabels{"app": store})
+				return len(pods.Items), err
+			}, time.Minute, time.Second).Should(BeZero())
+		}
 	}
 	// podSpec is the same for the App versions and for the old-value pod: a variable and a file from
 	// the Secret.
@@ -389,6 +401,8 @@ GRANT USAGE ON SEQUENCE loans_id_seq TO librarian;
 		scaleStore("1")
 		put(urlB)
 		Eventually(func() bool {
+			// If the operator examined the SecretStore during the outage, it must do it again first.
+			again("secretstore", "library")
 			sync()
 			return synced(urlB)()
 		}, 3*time.Minute, 5*time.Second).Should(BeTrue(), "The operator did not write the Secret again.")
