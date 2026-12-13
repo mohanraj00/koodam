@@ -67,7 +67,7 @@ spec:
 
 [Apps](apps.md) has the endpoint and the weights of the App, which this example does not show.
 
-A pod reads the variable only at its start. A change of the Secret does not start the pods again. For a new location, make a new Secret and a new version that names it.
+A pod reads the variable only at its start. A change of the Secret does not start the pods again. For a new location, make a new Secret and a new version that names it. [Secrets from an external secret manager](external-secrets.md) has the steps to rotate the password.
 
 ## A database in the cluster
 
