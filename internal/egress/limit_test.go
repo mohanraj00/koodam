@@ -135,17 +135,20 @@ func TestNamespaceLimit(t *testing.T) {
 // blockedSink counts the spans, and each write stops until the channel closes.
 type blockedSink struct {
 	writes atomic.Int32
+	first  chan Span
 	open   chan struct{}
 }
 
-func (s *blockedSink) Write(Span) {
-	s.writes.Add(1)
+func (s *blockedSink) Write(sp Span) {
+	if s.writes.Add(1) == 1 {
+		s.first <- sp
+	}
 	<-s.open
 }
 
 // Many refused connections give one span, and a slow sink does not stop the other namespaces.
 func TestRefusalDoesNotWaitForTheSink(t *testing.T) {
-	sink := &blockedSink{open: make(chan struct{})}
+	sink := &blockedSink{first: make(chan Span, 1), open: make(chan struct{})}
 	defer close(sink.open)
 	var namespace atomic.Value
 	namespace.Store(limitedNamespace)
@@ -161,7 +164,10 @@ func TestRefusalDoesNotWaitForTheSink(t *testing.T) {
 	if _, c := dial(); c == nil {
 		t.Fatal("the refused connections of dev-a block dev-b")
 	}
-	if n := sink.writes.Load(); n > 1 {
+	if sp := chanSink(sink.first).next(t); sp.Reason != reasonNamespaceLimit || sp.Namespace != limitedNamespace {
+		t.Fatalf("span %+v", sp)
+	}
+	if n := sink.writes.Load(); n != 1 {
 		t.Fatalf("%d spans for 5 refused connections in one pause", n)
 	}
 }
@@ -285,6 +291,34 @@ func TestMaxLife(t *testing.T) {
 		host := net.JoinHostPort(testHost, port(t, big.URL))
 		_, _ = io.WriteString(c, "GET http://"+host+"/ HTTP/1.1\r\nHost: "+host+"\r\n\r\n")
 		check(t, sink, began)
+	})
+	t.Run("plain HTTP with a slow client in the limit", func(t *testing.T) {
+		const size = 8 << 20
+		big := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write(make([]byte, size))
+		}))
+		defer big.Close()
+		pu, sink := start(t, false, port(t, big.URL), nil, func(p *Proxy) { p.MaxLife = time.Minute })
+		c, err := net.Dial("tcp", pu.Host)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = c.Close() }()
+		host := net.JoinHostPort(testHost, port(t, big.URL))
+		_, _ = io.WriteString(c, "GET http://"+host+"/ HTTP/1.1\r\nHost: "+host+"\r\n\r\n")
+		// The client stops for more than the limit of the other cases, then it reads.
+		time.Sleep(2 * life)
+		resp, err := http.ReadResponse(bufio.NewReader(c), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = resp.Body.Close() }()
+		if n, err := io.Copy(io.Discard, resp.Body); err != nil || n != size {
+			t.Fatalf("got %d of %d bytes and the error %v", n, size, err)
+		}
+		if sp := sink.next(t); sp.Result != ResultOK || sp.BytesIn != size {
+			t.Fatalf("span %+v", sp)
+		}
 	})
 	t.Run("CONNECT", func(t *testing.T) {
 		pu, sink := start(t, false, port(t, tlsUp.URL), nil, maxLife)
