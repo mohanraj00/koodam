@@ -295,6 +295,20 @@ func (x *PodIndex) Identify(r *http.Request, sp *Span) error {
 	}
 }
 
+// Namespace gives the namespace of the pod with the IP. It is empty if no pod or more than one pod
+// has the IP. It is the NamespaceOf function of a Proxy.
+func (x *PodIndex) Namespace(ip string) string {
+	x.mu.RLock()
+	defer x.mu.RUnlock()
+	if len(x.byIP[ip]) != 1 {
+		return ""
+	}
+	for _, id := range x.byIP[ip] {
+		return id.namespace
+	}
+	return ""
+}
+
 // Watch fills the index from pod informers. For each named namespace, 1 informer watches all the
 // pods of the namespace, thus each change of a pod comes in 1 stream. These informers give the
 // Agent, Workspace and App identities. If namespaces is empty or has metav1.NamespaceAll, 2

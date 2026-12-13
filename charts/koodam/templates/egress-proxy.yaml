@@ -241,6 +241,8 @@ spec:
         - "--totals-listen=:{{ int $ep.totalsPort }}"
         - "--totals-user=system:serviceaccount:{{ .Release.Namespace }}:{{ include "koodam.serviceAccountName" . }}"
         - --totals-audience=koodam-egress-proxy
+        - "--max-life={{ $ep.maxLife }}"
+        - "--max-connections-per-namespace={{ int $ep.maxConnectionsPerNamespace }}"
         # Each replica counts only its own connections. For a run with an egress reservation, it
         # applies the egress byte cap of the run divided by the count of the replicas.
         - "--replicas={{ int $ep.replicas }}"
@@ -337,14 +339,22 @@ spec:
   - Egress
   ingress:
   # Only the Agent and Workspace pods can use the proxy, and the App pods if apps.enabled is true.
-  # The proxy also refuses a call from a pod that it cannot find in its pod watch.
+  # The proxy also refuses a call from a pod that it cannot find in its pod watch. If the pod watch
+  # has named namespaces, only the pods of these namespaces can connect.
   - from:
     {{- $clients := list "koodam.dev/agent" "koodam.dev/workspace" }}
     {{- if $.Values.apps.enabled }}
     {{- $clients = append $clients "koodam.dev/app" }}
     {{- end }}
     {{- range $label := $clients }}
-    - namespaceSelector: {}
+    - namespaceSelector:
+        {{- if $namespaces }}
+        matchExpressions:
+        - key: kubernetes.io/metadata.name
+          operator: In
+          values: {{ toJson $namespaces }}
+        {{- else }} {}
+        {{- end }}
       podSelector:
         matchExpressions:
         - key: {{ $label }}

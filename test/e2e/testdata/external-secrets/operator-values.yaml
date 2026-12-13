@@ -1,0 +1,21 @@
+# The values of the External Secrets Operator chart for one namespace. Give the namespace with
+# "--set scopedNamespace=<namespace>". The operator then has a Role in this namespace only.
+scopedRBAC: true
+processClusterExternalSecret: false
+processClusterStore: false
+processClusterPushSecret: false
+processClusterGenerator: false
+processPushSecret: false
+crds:
+  createClusterExternalSecret: false
+  createClusterSecretStore: false
+  createClusterPushSecret: false
+  createClusterGenerator: false
+  createPushSecret: false
+rbac:
+  serviceAccountTokenCreate: false
+# No admission webhook. The API server still checks the resources with the CRD schemas.
+webhook:
+  create: false
+certController:
+  create: false
