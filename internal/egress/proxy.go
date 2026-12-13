@@ -572,17 +572,18 @@ func headerText(s string) bool {
 func (p *Proxy) reverse(w http.ResponseWriter, r *http.Request, sp *Span, rt http.RoundTripper,
 	rewrite func(*httputil.ProxyRequest)) {
 	// The request body, the response body and the response writes each record the activity. If
-	// no byte moves for p.idle(), the call ends: the context stops the upstream, and the past
-	// deadlines stop a blocked read or write on the pod connection.
+	// no byte moves for p.idle(), or at the maximum life, the call ends: the context stops the
+	// upstream, and the past deadlines stop a blocked read or write on the pod connection.
 	var (
 		a     activity
 		fired atomic.Bool
 	)
-	ctx, cancel := context.WithCancel(r.Context())
+	call := r.Context()
+	ctx, cancel := context.WithCancel(call)
 	defer cancel()
 	rc := http.NewResponseController(w)
 	idle := p.idle()
-	stop := a.watch(idle, func() {
+	stop := a.watch(call, idle, func() {
 		fired.Store(true)
 		cancel()
 		now := time.Now()
@@ -624,6 +625,10 @@ func (p *Proxy) reverse(w http.ResponseWriter, r *http.Request, sp *Span, rt htt
 			// response. These deadlines put a limit on that work. After the response, the server
 			// removes the write deadline and sets a new read deadline for the next request.
 			d := time.Now().Add(idle)
+			if errors.Is(context.Cause(call), errMaxLife) {
+				// The life ended, but the handler stopped before fire. The connection closes now.
+				d = time.Now()
+			}
 			_ = rc.SetReadDeadline(d)
 			_ = rc.SetWriteDeadline(d)
 		}
@@ -778,7 +783,7 @@ func (c *recordConn) Write([]byte) (int, error) { return 0, net.ErrClosed }
 func pipe(client net.Conn, fromClient io.Reader, upstream net.Conn, idle time.Duration, conn *runConn) (in, out int64) {
 	// If no byte moves in the 2 directions for idle, close the 2 connections.
 	var a activity
-	defer a.watch(idle, func() {
+	defer a.watch(context.Background(), idle, func() {
 		_ = upstream.Close()
 		_ = client.Close()
 	})()

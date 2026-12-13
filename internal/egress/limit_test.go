@@ -18,6 +18,7 @@ package egress
 
 import (
 	"bufio"
+	"context"
 	"crypto/tls"
 	"io"
 	"net"
@@ -228,6 +229,27 @@ func TestMaxLife(t *testing.T) {
 		_, _ = io.Copy(io.Discard, c)
 		check(t, sink, began)
 	})
+	t.Run("plain HTTP with a client that does not read", func(t *testing.T) {
+		big := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			chunk := make([]byte, 1<<20)
+			for {
+				if _, err := w.Write(chunk); err != nil {
+					return
+				}
+			}
+		}))
+		defer big.Close()
+		pu, sink := start(t, false, port(t, big.URL), nil, maxLife)
+		began := time.Now()
+		c, err := net.Dial("tcp", pu.Host)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = c.Close() }()
+		host := net.JoinHostPort(testHost, port(t, big.URL))
+		_, _ = io.WriteString(c, "GET http://"+host+"/ HTTP/1.1\r\nHost: "+host+"\r\n\r\n")
+		check(t, sink, began)
+	})
 	t.Run("CONNECT", func(t *testing.T) {
 		pu, sink := start(t, false, port(t, tlsUp.URL), nil, maxLife)
 		began := time.Now()
@@ -382,7 +404,7 @@ func TestWatchStopWaitsForFire(t *testing.T) {
 	var a activity
 	started := make(chan struct{})
 	var done atomic.Bool
-	stop := a.watch(20*time.Millisecond, func() {
+	stop := a.watch(context.Background(), 20*time.Millisecond, func() {
 		close(started)
 		time.Sleep(100 * time.Millisecond)
 		done.Store(true)

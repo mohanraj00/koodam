@@ -17,6 +17,8 @@ limitations under the License.
 package egress
 
 import (
+	"context"
+	"errors"
 	"io"
 	"sync"
 	"sync/atomic"
@@ -28,10 +30,10 @@ type activity struct{ last atomic.Int64 }
 
 func (a *activity) touch() { a.last.Store(time.Now().UnixNano()) }
 
-// watch calls fire once if no byte moves for idle. A blocked write also stops the reads, thus it
-// ends the same way. The returned function stops the watch. When it returns, fire does not run,
-// or it is complete.
-func (a *activity) watch(idle time.Duration, fire func()) (stop func()) {
+// watch calls fire once if no byte moves for idle, or if ctx ends at the maximum life of the call.
+// A blocked write also stops the reads, thus it ends the same way. The returned function stops the
+// watch. When it returns, fire does not run, or it is complete.
+func (a *activity) watch(ctx context.Context, idle time.Duration, fire func()) (stop func()) {
 	a.touch()
 	done := make(chan struct{})
 	finished := make(chan struct{})
@@ -39,10 +41,17 @@ func (a *activity) watch(idle time.Duration, fire func()) (stop func()) {
 		defer close(finished)
 		t := time.NewTicker(idle / 4)
 		defer t.Stop()
+		ended := ctx.Done()
 		for {
 			select {
 			case <-done:
 				return
+			case <-ended:
+				if errors.Is(context.Cause(ctx), errMaxLife) {
+					fire()
+					return
+				}
+				ended = nil
 			case now := <-t.C:
 				if now.Sub(time.Unix(0, a.last.Load())) >= idle {
 					fire()
