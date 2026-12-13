@@ -121,6 +121,8 @@ func run() error {
 	syncTimeout := flag.Duration("sync-timeout", 2*time.Minute, "the time limit of the first pod cache sync")
 	policyTest := flag.String("policy-test-address", "",
 		"the address that accepts and closes each connection, for the start guard of the gate pods. Empty is off")
+	forbiddenTest := flag.String("forbidden-test-address", "", "the address that accepts and closes each "+
+		"connection, and that the policy of each guarded pod forbids. Empty is off")
 	dnsListen := flag.String("dns-listen", ":5353", "the UDP and TCP address of the DNS responder")
 	answerIP := flag.String("answer-ip", "",
 		"the IPv4 address in the DNS answers. If it is empty, the DNS responder is off")
@@ -203,10 +205,11 @@ func run() error {
 			stop()
 		}
 	}()
-	// The probe port, which the policy of a pod forbids, closes after this port.
-	if _, err := servePolicyTest(ctx, *policyTest); err != nil {
+	closeTests, err := servePolicyTests(ctx, *policyTest, *forbiddenTest)
+	if err != nil {
 		return err
 	}
+	defer closeTests()
 
 	cfg, err := ctrl.GetConfig()
 	if err != nil {
@@ -395,19 +398,37 @@ func parseGateway(v string) (*url.URL, error) {
 	return u, nil
 }
 
-// servePolicyTest listens on addr for the start guard of the gate pods. It accepts each connection and
-// closes it immediately, with no read and no answer. Thus the code of a user cannot hold a connection
-// open, and it cannot fill the queue of the port for the other pods. The port closes when ctx ends.
-// An empty addr gives no listener.
-func servePolicyTest(ctx context.Context, addr string) (net.Listener, error) {
-	if addr == "" {
-		return nil, nil
+// servePolicyTests opens the two test ports of the start guard. The guard starts the pod when the
+// permitted port answers and the forbidden port does not. Thus the forbidden port opens first, and it
+// stays open until the caller closes it, after each port that a policy permits. The permitted port
+// closes when ctx ends. An empty address gives no port.
+func servePolicyTests(ctx context.Context, permitted, forbidden string) (func(), error) {
+	done := func() {}
+	if forbidden != "" {
+		ln, err := servePolicyTest(forbidden)
+		if err != nil {
+			return nil, err
+		}
+		done = func() { _ = ln.Close() }
 	}
+	if permitted != "" {
+		ln, err := servePolicyTest(permitted)
+		if err != nil {
+			done()
+			return nil, err
+		}
+		context.AfterFunc(ctx, func() { _ = ln.Close() })
+	}
+	return done, nil
+}
+
+// servePolicyTest listens on addr. It accepts each connection and closes it immediately, with no read
+// and no answer. Thus a pod cannot hold a connection open, and it cannot use the memory of the proxy.
+func servePolicyTest(addr string) (net.Listener, error) {
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
 		return nil, fmt.Errorf("the policy test port: %w", err)
 	}
-	context.AfterFunc(ctx, func() { _ = ln.Close() })
 	go func() {
 		for {
 			c, err := ln.Accept()

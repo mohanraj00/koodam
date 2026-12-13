@@ -104,7 +104,7 @@ func TestStartGuardOfTheWorkspace(t *testing.T) {
 	firstIsGuard(t, &sts.Spec.Template.Spec)
 }
 
-// The guard needs a policy that forbids the health port. With no such policy, it never ends.
+// The guard needs a policy that forbids the test port. With no such policy, it never ends.
 func TestStartGuardNeedsThePolicy(t *testing.T) {
 	noProxy, noImage, noLabels := guardedEgress(), guardedEgress(), guardedEgress()
 	noProxy.IP, noImage.Guard.Image, noLabels.PodLabels = "", "", nil

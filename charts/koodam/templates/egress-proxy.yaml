@@ -3,8 +3,8 @@
 {{- if or (not $ep.httpPorts) (not $ep.connectPorts) }}
 {{- fail "egressProxy.httpPorts and egressProxy.connectPorts must have items." }}
 {{- end }}
-{{- if or (has (int $ep.port) (list 8081 8083)) (has (int $ep.totalsPort) (list 8081 8083)) }}
-{{- fail "egressProxy.port and egressProxy.totalsPort must not be 8081 or 8083. The proxy uses these ports for its health answer and for the start guard." }}
+{{- if or (has (int $ep.port) (list 8081 8083 8084)) (has (int $ep.totalsPort) (list 8081 8083 8084)) }}
+{{- fail "egressProxy.port and egressProxy.totalsPort must not be 8081, 8083 or 8084. The proxy uses these ports for the start guard and for its health answer." }}
 {{- end }}
 {{- $name := printf "%s-egress-proxy" (include "koodam.fullname" .) -}}
 {{- $np := dig "networkPolicy" dict (.Values.workspace | default dict) | default dict -}}
@@ -224,13 +224,14 @@ spec:
     port: 80
     targetPort: http
   # The start guard of the App, Agent and Workspace pods tests this port. The policy of these pods
-  # forbids it. The answer of the port says only that the proxy is alive or ready.
-  - name: health
+  # forbids it. It accepts and closes each connection. The number permits a proxy pod of an older
+  # release during an upgrade: its port 8081 has a different name.
+  - name: policy-forbid
     protocol: TCP
     port: 8081
-    targetPort: health
+    targetPort: 8081
   # The start guard of the gate pods tests the two ports. The policy of a gate pod permits only
-  # this one. It accepts and closes each connection.
+  # this one. It also accepts and closes each connection.
   - name: policy-test
     protocol: TCP
     port: 8083
@@ -271,7 +272,9 @@ spec:
         - /egress-proxy
         args:
         - "--listen=:{{ $ep.port }}"
-        - --probe-address=:8081
+        # Only the kubelet uses the probe port. The Service does not have it.
+        - --probe-address=:8084
+        - --forbidden-test-address=:8081
         - --policy-test-address=:8083
         - "--gateway-url={{ include "koodam.gatewayUrl" . }}"
         - "--http-ports={{ join "," $ep.httpPorts }}"
@@ -323,8 +326,11 @@ spec:
         - containerPort: 8080
           name: http
           protocol: TCP
-        - containerPort: 8081
+        - containerPort: 8084
           name: health
+          protocol: TCP
+        - containerPort: 8081
+          name: policy-forbid
           protocol: TCP
         - containerPort: 8083
           name: policy-test
@@ -418,8 +424,12 @@ spec:
       port: 8443
     - protocol: TCP
       port: 8080
-  # The kubelet probes. Some network plugins apply the policy to the traffic from the node.
+  # The kubelet probes, and the two ports of the start guard. Some network plugins apply the policy to
+  # the traffic from the node. The ports of the guard must have no source rule: only the policy of the
+  # pod can block its test.
   - ports:
+    - protocol: TCP
+      port: 8084
     - protocol: TCP
       port: 8081
     - protocol: TCP

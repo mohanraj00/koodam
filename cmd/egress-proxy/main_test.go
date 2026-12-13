@@ -74,41 +74,72 @@ func TestProbes(t *testing.T) {
 	}
 }
 
-// A pod cannot hold a connection to the policy test port, so it cannot stop the test of a different pod.
-func TestPolicyTestPortClosesEachConnection(t *testing.T) {
+// A pod cannot hold a connection to a test port, so it cannot stop the test of a different pod and
+// cannot use the memory of the proxy. While the proxy stops, the forbidden port stays open after the
+// permitted port closes. If it closed first, a guard could end with no active policy.
+func TestPolicyTestPortsCloseEachConnection(t *testing.T) {
+	free := func() string {
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = ln.Close() }()
+		return ln.Addr().String()
+	}
+	permitted, forbidden := free(), free()
 	ctx, stop := context.WithCancel(context.Background())
 	defer stop()
-	ln, err := servePolicyTest(ctx, "127.0.0.1:0")
+	closeTests, err := servePolicyTests(ctx, permitted, forbidden)
 	if err != nil {
 		t.Fatal(err)
 	}
-	addr := ln.Addr().String()
-	for range 200 {
+	defer closeTests()
+	for _, addr := range []string{permitted, forbidden} {
+		for range 200 {
+			c, err := net.DialTimeout("tcp", addr, time.Second)
+			if err != nil {
+				t.Fatalf("the port does not accept a connection: %v", err)
+			}
+			defer func() { _ = c.Close() }()
+			_ = c.SetReadDeadline(time.Now().Add(5 * time.Second))
+			if n, err := c.Read(make([]byte, 1)); n != 0 || errors.Is(err, os.ErrDeadlineExceeded) {
+				t.Fatalf("the port sent %d bytes or did not close the connection: %v", n, err)
+			}
+		}
+	}
+	open := func(addr string) bool {
 		c, err := net.DialTimeout("tcp", addr, time.Second)
 		if err != nil {
-			t.Fatalf("the port does not accept a connection: %v", err)
-		}
-		defer func() { _ = c.Close() }()
-		_ = c.SetReadDeadline(time.Now().Add(5 * time.Second))
-		if n, err := c.Read(make([]byte, 1)); n != 0 || errors.Is(err, os.ErrDeadlineExceeded) {
-			t.Fatalf("the port sent %d bytes or did not close the connection: %v", n, err)
-		}
-	}
-	stop()
-	closed := false
-	for range 100 {
-		c, err := net.DialTimeout("tcp", addr, time.Second)
-		if closed = err != nil; closed {
-			break
+			return false
 		}
 		_ = c.Close()
-		time.Sleep(20 * time.Millisecond)
+		return true
 	}
-	if !closed {
-		t.Error("the port accepts a connection after the stop")
+	closes := func(addr string) bool {
+		for range 100 {
+			if !open(addr) {
+				return true
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		return false
 	}
-	if _, err := servePolicyTest(context.Background(), "127.0.0.1:99999"); err == nil {
-		t.Error("a wrong address gives no error")
+	stop()
+	if !closes(permitted) {
+		t.Error("the permitted port accepts a connection after the stop")
+	}
+	if !open(forbidden) {
+		t.Error("the forbidden port closes before the caller closes it")
+	}
+	closeTests()
+	if !closes(forbidden) {
+		t.Error("the forbidden port accepts a connection after the close")
+	}
+	const wrong = "127.0.0.1:99999"
+	for _, a := range [][2]string{{wrong, ""}, {"", wrong}} {
+		if _, err := servePolicyTests(context.Background(), a[0], a[1]); err == nil {
+			t.Errorf("the addresses %q give no error", a)
+		}
 	}
 }
 

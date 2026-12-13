@@ -46,7 +46,7 @@ const (
 )
 
 // ErrOpen is the result if the policy is not active at OpenLimit.
-var ErrOpen = errors.New("the NetworkPolicy of this pod does not block the health port of the egress proxy. " +
+var ErrOpen = errors.New("the NetworkPolicy of this pod does not block the test port of the egress proxy. " +
 	"Possible causes: the network plugin does not enforce NetworkPolicy, extraEgress or a different NetworkPolicy " +
 	"permits this port, or the plugin uses the policy of a different pod, for example of an ended pod that had the " +
 	"same IP address. If no policy is intended, set egressProxy.startGuard.enabled to false in the chart")

@@ -130,7 +130,7 @@ func TestEgressProxy(t *testing.T) {
 		t.Fatalf("got the command %q", c.Command)
 	}
 	if c.LivenessProbe.HTTPGet.Path != "/healthz" || c.ReadinessProbe.HTTPGet.Path != "/readyz" ||
-		!slices.Contains(c.Args, "--probe-address=:8081") {
+		!slices.Contains(c.Args, "--probe-address=:8084") {
 		t.Fatalf("the probes do not agree with the probe address: %q", c.Args)
 	}
 	for _, want := range []string{"--listen=:3128", "--gateway-url=http://koodam-litellm.koodam-system.svc:4000",
@@ -173,14 +173,15 @@ func TestEgressProxyPorts(t *testing.T) {
 		ports = append(ports, fmt.Sprintf("%s/%d->%s", sp.Protocol, sp.Port, sp.TargetPort.String()))
 	}
 	if !slices.Equal(ports, []string{"TCP/3128->proxy", "UDP/53->dns", "TCP/53->dns-tcp",
-		"TCP/443->tls", "TCP/80->http", "TCP/8081->health", "TCP/8083->policy-test"}) {
+		"TCP/443->tls", "TCP/80->http", "TCP/8081->8081", "TCP/8083->policy-test"}) {
 		t.Fatalf("got the Service ports %q", ports)
 	}
 	c := deps[0].Spec.Template.Spec.Containers[0]
 	// Each Service target port is a container port with the same protocol.
 	for _, sp := range svcs[0].Spec.Ports {
 		if !slices.ContainsFunc(c.Ports, func(cp corev1.ContainerPort) bool {
-			return cp.Name == sp.TargetPort.String() && cp.Protocol == sp.Protocol
+			return cp.Protocol == sp.Protocol && (cp.Name == sp.TargetPort.String() ||
+				int(cp.ContainerPort) == sp.TargetPort.IntValue())
 		}) {
 			t.Errorf("the container has no %s port %q", sp.Protocol, sp.TargetPort.String())
 		}
@@ -193,9 +194,10 @@ func TestEgressProxyNetworkPolicy(t *testing.T) {
 		t.Fatalf("got %d NetworkPolicies, want the proxy policy only", len(nps))
 	}
 	ing := nps[0].Spec.Ingress
-	if len(ing) != 3 || len(ing[1].From) != 0 || len(ing[1].Ports) != 2 ||
-		ing[1].Ports[0].Port.IntValue() != 8081 || ing[1].Ports[1].Port.IntValue() != 8083 {
-		t.Fatalf("got the ingress rules %+v, want the pod ports, the two probe ports and the totals port", ing)
+	if len(ing) != 3 || len(ing[1].From) != 0 || len(ing[1].Ports) != 3 ||
+		ing[1].Ports[0].Port.IntValue() != 8084 || ing[1].Ports[1].Port.IntValue() != 8081 ||
+		ing[1].Ports[2].Port.IntValue() != 8083 {
+		t.Fatalf("got the ingress rules %+v, want the pod ports, the probe port, the two test ports and the totals port", ing)
 	}
 	// Only the controller pods of the release namespace get the totals port.
 	totals := ing[2]
@@ -476,7 +478,7 @@ func guardArgs(t *testing.T, values string) []string {
 }
 
 // TestStartGuard checks the flags of the start guard, and the two ports that it tests: the pod
-// policy permits the proxy port and forbids the health port of the proxy Service.
+// policy permits the proxy port and forbids the test port of the proxy Service.
 func TestStartGuard(t *testing.T) {
 	const policed = proxyValues + "\nworkspace:\n  networkPolicy:\n    namespaces: [team-a, team-b]\n"
 	off := strings.Replace(policed, "egressProxy:\n", "egressProxy:\n  startGuard: {enabled: false}\n", 1)
@@ -501,7 +503,7 @@ func TestStartGuard(t *testing.T) {
 	for _, p := range decode[corev1.Service](t, out, "Service", proxyName)[0].Spec.Ports {
 		ports[p.Port] = p.TargetPort.String()
 	}
-	if ports[3128] != "proxy" || ports[8081] != "health" {
+	if ports[3128] != "proxy" || ports[8081] != "8081" || ports[8084] != "" {
 		t.Errorf("got the Service ports %v", ports)
 	}
 	for _, name := range []string{"workspace", "agent"} {
@@ -523,7 +525,7 @@ func TestStartGuard(t *testing.T) {
 }
 
 // TestStartGuardRefusesOpenEgress checks that the chart refuses a rule that lets each pod reach the
-// health port, and accepts the rules that do not.
+// test port, and accepts the rules that do not.
 func TestStartGuardRefusesOpenEgress(t *testing.T) {
 	values := func(rule, guard string) string {
 		return strings.Replace(proxyValues, "egressProxy:\n", "egressProxy:\n  startGuard: {enabled: "+guard+"}\n", 1) +

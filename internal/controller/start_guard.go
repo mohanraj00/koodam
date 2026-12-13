@@ -41,10 +41,10 @@ import (
 const (
 	// startGuardContainer is the first init container of a pod with a policy of Koodam.
 	startGuardContainer = "koodam-start-guard"
-	// egressHealthPort is the health port of the proxy pods and of the proxy Service. The proxy
-	// accepts it from each source, and the policy of the App, Agent and Workspace pods forbids it.
+	// egressForbiddenPort is a test port of the proxy pods and of the proxy Service. The proxy accepts
+	// and closes each connection, and the policy of each pod with a guard forbids the port.
 	// It must match charts/koodam/templates/egress-proxy.yaml.
-	egressHealthPort = 8081
+	egressForbiddenPort = 8081
 	// egressTestPort is the port of the proxy that accepts and closes each connection, for the gate pods. The
 	// policy of a gate pod permits it. The gate pod has no path to the other ports of the proxy,
 	// and the two ports of the test must be on the same pod: if the proxy is not available, then
@@ -99,7 +99,7 @@ func (e EgressProxy) addStartGuard(pod *corev1.PodSpec, on bool, permitted int) 
 	addr := func(port int) string { return net.JoinHostPort(e.IP, strconv.Itoa(port)) }
 	pod.InitContainers = append([]corev1.Container{{
 		Name: startGuardContainer, Image: e.Guard.Image,
-		Command: []string{"/start-guard", "--permitted=" + addr(permitted), "--forbidden=" + addr(egressHealthPort)},
+		Command: []string{"/start-guard", "--permitted=" + addr(permitted), "--forbidden=" + addr(egressForbiddenPort)},
 		Resources: corev1.ResourceRequirements{Requests: corev1.ResourceList{
 			corev1.ResourceCPU: resource.MustParse("10m"), corev1.ResourceMemory: resource.MustParse("16Mi")}},
 		SecurityContext: helperSecurityContext(),

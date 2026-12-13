@@ -25,7 +25,7 @@ import (
 	"time"
 )
 
-const proxyAddr, healthAddr = "10.0.0.1:3128", "10.0.0.1:8081"
+const proxyAddr, testAddr = "10.0.0.1:3128", "10.0.0.1:8081"
 
 // run runs the guard with a clock of the test. state gives the result of the two connections at a
 // time after the start: proxy is true if the proxy port answers, and open is true if the health
@@ -41,19 +41,19 @@ func run(t *testing.T, limit time.Duration, state func(time.Duration) (proxy, op
 		defer cancel()
 		connect := func(ctx context.Context, addr string) error {
 			proxy, open := state(time.Since(start))
-			if (addr == proxyAddr && proxy) || (addr == healthAddr && open) {
+			if (addr == proxyAddr && proxy) || (addr == testAddr && open) {
 				return nil
 			}
 			<-ctx.Done()
 			return ctx.Err()
 		}
-		err = Wait(ctx, Config{Permitted: proxyAddr, Forbidden: healthAddr, Connect: connect, Log: &out})
+		err = Wait(ctx, Config{Permitted: proxyAddr, Forbidden: testAddr, Connect: connect, Log: &out})
 		took = time.Since(start)
 	})
 	return took, out.String(), err
 }
 
-// The container ends only after the policy blocks the health port for the full quiet time.
+// The container ends only after the policy blocks the test port for the full quiet time.
 func TestWaitEndsAfterThePolicyIsActive(t *testing.T) {
 	for _, active := range []time.Duration{0, 300 * time.Millisecond, 5 * time.Second, 40 * time.Second} {
 		took, _, err := run(t, time.Minute, func(at time.Duration) (bool, bool) { return true, at < active })
@@ -75,7 +75,7 @@ func TestWaitStartsTheQuietTimeAgain(t *testing.T) {
 	}
 }
 
-// A blocked health port shows nothing while the proxy port is also not reachable.
+// A blocked test port shows nothing while the proxy port is also not reachable.
 func TestWaitForTheProxy(t *testing.T) {
 	const up = 10 * time.Minute
 	took, out, err := run(t, time.Hour, func(at time.Duration) (bool, bool) { return at >= up, false })
@@ -87,7 +87,7 @@ func TestWaitForTheProxy(t *testing.T) {
 	}
 }
 
-// With no policy that blocks the health port, the guard ends with an error that names the causes.
+// With no policy that blocks the test port, the guard ends with an error that names the causes.
 func TestWaitWithNoActivePolicy(t *testing.T) {
 	took, _, err := run(t, time.Hour, func(time.Duration) (bool, bool) { return true, true })
 	if !errors.Is(err, ErrOpen) || took < OpenLimit || took > OpenLimit+2*time.Second {
@@ -109,7 +109,7 @@ func TestOpenLimitNeedsTheProxy(t *testing.T) {
 	}
 }
 
-// An answer of the health port shows that the proxy is alive. If the proxy port does not answer at
+// An answer of the test port shows that the proxy is alive. If the proxy port does not answer at
 // the same time, then the pod has a wrong policy, and the proxy is not the cause.
 func TestOpenLimitWithABlockedProxyPort(t *testing.T) {
 	took, out, err := run(t, time.Hour, func(time.Duration) (bool, bool) { return false, true })
@@ -118,7 +118,7 @@ func TestOpenLimitWithABlockedProxyPort(t *testing.T) {
 	}
 }
 
-// Only the time in which the health port answers counts for the limit. A proxy port that answers with
+// Only the time in which the test port answers counts for the limit. A proxy port that answers with
 // breaks is not a sign of an open policy.
 func TestOpenLimitCountsOnlyAnOpenPort(t *testing.T) {
 	_, out, err := run(t, 10*time.Minute, func(at time.Duration) (bool, bool) { return at%(2*time.Second) < time.Second, false })
