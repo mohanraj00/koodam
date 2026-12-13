@@ -20,7 +20,7 @@ You make these Secrets, so an external source can own their values:
 | The upstream provider keys, `gateway.bundled.litellm.extraEnvFromSecrets` | The bundled LiteLLM | Restart LiteLLM: `kubectl rollout restart deployment/<fullname>-litellm`. |
 | The gateway master key, `gateway.masterKeySecret` | The controller and the bundled LiteLLM, each one at its start | Do not rotate it with these steps. The test does not examine a change of the master key. |
 | The database password of the bundled gateway, `gateway.bundled.postgres.passwordSecret` | LiteLLM and the bundled PostgreSQL | Do not rotate it with these steps. A new value in the Secret does not change the password in the database. |
-| The signing key of the model files, `modelFiles.signingKeySecret` | The model file server | Give the new public key to the clients first. |
+| The signing key of the model files, `modelFiles.signingKeySecret` | The model file server, at its start | Give the new public key to each client, but do not use it yet. Then restart the server: `kubectl rollout restart deployment/<fullname>-model-files`. When no old pod runs, change each client to the new key. A client refuses each manifest that a different key signed ([downloadable model files](gateway.md#downloadable-model-files)). |
 | The certificate of the conversion webhook, `conversion.tls.existingSecret` | The conversion webhook | The CA is also in `conversion.tls.caBundle`. cert-manager is the better owner of this Secret. |
 
 Koodam makes these Secrets itself. Do not give them an external source:
