@@ -2,11 +2,49 @@
 
 This page has the upgrade steps of each release. The newest release is first.
 
-## Upgrade to the next release
+## Upgrade to v0.8.0
 
-This section applies only if `apps.claimCheck.issuer` is set. An install with no issuer has no new object and no step.
+v0.8.0 is a minor release. The API stays `v1beta1`. No CRD changes, so you do not run `hack/migrate-storage.sh` again. If you upgrade from a release before v0.7.4, first do the steps of [Upgrade to v0.7.4](#upgrade-to-v074).
+
+Run `helm upgrade` with the chart version `0.8.0`. Read the items below before the upgrade.
+
+### The network access to the bundled gateway
+
+This item applies if `gateway.mode` is `bundled`. The gateway and its database get a NetworkPolicy each. After the upgrade, only the parts of Koodam can connect to the gateway. A call from a different client gets no answer.
+
+1. Find each different client of the gateway in the cluster, for example a tool of your team or a metrics server.
+2. Name each client in `gateway.bundled.networkPolicy.extraFrom` before the upgrade ([gateway.md](gateway.md#the-network-access-to-the-bundled-gateway)).
+3. If you run a spend API in the namespace of the release, give its pods the label `app.kubernetes.io/component: spend-api`.
+
+### The limits of the egress proxy
+
+This item applies if `egressProxy.enabled` is `true`. The pods of one namespace can have 256 open connections together, for each listener of a proxy pod. The proxy closes a tunnel after 24 hours. Set `egressProxy.maxConnectionsPerNamespace` and `egressProxy.maxLife` if your workloads need other values ([traced-egress.md](traced-egress.md#the-connection-limits)).
+
+If `workspace.networkPolicy.namespaces` has namespaces, only the pods of these namespaces can connect to the proxy.
+
+### The start guard
+
+This item applies if `egressProxy.enabled` is `true`. The containers of each App, Agent, Workspace and evidence gate pod now start only after the NetworkPolicy of the pod is active ([traced-egress.md](traced-egress.md#the-start-guard)).
+
+1. Make sure that the network plugin of the cluster enforces NetworkPolicy. If it does not, these pods do not start after the upgrade, and the condition `StartGuard` has the reason `PolicyNotActive`. To keep such an install, set `egressProxy.startGuard.enabled` to `false`.
+2. Examine `workspace.networkPolicy.extraEgress` and your own policies that select these pods. No rule can permit TCP port 8081 of the proxy pods. The chart refuses a rule that permits this port to each address.
+3. Make sure that `egressProxy.port` and `egressProxy.totalsPort` are not `8081`, `8083` or `8084`. The proxy uses these ports, and the chart refuses them.
+4. If you have your own NetworkPolicy on the namespace of the proxy, permit TCP ports 8081 and 8083 to the proxy pods. The kubelet probes now use the port 8084. If your network plugin applies the policy to the traffic from the node, permit this port also. If port 8083 is blocked, no evidence gate starts. If port 8081 is blocked, the guard ends with no test.
+5. Make sure that the App and evidence gate pods can pull the image of the controller. If the image needs a pull secret, refer to [the start guard](traced-egress.md#the-start-guard).
+6. Make sure that no `podTemplate` has a container with the name `koodam-start-guard`.
+7. Add 2 to 3 seconds to a short `deadlineSeconds` of an Agent or of an evidence gate.
+
+Each App pod and each Workspace pod starts again one time after the upgrade, also a Workspace with its own `spec.image`. An evidence gate that runs during the upgrade starts again, also if its Job ended and the controller did not read the report.
+
+After a rollback to an older release, the pods have no guard. A condition `StartGuard` from before the rollback stays, and you can ignore it. If the pod of a Workspace waits for the guard at that time, delete the pod.
+
+### The Workspace restart of v0.8.0
+
+The default Workspace image and the harness installer image change to the images of v0.8.0. Thus each running Workspace pod with no `spec.image` or with a harness starts again one time after the upgrade. The home PVC stays. Close the open SSH sessions before the upgrade.
 
 ### The claim check runs in a separate pod
+
+This item applies if `apps.claimCheck.issuer` is set. An install with no issuer has no check pods.
 
 Before this change, the claim check is the container `koodam-claim` in each AppVersion pod. After it, each AppVersion has a separate Deployment of the check in a namespace that only the operator controls, the check namespace. The route sends each request to the check, and the check sends each permitted request to the Service of the version.
 
@@ -28,11 +66,11 @@ The controller changes each version in this order:
 
 While a version waits in step 1, its condition `Provisioned` has the reason `ClaimCheckNotReady` and its condition `ClaimCheck` has the reason `OldPath`. The old path serves only if the version has `ClaimCheck=True` before the upgrade. A different version gets no request until its check pods can serve. The versions of one namespace can have a maximum of 100 check pods together ([apps.md](apps.md#the-signed-claim-check)). A version that does not fit has the reason `ClaimCheckFull` and stays on its old path. The old Secret `kd-<version>-tenant-token` and the old ConfigMap `kd-<version>-tenants` stay in the App namespace until you delete the AppVersion. The controller does not use them. The old seed signs no valid token after the change, because the status of the version has the new public key.
 
-Plan for a short outage of each App between step 2 and the change of the route. A request in this time fails. It never gets to the App with no check. A tenant token from before the change is not valid after it, so the App must use the token of a new request for its next model call.
+Plan for a short outage of each App between step 2 and the change of the route. In 4 upgrades of a test App with 2 replicas, it was from 1.3 s to 2.3 s ([results](results/upgrade-v0.7.4-claim-check.json)). A request in this time fails. In the test, the route sent no request to the App with no check. A tenant token from before the change is not valid after it, so the App must use the token of a new request for its next model call.
 
-### The downgrade of the claim check
+### Downgrade to v0.7.4
 
-Run `helm rollback`. The chart removes the check namespace with all its objects, and the controller of the old release puts the check container in the AppVersion pods again. Requests fail until the route has the old Service again. The old release has the limit of [#332](https://github.com/mohanraj00/koodam/issues/332): a container of the App can bind the check port while the check container starts again.
+Run `helm rollback`. Plan for a longer outage than in the upgrade: in 4 tests, it was from 27.2 s to 28.4 s ([results](results/upgrade-v0.7.4-claim-check.json)). The chart removes the check namespace with all its objects, and the controller of the old release puts the check container in the AppVersion pods again. Requests fail until the route has the old Service again. The old release has the limit of [#332](https://github.com/mohanraj00/koodam/issues/332): a container of the App can bind the check port while the check container starts again.
 
 ## Upgrade to v0.7.4
 

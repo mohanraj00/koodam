@@ -4,13 +4,40 @@ This file records the changes for each Koodam version. The newest version is fir
 
 ## Unreleased
 
+## v0.8.0 (2026-12-13)
+
+v0.8.0 is a minor release. The API stays `v1beta1`, and `v1alpha1` is served and deprecated. No CRD changes. [Upgrade notes for v0.8.0](#upgrade-notes-for-v080) lists the changes that need a step, and [docs/upgrade.md](docs/upgrade.md#upgrade-to-v080) has the steps.
+
+### Upgrade notes for v0.8.0
+
+- **The network access to the bundled gateway.** Only the parts of Koodam can connect to the bundled gateway. If a different client in your cluster calls it, name the client in `gateway.bundled.networkPolicy.extraFrom` before the upgrade ([docs/upgrade.md](docs/upgrade.md#the-network-access-to-the-bundled-gateway)).
+- **The claim check runs in its own pods.** This change applies if `apps.claimCheck.issuer` is set. Each App has a short outage at the upgrade, and a longer one at a downgrade. A program that reads the App ingress spans must read the log of the check pods ([docs/upgrade.md](docs/upgrade.md#the-claim-check-runs-in-a-separate-pod)).
+- **The start guard.** With the egress proxy, the containers of an App, Agent, Workspace or evidence gate pod start only after the NetworkPolicy of the pod is active. These pods do not start on a cluster whose network plugin does not enforce NetworkPolicy, unless you set `egressProxy.startGuard.enabled` to `false`. Each App and Workspace pod starts again one time ([docs/upgrade.md](docs/upgrade.md#the-start-guard)).
+- **The limits of the egress proxy.** A namespace can have 256 open connections for each listener of a proxy pod, and a tunnel has a maximum life of 24 hours ([docs/upgrade.md](docs/upgrade.md#the-limits-of-the-egress-proxy)).
+- **Workspace restart.** Each running Workspace pod with no `spec.image` or with a harness starts again one time after the upgrade. The home PVC stays ([docs/upgrade.md](docs/upgrade.md#the-workspace-restart-of-v080)).
+
 ### Apps
 
-- The claim check can send the permitted requests to a different host than the loopback address, and it keeps more idle connections to the App. It is the first part of the claim check in a separate pod. [docs/upgrade.md](docs/upgrade.md#the-claim-check-runs-in-a-separate-pod) has the upgrade path ([#492](https://github.com/mohanraj00/koodam/issues/492)).
+- The signed claim check runs in its own pods, in a namespace that only the operator controls. If the check is down, each request fails, and no container of the App can receive it. The App ingress spans are in the log of the check pods ([docs/apps.md](docs/apps.md#the-signed-claim-check), [#492](https://github.com/mohanraj00/koodam/issues/492), [#332](https://github.com/mohanraj00/koodam/issues/332)).
+- The claim check can give the `app` container more claims of the token, for example the roles of the caller. `apps.claimCheck.claimHeaders` names each claim and its header, with the prefix `Koodam-Claim-`. The default is an empty list ([docs/apps.md](docs/apps.md#selected-claims), [#655](https://github.com/mohanraj00/koodam/issues/655)).
+
+### Gateway
+
+- The bundled gateway and its database get a NetworkPolicy each. Only the controller, the egress proxy and a spend API in the release namespace can connect to the gateway, and only the gateway can connect to the database. With no egress proxy, the Agent, Workspace and App pods can also connect to the gateway. A spend API needs the label `app.kubernetes.io/component: spend-api` ([docs/gateway.md](docs/gateway.md#the-network-access-to-the-bundled-gateway), [#558](https://github.com/mohanraj00/koodam/issues/558)).
+
+### Egress proxy
+
+- The containers of a user start after the network policy is active. The first init container of each App, Agent, Workspace and evidence gate pod waits for the policy. The condition `StartGuard` gives the reason if a pod does not start. Each pod start takes 2 to 3 seconds more. `egressProxy.startGuard.enabled` turns it off. The results and the limits are in the same page ([docs/traced-egress.md](docs/traced-egress.md#the-start-guard), [#693](https://github.com/mohanraj00/koodam/issues/693)).
+- The egress proxy limits the open connections for each namespace, and a tunnel has a maximum life. `egressProxy.maxConnectionsPerNamespace` is 256 by default, for each listener of a proxy pod. `egressProxy.maxLife` is 24 hours by default. The proxy closes the connection after each refusal. If `workspace.networkPolicy.namespaces` has namespaces, the NetworkPolicy of the proxy admits only the pods of these namespaces ([docs/traced-egress.md](docs/traced-egress.md#the-connection-limits), [#554](https://github.com/mohanraj00/koodam/issues/554)).
 
 ### Docs
 
+- The page [docs/external-secrets.md](docs/external-secrets.md) has the steps to keep the values of an App in an external secret manager, with External Secrets Operator: the first sync, a rotation and a source that does not answer. A kind test does the steps ([#658](https://github.com/mohanraj00/koodam/issues/658)).
 - `SECURITY.md` names the current supported version and the current API. `make test-tools` fails if they do not agree with the release ([#663](https://github.com/mohanraj00/koodam/issues/663)).
+
+### Build
+
+- The Go toolchain is go1.26.12, and `golang.org/x/net` is v0.64.0 ([#675](https://github.com/mohanraj00/koodam/pull/675)).
 
 ## v0.7.4 (2026-12-08)
 

@@ -1,6 +1,6 @@
 # Apps
 
-Release: v0.7.4.
+Release: v0.8.0.
 
 An `App` is an application that serves clients. Each `AppVersion` of the App is a Deployment and a Service, with its own gateway key. The API is `v1beta1`, and the App parts are off by default.
 
@@ -347,6 +347,8 @@ With the egress proxy of the chart, name each namespace of the Apps in `workspac
 With the egress proxy, each AppVersion gets a NetworkPolicy and the condition `TracedEgress` is `True`. The policy permits egress to the proxy. It permits no ingress by default. Set `apps.ingressNamespaces` to the namespace of the Gateway data plane. Pods of that namespace can then send traffic to the ports of the `app` container.
 
 Set `apps.apiServerEgress` to egress rules for the API server endpoint addresses to permit Kubernetes API calls from an App pod. This value needs `egressProxy.enabled` and `apps.sharedResources`. The chart gives the rules to the manager with `--app-api-server-egress` and permits `template.rules` in its watched namespaces. The manager adds the egress rules only to versions with `template.rules`. For such a version, the condition `TracedEgress` is `True` with the reason `ProxyAndAPIServer`, because the calls to the API server have no span. Each rule needs a port, and each peer must be an `ipBlock` with one address (`/32` or `/128`). The manager refuses other rules. From v0.7.0, the manager also refuses a peer with a loopback, link-local, unspecified, multicast or cloud metadata address. With an empty list, the admission policy refuses new templates with rules, and the NetworkPolicy permits egress only to the proxy. For a non-Helm install, set the flag and configure the `apiServerEgress` variable of the admission policy for the same namespaces.
+
+[Secrets from an external secret manager](external-secrets.md) has the steps to keep the values of an App in an external source.
 
 With the egress proxy, the containers of an App pod start after the egress part of the NetworkPolicy of the version is active. [The start guard](traced-egress.md#the-start-guard) gives the added start time, the condition `StartGuard` and the limits. An added NetworkPolicy must not permit TCP port 8081 of the proxy pods.
 

@@ -1,0 +1,96 @@
+{
+  "date": "2026-12-13",
+  "source": "The part commit_of_the_release is the code of the release. The other parts come from earlier forms of the same change. Their test that lets the containers start is the same for App, Agent and Workspace pods. In the earlier forms, the port 8081 of the proxy gave the health answer, and the port 8083 gave a health answer in some of them.",
+  "clusters": [
+    "kind, 1 node, kindest/node v1.37.0, the default network plugin",
+    "kind, 1 node, kindest/node v1.37.0, Calico v3.33.1"
+  ],
+  "method": "Each pod connects again and again to a server that its NetworkPolicy forbids, from the first act of its first container. The pods start at random times. The value is the time of the container koodam-start-guard.",
+  "scope": "This file has the results with the start guard on.",
+  "commit_of_the_release": {
+    "commit": "c3b0124 of the pull request #696, after an upgrade from v0.7.4 to its chart and its image",
+    "cluster": "kind, 1 node, kindest/node v1.37.0, the default network plugin",
+    "guard_seconds": {
+      "App": {
+        "starts": 55,
+        "p50": 2.66,
+        "max": 3.05,
+        "starts_with_a_forbidden_connection": 0
+      },
+      "Workspace": {
+        "starts": 55,
+        "p50": 2.66,
+        "max": 3.43,
+        "starts_with_a_forbidden_connection": 0
+      },
+      "Agent": {
+        "starts": 50,
+        "p50": 2.68,
+        "max": 3.14,
+        "starts_with_a_forbidden_connection": 0
+      },
+      "evidence gate": {
+        "starts": 51,
+        "p50": 2.41,
+        "max": 2.44,
+        "starts_with_a_forbidden_connection": 0
+      }
+    },
+    "old_proxy_with_the_new_controller": "With a proxy of v0.7.4, 35 starts of App, Workspace and Agent pods had 0 forbidden connections. An evidence gate pod waited, and it continued after the new proxy was back.",
+    "new_proxy_with_the_old_controller": "App, Workspace and Agent pods worked. They had no guard.",
+    "connections_to_port_8081": "One pod made 3000 connections and sent a part of a request on each one. The proxy closed each connection. Its memory was 15.1 MiB before the test and 13.9 MiB after it, with no restart."
+  },
+  "guard_seconds": {
+    "default plugin": {
+      "App": {
+        "starts": 216,
+        "p50": 2.66,
+        "max": 3.38,
+        "starts_with_a_forbidden_connection": 0
+      },
+      "Workspace": {
+        "starts": 105,
+        "p50": 2.67,
+        "max": 3.41,
+        "starts_with_a_forbidden_connection": 0
+      },
+      "Agent": {
+        "starts": 105,
+        "p50": 2.68,
+        "max": 4.59,
+        "starts_with_a_forbidden_connection": 0
+      },
+      "evidence gate": {
+        "starts": 105,
+        "p50": 2.41,
+        "max": 2.43,
+        "starts_with_a_forbidden_connection": 0
+      }
+    },
+    "Calico": {
+      "App": {
+        "starts": 108,
+        "p50": 2.32,
+        "max": 2.41,
+        "starts_with_a_forbidden_connection": 0
+      },
+      "Workspace": {
+        "starts": 105,
+        "p50": 2.32,
+        "max": 2.5,
+        "starts_with_a_forbidden_connection": 0
+      },
+      "Agent": {
+        "starts": 40,
+        "p50": 2.33,
+        "max": 2.48,
+        "starts_with_a_forbidden_connection": 0
+      }
+    }
+  },
+  "overload": {
+    "limit": "The values of this file are from starts with no overload of the network plugin. In tests with an overload of the default plugin, the plugin permitted forbidden connections after the guard of the pod ended. The guard cannot help at that time. docs/traced-egress.md has this limit.",
+    "cause": "The tests do not prove the cause."
+  },
+  "upgrade": "An upgrade from v0.7.4, a rollback and a second upgrade on the default plugin with the code of the release: the App pods and a Workspace pod got Ready each time. In these steps and the mixed states, 39770 requests with no token or a false token got the answer 401, and none got 200. The route had no answer for 1.3 s and 2.3 s in the upgrades and for 29.2 s in the rollback."
+}
