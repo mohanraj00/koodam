@@ -1,6 +1,6 @@
 # Secrets from an external secret manager
 
-Release: not in a release yet.
+Release: v0.8.0.
 
 An [App](apps.md) reads normal Kubernetes Secrets. This page tells how to keep the source of these values in an external secret manager, how to rotate a value, and what occurs when the source does not answer.
 

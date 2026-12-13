@@ -1,6 +1,6 @@
 # Architecture
 
-Release: v0.7.4.
+Release: v0.8.0.
 
 Koodam has 5 parts: the controller, the gateway, the Agent Job, the Workspace pod with its PVC home, and the CLI with the tunnel.
 

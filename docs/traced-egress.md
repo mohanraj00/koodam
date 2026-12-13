@@ -1,6 +1,6 @@
 # Traced egress
 
-Release: v0.7.4.
+Release: v0.8.0.
 
 With traced egress, each call from an Agent run pod or a Workspace pod to the internet or to the gateway goes through the Koodam egress proxy. The proxy writes a span for each call. The span has the namespace, the pod and the run of the source pod. Thus you can see which run called which host, and when.
 
@@ -101,7 +101,7 @@ Koodam uses the container name `koodam-start-guard`, so a `podTemplate` cannot h
 
 **The gate pod.** The pod of an [evidence gate](evidence-gate.md) also has the guard. Its policy does not permit the proxy port. Thus the proxy has the port 8083. It also accepts a connection and closes it immediately. The two ports read nothing and send nothing, so a pod cannot use them for a different purpose. The policy of the gate pod permits the port 8083 and forbids the port 8081. The condition `Evidence` of the AppVersion shows the reason if the gate pod does not start.
 
-**The start time.** A pod starts 2 seconds or more later. This time is a part of `deadlineSeconds` of an Agent run. Add it for a run with a short limit. A scale-up of an App and the start of a Workspace also take this time.
+**The start time.** A pod usually starts 2 to 3 seconds later. The maximum in the tests was 4.6 seconds ([results](results/start-guard.json)). This time is a part of `deadlineSeconds` of an Agent run. Add it for a run with a short limit. A scale-up of an App and the start of a Workspace also take this time.
 
 **The proxy is not available.** A new pod waits until the proxy answers, and then it starts by itself. An App that makes no calls also waits. The pods that already run do not change. An Agent run that waits stops at `deadlineSeconds`.
 
@@ -123,10 +123,11 @@ To turn the guard off, set `egressProxy.startGuard.enabled` to `false`. The cont
 - It shows that the plugin applies a policy that blocks port 8081. It does not test each rule of the policy.
 - A network plugin can apply the policy of a wrong pod. An ended pod that still exists, for example the pod of a Job, keeps its IP address in the Kubernetes API, and a new pod can get the same address. The plugin of kind can then use the policy of the ended pod until the new pod is in the phase `Running`. If that policy permits port 8081 or forbids the proxy port, the new pod does not start. Delete the ended pod, or delete the new pod to get a different address. For example, the policy of an ended gate pod forbids the proxy port, and the policy of an ended Agent pod forbids port 8083, which a gate pod needs.
 - It runs one time, at the start of the pod. It does not test a later change of a policy.
+- It cannot help after the start. A network plugin can permit traffic that the policy forbids when the plugin is overloaded or stalls, at any time of the life of a pod. For example, the plugin of kind sets `FailOpen` in its packet queue, so the kernel accepts a packet when the queue is full. If your workloads need a policy without this exception, use a plugin that drops a packet in this state.
 - It does not run in the pods of the claim check. These pods run only code of Koodam.
 - With no egress proxy, no pod has the guard, also if the pod has a NetworkPolicy of Koodam.
 - It needs a proxy whose port 8081 answers. If a different policy blocks this port at the proxy pods, or if the proxy is from a release with no guard, the guard can end with no test of the pod policy.
-- Network plugins apply a policy in different ways. Do a test with the plugin of your cluster.
+- The tests use the network plugin of kind and Calico v3.33.1, each on a cluster with one node ([results](results/start-guard.json)). Do your own test on a different plugin.
 
 ## Read the spans
 
