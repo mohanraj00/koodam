@@ -63,11 +63,21 @@ jobs:
       - name: Run linter
         run: make lint
   test-e2e:
-    name: E2E on kind
+    name: E2E on kind (${{ matrix.part }})
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
+    # Each part has its own cluster. The second filter is the opposite of the first one, so a spec
+    # with no label or with a new label runs in the part "other specs".
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - part: workspace and egress
+            filter: workspace || egress
+          - part: other specs
+            filter: "!(workspace || egress)"
     permissions:
       contents: read
     # The kind pin. docs/kind-pin.md says how to update it. The job test-upgrade uses the same pin.
@@ -106,9 +116,11 @@ jobs:
         with:
           version: v4.2.3
       - name: Run the e2e tests
+        env:
+          FILTER: ${{ matrix.filter }}
         run: |
           go mod tidy
-          make test-e2e
+          make test-e2e E2E_ARGS="-ginkgo.label-filter='${FILTER}'"
   # The upgrade test from the last release (docs/upgrade.md). It pulls the chart and the images of
   # that release from the public registry with no login. The job has no secret and no token.
   test-upgrade:
