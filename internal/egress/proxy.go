@@ -253,6 +253,9 @@ type Proxy struct {
 	// model call to the gateway does not count. If Meter is nil, there is no count.
 	Meter *RunMeter
 
+	// refusals has a key for each refused source with a span in the last refusalPause.
+	refusals sync.Map
+
 	once      sync.Once
 	direct    http.RoundTripper
 	toGateway http.RoundTripper

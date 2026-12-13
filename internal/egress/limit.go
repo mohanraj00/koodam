@@ -27,6 +27,8 @@ const (
 	MaxPerSource = 64
 	// DefaultMaxPerNamespace is the default of Proxy.MaxPerNamespace.
 	DefaultMaxPerNamespace = 256
+	// refusalPause is the time between two spans for the refused connections of one source.
+	refusalPause = time.Second
 )
 
 // connLimit counts the open connections of one listener, for each source IP and for each
@@ -110,10 +112,21 @@ func (l *limitListener) Accept() (net.Conn, error) {
 	}
 }
 
-// refuseConn writes the span of a connection that a limit refuses before its first byte.
+// refuseConn writes the span of a connection that a limit refuses before its first byte. An accept
+// loop calls it, thus it does not wait for the sink. A source can connect again and again, so it
+// gets one span for each kind and reason in refusalPause, and one goroutine writes it.
 func (p *Proxy) refuseConn(kind, src, namespace, reason string) {
-	p.Sink.Write(Span{V: SpanVersion, Time: time.Now().UTC(), Source: src, Kind: kind, Namespace: namespace,
-		Zone: p.Zone, Result: ResultDenied, Reason: reason})
+	key := [3]string{kind, src, reason}
+	if _, recent := p.refusals.LoadOrStore(key, struct{}{}); recent {
+		return
+	}
+	sp := Span{V: SpanVersion, Time: time.Now().UTC(), Source: src, Kind: kind, Namespace: namespace,
+		Zone: p.Zone, Result: ResultDenied, Reason: reason}
+	go func() {
+		p.Sink.Write(sp)
+		time.Sleep(refusalPause)
+		p.refusals.Delete(key)
+	}()
 }
 
 // limitedConn gives its place back to the listener on the first Close.

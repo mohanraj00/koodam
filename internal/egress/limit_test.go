@@ -38,7 +38,9 @@ const limitedNamespace = "dev-a"
 func limited(t *testing.T, p *Proxy) (dial func() (pod, accepted net.Conn), sink chanSink) {
 	t.Helper()
 	sink = make(chanSink, 4)
-	p.Sink = sink
+	if p.Sink == nil {
+		p.Sink = sink
+	}
 	inner, err := net.Listen("tcp", loopback+":0")
 	if err != nil {
 		t.Fatal(err)
@@ -61,18 +63,18 @@ func limited(t *testing.T, p *Proxy) (dial func() (pod, accepted net.Conn), sink
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { _ = pod.Close() })
+		refused := make(chan struct{})
+		go func() {
+			defer close(refused)
+			_, _ = pod.Read(make([]byte, 1))
+		}()
 		select {
 		case c := <-conns:
 			return pod, c
-		case sp := <-sink:
-			sink <- sp
-			_ = pod.SetReadDeadline(time.Now().Add(5 * time.Second))
-			if _, err := pod.Read(make([]byte, 1)); err == nil {
-				t.Fatal("the refused connection is open")
-			}
+		case <-refused:
 			return pod, nil
 		case <-time.After(5 * time.Second):
-			t.Fatal("no connection and no span")
+			t.Fatal("the proxy did not accept or close the connection")
 			return nil, nil
 		}
 	}, sink
@@ -127,6 +129,40 @@ func TestNamespaceLimit(t *testing.T) {
 	_ = first.Close()
 	if _, c := dial(); c == nil {
 		t.Fatal("the closed connection did not give its place back")
+	}
+}
+
+// blockedSink counts the spans, and each write stops until the channel closes.
+type blockedSink struct {
+	writes atomic.Int32
+	open   chan struct{}
+}
+
+func (s *blockedSink) Write(Span) {
+	s.writes.Add(1)
+	<-s.open
+}
+
+// Many refused connections give one span, and a slow sink does not stop the other namespaces.
+func TestRefusalDoesNotWaitForTheSink(t *testing.T) {
+	sink := &blockedSink{open: make(chan struct{})}
+	defer close(sink.open)
+	var namespace atomic.Value
+	namespace.Store(limitedNamespace)
+	dial, _ := limited(t, &Proxy{Sink: sink, MaxPerNamespace: 1,
+		NamespaceOf: func(string) string { return namespace.Load().(string) }})
+	dial()
+	for range 5 {
+		if _, c := dial(); c != nil {
+			t.Fatal("the connection over the limit is open")
+		}
+	}
+	namespace.Store("dev-b")
+	if _, c := dial(); c == nil {
+		t.Fatal("the refused connections of dev-a block dev-b")
+	}
+	if n := sink.writes.Load(); n > 1 {
+		t.Fatalf("%d spans for 5 refused connections in one pause", n)
 	}
 }
 

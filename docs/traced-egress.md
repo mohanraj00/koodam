@@ -50,6 +50,7 @@ Each proxy pod has these limits. A limit applies to each listener separately: th
 
 - All the sources that the proxy cannot identify share one namespace limit.
 - The proxy closes the connection after each refusal, so a refused pod does not hold a place.
+- If a pod connects again and again at a connection limit, the proxy writes one span for each second, kind and reason. Thus the number of these spans is not the number of the refused connections.
 - The limit of the life does not apply to a model call to the gateway.
 - Four namespaces at the default limit can use a full listener. If you have more namespaces with many connections, decrease `maxConnectionsPerNamespace` or increase `egressProxy.replicas`.
 - If `workspace.networkPolicy.namespaces` has namespaces, only the Agent, Workspace and App pods of these namespaces can connect to the proxy.

@@ -81,8 +81,8 @@ A reader must accept a kind that it does not know.
 | `no TLS ClientHello` | `denied` | The first bytes in a tunnel are not a TLS ClientHello. |
 | `the SNI is not the CONNECT host` | `denied` | The SNI is not the name of the CONNECT request. |
 | `no SNI` | `denied` | A `tls` call has no SNI, so the proxy has no target. |
-| `connection limit` | `denied` | The listener has too many open connections from the source, or the TLS listener has too many in total. The proxy closed the connection before it read a byte, so a connection to the proxy port or to the HTTP listener has the kind `http`. |
-| `namespace connection limit` | `denied` | The namespace of the pod has too many open connections on the listener ([traced-egress.md](traced-egress.md#the-connection-limits)). `namespace` is empty if the proxy could not identify the pod. |
+| `connection limit` | `denied` | The listener has too many open connections from the source, or the TLS listener has too many in total. The proxy closed the connection before it read a byte, so a connection to the proxy port or to the HTTP listener has the kind `http`. A source gets a maximum of one such span for each second and kind. |
+| `namespace connection limit` | `denied` | The namespace of the pod has too many open connections on the listener ([traced-egress.md](traced-egress.md#the-connection-limits)). `namespace` is empty if the proxy could not identify the pod. A source gets a maximum of one such span for each second and kind. |
 | `maximum life` | `error` | The call was open for the maximum life (`--max-life`, 24 hours by default). The proxy closed the connection. |
 | `idle` | `error` | No byte moved for the idle limit (`--idle-timeout`, 10 minutes by default). The proxy stopped the call. |
 | `upstream` | `error` | The proxy could not connect to the target, or the target failed. |
