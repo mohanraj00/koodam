@@ -20,6 +20,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -27,6 +28,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -123,7 +126,7 @@ func TestUpstreamAndStatus(t *testing.T) {
 	r.Header.Set(tenanttoken.Header, "signed")
 	rec := httptest.NewRecorder()
 	w := &statusWriter{ResponseWriter: rec, status: http.StatusOK}
-	Upstream(n).ServeHTTP(w, r)
+	Upstream("127.0.0.1", n).ServeHTTP(w, r)
 	if w.status != http.StatusTeapot || rec.Body.String() != "tea" || host != "shop.example.com" ||
 		!strings.HasPrefix(forwarded, "203.0.113.7, ") || w.Unwrap() != rec || caller != "alice" || token != "signed" {
 		t.Errorf("status %d, body %q, host %q, forwarded %q, caller %q, token %q", w.status, rec.Body.String(), host,
@@ -133,9 +136,79 @@ func TestUpstreamAndStatus(t *testing.T) {
 	// With no app, the answer has a fixed text and no detail of the error.
 	app.Close()
 	rec = httptest.NewRecorder()
-	Upstream(n).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "http://shop.example.com/", nil))
+	Upstream("127.0.0.1", n).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "http://shop.example.com/", nil))
 	if rec.Code != http.StatusBadGateway || rec.Body.String() != "The app did not answer.\n" {
 		t.Errorf("status %d, body %q", rec.Code, rec.Body.String())
+	}
+}
+
+// The check uses a connection to the app again, also with more callers than the idle connections
+// that Go keeps by default.
+func TestUpstreamKeepsConnections(t *testing.T) {
+	const callers = 8
+	var started atomic.Int32
+	arrived := make(chan struct{}, callers)
+	release := make(chan struct{})
+	app := httptest.NewUnstartedServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		arrived <- struct{}{}
+		<-release
+	}))
+	app.Config.ConnState = func(_ net.Conn, s http.ConnState) {
+		if s == http.StateNew {
+			started.Add(1)
+		}
+	}
+	app.Start()
+	defer app.Close()
+	_, port, _ := net.SplitHostPort(app.Listener.Addr().String())
+	n, _ := strconv.Atoi(port)
+	check := httptest.NewServer(Upstream("127.0.0.1", n))
+	defer check.Close()
+	client := &http.Client{Transport: &http.Transport{MaxIdleConnsPerHost: callers}}
+	// In each round, all callers have an open request at the same time.
+	for range 3 {
+		var wg sync.WaitGroup
+		for range callers {
+			wg.Go(func() {
+				res, err := client.Get(check.URL)
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				_, _ = io.Copy(io.Discard, res.Body)
+				_ = res.Body.Close()
+				if res.StatusCode != http.StatusOK {
+					t.Errorf("status %d", res.StatusCode)
+				}
+			})
+		}
+		for range callers {
+			select {
+			case <-arrived:
+			case <-time.After(5 * time.Second):
+				t.Fatal("a request did not get to the app")
+			}
+		}
+		for range callers {
+			release <- struct{}{}
+		}
+		wg.Wait()
+	}
+	if got := started.Load(); got > callers {
+		t.Errorf("%d connections to the app for %d callers", got, callers)
+	}
+}
+
+func TestValidUpstreamHost(t *testing.T) {
+	for _, h := range []string{"127.0.0.1", "::1", "kd-shop-v1.team-a.svc.cluster.local"} {
+		if err := ValidUpstreamHost(h); err != nil {
+			t.Errorf("%q: %v", h, err)
+		}
+	}
+	for _, h := range []string{"", "shop:8080", "http://shop", "user@shop", "shop/path", "a b"} {
+		if ValidUpstreamHost(h) == nil {
+			t.Errorf("%q is accepted", h)
+		}
 	}
 }
 

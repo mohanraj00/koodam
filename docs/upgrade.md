@@ -2,6 +2,36 @@
 
 This page has the upgrade steps of each release. The newest release is first.
 
+## Upgrade to the next release
+
+This section is the upgrade path of a change that is not complete on `main` ([#492](https://github.com/mohanraj00/koodam/issues/492)). It applies only if `apps.claimCheck.issuer` is set. An install with no issuer has no new object and no step.
+
+### The claim check runs in a separate pod
+
+Before this change, the claim check is the container `koodam-claim` in each AppVersion pod. After it, each AppVersion has a separate Deployment of the check in a namespace that only the operator controls, the check namespace. The route sends each request to the check, and the check sends each permitted request to the Service of the version.
+
+Do these steps before the upgrade:
+
+1. Make sure that each App listens on its pod IP, or on all interfaces, on each declared port. An App that listens only on the loopback address cannot get a request from the check pod. Make a new AppVersion with a corrected image or configuration, and move the traffic to it.
+2. Select the check namespace. The default is the namespace of the install with the suffix `-checks`. The chart makes it. Give no user of an App namespace a permission in it, because it has the seeds of the tenant tokens.
+3. Make sure that the Gateway API of the cluster has the `ReferenceGrant` kind. A route of an App namespace needs it to use a Service of the check namespace.
+4. Find each direct caller of the Service `kd-<version>`, for example a job in the cluster. After the upgrade, this Service accepts only the check pods of the version. Move the caller to the route.
+5. Find each program that reads the App ingress spans from the AppVersion pods. After the upgrade, the spans are in the log of the check pods.
+
+The controller changes each version in this order:
+
+1. It makes the seed of the tenant token, the limits file, the NetworkPolicy and the Deployment of the check in the check namespace. The old path still serves. The controller waits until each check pod is ready.
+2. It closes the old path: the NetworkPolicy of the version permits ingress only from the check pods of the version. From this time, a request on the old path fails.
+3. It changes the Service of the version to the ports of the `app` container, and it starts the new pods with no check container.
+4. It makes the Service of the check and the `ReferenceGrant`. Then the App controller changes the route, and the gate pod of a version with an open gate uses the same Service.
+5. It sets `ClaimCheck=True` with the reason `Enforced` after the old pods stop.
+
+Plan for a short outage of each App between step 2 and the change of the route. A request in this time fails. It never gets to the App with no check. A tenant token from before the change is not valid after it, so the App must use the token of a new request for its next model call.
+
+### The downgrade of the claim check
+
+Run `helm rollback`. The chart removes the check namespace with all its objects, and the controller of the old release puts the check container in the AppVersion pods again. Requests fail until the route has the old Service again. The old release has the limit of [#332](https://github.com/mohanraj00/koodam/issues/332): a container of the App can bind the check port while the check container starts again.
+
 ## Upgrade to v0.7.4
 
 v0.7.4 is a patch release of v0.7.3. The API stays `v1beta1`. The storage version of each CRD does not change, so you do not run `hack/migrate-storage.sh` again. If you upgrade from a release before v0.7.3, first do the steps of [Upgrade to v0.7.3](#upgrade-to-v073).

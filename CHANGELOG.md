@@ -4,6 +4,10 @@ This file records the changes for each Koodam version. The newest version is fir
 
 ## Unreleased
 
+### Apps
+
+- The claim check can send the permitted requests to a different host than the loopback address, and it keeps more idle connections to the App. It is the first part of the claim check in a separate pod. [docs/upgrade.md](docs/upgrade.md#the-claim-check-runs-in-a-separate-pod) has the upgrade path ([#492](https://github.com/mohanraj00/koodam/issues/492)).
+
 ### Docs
 
 - `SECURITY.md` names the current supported version and the current API. `make test-tools` fails if they do not agree with the release ([#663](https://github.com/mohanraj00/koodam/issues/663)).

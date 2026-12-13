@@ -14,10 +14,10 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-// The app-claim-check command runs as a container of an AppVersion pod. The Service of the
-// version sends each request to this container. The command verifies the signed claim of the
-// caller and then sends the request to the app container on the loopback address. It never
-// writes a token to its output.
+// The app-claim-check command is in front of the app container of an AppVersion. Each request to
+// the version goes to this command. It verifies the signed claim of the caller and then sends
+// the request to the upstream host: the loopback address in the pod of the app, or the Service of
+// the app from a separate pod. It never writes a token to its output.
 package main
 
 import (
@@ -75,11 +75,13 @@ func main() {
 		"The time from the start of a request to the end time of its tenant token.")
 	app := flag.String("app", "", "The App name in each span.")
 	version := flag.String("version", "", "The AppVersion name in each span.")
+	host := flag.String("upstream-host", "127.0.0.1", "The IP address or the host name of the app, with no port.")
 	flag.Var(&pairs, "route", "A listen=upstream port pair. Use the flag one time for each port.")
 	flag.Parse()
 
 	keys := &appclaim.Keys{}
-	if err := errors.Join(cfg.Valid(), keys.Load(*jwks)); err != nil || len(pairs) == 0 {
+	err := errors.Join(cfg.Valid(), appclaim.ValidUpstreamHost(*host), keys.Load(*jwks))
+	if err != nil || len(pairs) == 0 {
 		fmt.Fprintln(os.Stderr, "The configuration is not valid:", err)
 		os.Exit(2)
 	}
@@ -122,7 +124,7 @@ func main() {
 	for _, p := range pairs {
 		srv := &http.Server{
 			Addr: ":" + strconv.Itoa(p[0]), ReadHeaderTimeout: 10 * time.Second, MaxHeaderBytes: 64 << 10,
-			Handler: &appclaim.Check{Config: cfg, Keys: keys, Next: appclaim.Upstream(p[1]), Spans: spans,
+			Handler: &appclaim.Check{Config: cfg, Keys: keys, Next: appclaim.Upstream(*host, p[1]), Spans: spans,
 				Tenants: tenants, TokenKey: tokenKey, TokenLife: *tokenLife, App: *app, Version: *version},
 		}
 		// Bind the ports in order before the first request. Then a bound last port shows that the

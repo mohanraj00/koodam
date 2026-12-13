@@ -233,12 +233,36 @@ func (c *Check) tenantRefusal(tenant string, now time.Time) (string, time.Durati
 	return c.Tenants.Allow(tenant, now)
 }
 
-// Upstream gives back a handler that sends each request to a port of the loopback address. The
+const (
+	// upstreamIdleConns is the number of idle connections that the check keeps to the app. The
+	// default of Go is 2, and then most requests of a load with more callers start a connection.
+	upstreamIdleConns = 64
+	// upstreamDialTimeout is the limit for the start of a connection to the app.
+	upstreamDialTimeout = 5 * time.Second
+)
+
+// ValidUpstreamHost gives back an error if host is not an IP address or a host name with no port.
+func ValidUpstreamHost(host string) error {
+	if net.ParseIP(host) == nil && (host == "" || strings.ContainsAny(host, "/:@?#%[] \t\r\n")) {
+		return errors.New("the upstream host is an IP address or a host name, with no port")
+	}
+	return nil
+}
+
+// Upstream gives back a handler that sends each request to a port of host. In the pod of the
+// app, host is the loopback address. In a separate check pod, it is the Service of the app. The
 // app container gets the host name of the request and the address of the client. The handler
 // writes no proxy error to a log, because an error can have a header value of the request.
-func Upstream(port int) http.Handler {
-	target := &url.URL{Scheme: "http", Host: net.JoinHostPort("127.0.0.1", strconv.Itoa(port))}
+func Upstream(host string, port int) http.Handler {
+	target := &url.URL{Scheme: "http", Host: net.JoinHostPort(host, strconv.Itoa(port))}
+	// The transport has no proxy: a proxy variable of the environment must not get a request.
+	transport := &http.Transport{
+		DialContext:         (&net.Dialer{Timeout: upstreamDialTimeout, KeepAlive: 30 * time.Second}).DialContext,
+		MaxIdleConnsPerHost: upstreamIdleConns, IdleConnTimeout: 90 * time.Second,
+		ExpectContinueTimeout: time.Second,
+	}
 	return &httputil.ReverseProxy{
+		Transport: transport,
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			pr.SetURL(target)
 			pr.Out.Host = pr.In.Host
