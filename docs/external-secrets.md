@@ -18,10 +18,10 @@ You make these Secrets, so an external source can own their values:
 |---|---|---|
 | A Secret that the pod template of an App, an Agent or a Workspace names | The pod | See [Rotate a value](#rotate-a-value). |
 | The upstream provider keys, `gateway.bundled.litellm.extraEnvFromSecrets` | The bundled LiteLLM | Restart LiteLLM: `kubectl rollout restart deployment/<fullname>-litellm`. |
-| The gateway master key, `gateway.masterKeySecret` | The controller and the bundled LiteLLM, each one at its start | Do not rotate it with these steps. The test does not examine a change of the master key. |
-| The database password of the bundled gateway, `gateway.bundled.postgres.passwordSecret` | LiteLLM and the bundled PostgreSQL | Do not rotate it with these steps. A new value in the Secret does not change the password in the database. |
-| The signing key of the model files, `modelFiles.signingKeySecret` | The model file server, at its start | Give the new public key to each client, but do not use it yet. Then restart the server: `kubectl rollout restart deployment/<fullname>-model-files`. When no old pod runs, change each client to the new key. A client refuses each manifest that a different key signed ([downloadable model files](gateway.md#downloadable-model-files)). |
-| The certificate of the conversion webhook, `conversion.tls.existingSecret` | The conversion webhook | The CA is also in `conversion.tls.caBundle`. cert-manager is the better owner of this Secret. |
+| The gateway master key, `gateway.masterKeySecret` | The controller, the bundled LiteLLM and a [spend API](spend-api.md) that you run, each one at its start | Do not rotate it with these steps. The test does not examine a change of the master key. |
+| The database password of the bundled gateway, `gateway.bundled.postgres.passwordSecret` | LiteLLM at its start, and the bundled PostgreSQL only at the first start with an empty volume | Do not rotate it with these steps. A new value in the Secret does not change the password in the database. |
+| The signing key of the model files, `modelFiles.signingKeySecret` | The model file server, at its start | Give the new public key to each client, but do not use it yet. Then restart the server: `kubectl rollout restart deployment/<fullname>-model-files`. When no old pod runs, change each client to the new key. A client has one public key. Thus, from the restart of the server to the change of the client, the client refuses each manifest. It accepts no wrong file in this time ([downloadable model files](gateway.md#downloadable-model-files)). |
+| The certificate of the conversion webhook, `conversion.tls.existingSecret` | The conversion webhook, again after each change of the file | No restart is necessary for a certificate of the same CA. The CA is also in `conversion.tls.caBundle`. cert-manager is the better owner of this Secret. |
 
 Koodam makes these Secrets itself. Do not give them an external source:
 
