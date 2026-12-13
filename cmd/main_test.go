@@ -234,7 +234,7 @@ func TestLoadClaim(t *testing.T) {
 		t.Fatal("The test files are not writable.")
 	}
 	full := controller.AppClaimCheck{Issuer: "https://issuer.example.com", Audience: "shop", CallerClaim: "sub",
-		Image: "img"}
+		Image: "img", Namespace: "koodam-checks"}
 	off, err := loadClaim(controller.AppClaimCheck{Audience: "shop"}, "")
 	if c := off; err != nil || c != (controller.AppClaimCheck{}) {
 		t.Errorf("With no issuer, the check is off: %v, %v", c, err)
@@ -242,8 +242,8 @@ func TestLoadClaim(t *testing.T) {
 	if c, err := loadClaim(full, good); err != nil || c.JWKS != jwks {
 		t.Errorf("valid configuration: %v", err)
 	}
-	noAudience, noImage, noZone, noZoneClaim := full, full, full, full
-	noAudience.Audience, noImage.Image = "", ""
+	noAudience, noImage, noZone, noZoneClaim, noNamespace, badNamespace := full, full, full, full, full, full
+	noAudience.Audience, noImage.Image, noNamespace.Namespace, badNamespace.Namespace = "", "", "", "a.b"
 	noZone.ZoneClaim, noZoneClaim.Zone, noZoneClaim.RequireZoneClaim = "zone", "zone-a", true
 	withZone := noZoneClaim
 	withZone.ZoneClaim = noZone.ZoneClaim
@@ -254,6 +254,7 @@ func TestLoadClaim(t *testing.T) {
 		"zone claim and no zone": second(loadClaim(noZone, good)),
 		"necessary and no claim": second(loadClaim(noZoneClaim, good)),
 		"no audience":            second(loadClaim(noAudience, good)), "no image": second(loadClaim(noImage, good)),
+		"no namespace": second(loadClaim(noNamespace, good)), "bad namespace": second(loadClaim(badNamespace, good)),
 		"no file": second(loadClaim(full, "")), "no key": second(loadClaim(full, bad)),
 		"private key": second(loadClaim(full, private)),
 	} {

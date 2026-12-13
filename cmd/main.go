@@ -173,6 +173,9 @@ func loadClaim(c controller.AppClaimCheck, jwksFile string) (controller.AppClaim
 	if c.Image == "" {
 		return c, errors.New("--installer-image is necessary for the App claim check")
 	}
+	if len(validation.IsDNS1123Label(c.Namespace)) > 0 {
+		return c, errors.New("--app-claim-namespace must be the name of a namespace")
+	}
 	data, err := os.ReadFile(jwksFile) //nolint:gosec // The operator configures the path.
 	if err != nil {
 		return c, errors.New("--app-claim-jwks-file is not readable")
@@ -509,6 +512,8 @@ func main() {
 		"The claim with the zone of the caller. With it, the check refuses a caller of a zone that is not --zone.")
 	flag.BoolVar(&claim.RequireZoneClaim, "app-claim-require-zone", false,
 		"Refuse a token with no zone claim. It needs --app-claim-zone-claim.")
+	flag.StringVar(&claim.Namespace, "app-claim-namespace", "",
+		"The namespace of the check pods of the Apps. Only the operator must have access to it.")
 	flag.StringVar(&claimJWKSFile, "app-claim-jwks-file", "",
 		"The file with the JWKS of the issuer. The manager reads it at its start.")
 	flag.StringVar(&modelRegistryFile, "model-registry-file", "",
