@@ -174,6 +174,69 @@ func TestClaimCheckNamespaceMaximum(t *testing.T) {
 	}
 }
 
+// A new version of an App does not fit while the old version has all the places. It gets no traffic
+// from the route. The owner lowers the replicas of the old version, which is permitted in a full
+// namespace, and then the new version starts at its next try.
+func TestClaimCheckFullUpdate(t *testing.T) {
+	ctx := t.Context()
+	c, r, old := tokenWorld(t, tokenClaim)
+	r.Egress = checkTestProxy()
+	apps := &AppReconciler{Client: c, APIReader: c, Claim: tokenClaim}
+	next := old.DeepCopy()
+	next.Name, next.UID, next.ResourceVersion = "next-version", "next-version-uid", ""
+	old.Spec.Replicas, next.Spec.Replicas = new(int32(2)), new(int32(2))
+	if err := c.Update(ctx, old); err != nil {
+		t.Fatal(err)
+	}
+	// With the 2 check pods of the old version, one place is free.
+	for _, o := range []client.Object{next, &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "kd-other",
+		Namespace: checkTestNS, Labels: map[string]string{claimUIDLabel: "other", claimNamespaceLabel: old.Namespace}},
+		Spec: appsv1.DeploymentSpec{Replicas: new(int32(maxNamespaceCheckReplicas - 3))}}} {
+		if err := c.Create(ctx, o); err != nil {
+			t.Fatal(err)
+		}
+	}
+	state := func(av *corev1beta1.AppVersion, reason, namespace string) {
+		t.Helper()
+		reconcileVersion(t, c, r, av)
+		live := &corev1beta1.AppVersion{}
+		if err := c.Get(ctx, client.ObjectKeyFromObject(av), live); err != nil {
+			t.Fatal(err)
+		}
+		if got := meta.FindStatusCondition(live.Status.Conditions, condProvisioned); got == nil || got.Reason != reason {
+			t.Fatalf("The condition of %s is %+v, want the reason %s.", av.Name, got, reason)
+		}
+		svc, err := apps.servingService(ctx, live)
+		if err != nil || (svc == nil) != (namespace == "") || (svc != nil && svc.Namespace != namespace) {
+			t.Errorf("The route of %s uses %v, want the namespace %q: %v", av.Name, svc, namespace, err)
+		}
+	}
+	state(old, "Provisioned", checkTestNS)
+	state(next, reasonClaimCheckFull, "")
+
+	// The Service of a version from before the claim check goes to the app container. The route
+	// must not use it while the version waits.
+	plain := &corev1.Service{ObjectMeta: appVersionMeta(next), Spec: corev1.ServiceSpec{Ports: []corev1.ServicePort{{
+		Name: jobIngWebPort, Port: 8080, TargetPort: intstr.FromString(jobIngWebPort)}}}}
+	if err := c.Create(ctx, plain); err != nil {
+		t.Fatal(err)
+	}
+	state(next, reasonClaimCheckFull, "")
+	if err := c.Delete(ctx, plain); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := c.Get(ctx, client.ObjectKeyFromObject(old), old); err != nil {
+		t.Fatal(err)
+	}
+	old.Spec.Replicas = new(int32(1))
+	if err := c.Update(ctx, old); err != nil {
+		t.Fatal(err)
+	}
+	state(old, "Provisioned", checkTestNS)
+	state(next, "Provisioned", checkTestNS)
+}
+
 // A change of an object in the check namespace starts a reconcile of its version. The same labels
 // in a different namespace have no effect.
 func TestVersionOfCheck(t *testing.T) {
