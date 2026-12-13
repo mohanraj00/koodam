@@ -10,7 +10,7 @@ A tenant is a client group of an App. The tenant label comes from the signed cla
 - The claim check can refuse a tenant from a limits file. See "The refusals of the claim check".
 - With `apps.enabled`, the TenantQuota controller makes the gateway customer of each tenant label and writes the use to the status. See "The gateway customer" and "The controller".
 - With a tenant claim, the tenant token binds each model call of an App pod to the tenant of a request. See "The tenant token".
-- With a tenant claim (`apps.claimCheck.tenantClaim`), each AppVersion pod gets the limits file of its tenants. Then the claim check refuses a tenant above its rate, a tenant at its quota and, if the chart says so, an unknown tenant. See "The limits file" and "A tenant with no TenantQuota".
+- With a tenant claim (`apps.claimCheck.tenantClaim`), each check pod of an AppVersion gets the limits file of its tenants. Then the claim check refuses a tenant above its rate, a tenant at its quota and, if the chart says so, an unknown tenant. See "The limits file" and "A tenant with no TenantQuota".
 - `koodam usage --by tenant` shows the use of each tenant of a namespace. See "The spend report".
 
 ## The TenantQuota spec
@@ -85,7 +85,7 @@ With `apps.claimCheck.tenantClaim`, the controller writes one ConfigMap for each
 - The number of check pods of a version is its `spec.replicas`, or its `spec.scale.maxReplicas`, with a maximum of 10. Each check pod gets the rate divided by the number of pods that share it. The burst of a pod is the burst divided by this number, to the next full number, with a minimum of 1. Thus the sum of the bursts can be more than the burst of the tenant.
   - The number is the sum of the check pods of the version and of each other version of the App with a weight above 0 in the spec of an endpoint. A caller can select each such version with the header `Koodam-App-Version`. Thus the rate is for the App, and a tenant does not get it one time for each version.
   - A version with a complete revoke has no check pods, so it is not in the sum.
-  - If the check pods of the versions are not in proportion to their weights, for example because one version is at the maximum of 10, a tenant gets less than its rate.
+  - If the check pods of the versions are not in proportion to their weights, for example because one version is at the maximum of 10, a tenant gets less than its rate. The same applies if a version has fewer check pods than it asks for (`ClaimCheckFewer`).
   - Each pod has its own token bucket, so a tenant can get one request from each pod at one time. This can be more than the burst of the `TenantQuota`. The rate over time stays correct. [#428](https://github.com/mohanraj00/koodam/issues/428) has the work for a burst that the pods share.
   - A `TenantQuota` with no `appRef` applies to each App of the namespace, and each App gives the tenant the full rate. For a rate of one App, set the `appRef`.
 - The file has the mark of the condition `QuotaExceeded`. While the mark is set, the claim check refuses each request of the tenant with `TenantQuotaExceeded`. Only the status `True` sets the mark. The status `Unknown` (the reason `RequestCountCapped`) sets no mark.

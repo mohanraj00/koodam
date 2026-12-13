@@ -190,7 +190,7 @@ func TestClaimCheckFullUpdate(t *testing.T) {
 	}
 	// With the 2 check pods of the old version, one place is free.
 	for _, o := range []client.Object{next, &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "kd-other",
-		Namespace: checkTestNS, Labels: map[string]string{claimUIDLabel: "other", claimNamespaceLabel: old.Namespace}},
+		Namespace: checkTestNS, Labels: map[string]string{claimUIDLabel: "other-uid", claimNamespaceLabel: old.Namespace}},
 		Spec: appsv1.DeploymentSpec{Replicas: new(int32(maxNamespaceCheckReplicas - 3))}}} {
 		if err := c.Create(ctx, o); err != nil {
 			t.Fatal(err)
@@ -222,6 +222,12 @@ func TestClaimCheckFullUpdate(t *testing.T) {
 		t.Fatal(err)
 	}
 	state(next, reasonClaimCheckFull, "")
+	// A user of the App namespace can make a Service that looks like one of an earlier release.
+	plain.Spec.Ports[0].TargetPort = intstr.FromInt32(claimPortBase)
+	if err := c.Update(ctx, plain); err != nil {
+		t.Fatal(err)
+	}
+	state(next, reasonClaimCheckFull, "")
 	if err := c.Delete(ctx, plain); err != nil {
 		t.Fatal(err)
 	}
@@ -235,6 +241,29 @@ func TestClaimCheckFullUpdate(t *testing.T) {
 	}
 	state(old, "Provisioned", checkTestNS)
 	state(next, "Provisioned", checkTestNS)
+
+	// A version that serves asks for more than the namespace permits. It keeps the number of its
+	// check pods, and it gets each other change, for example a new JWKS.
+	if err := c.Get(ctx, client.ObjectKeyFromObject(next), next); err != nil {
+		t.Fatal(err)
+	}
+	next.Spec.Replicas = new(int32(5))
+	if err := c.Update(ctx, next); err != nil {
+		t.Fatal(err)
+	}
+	r.Claim.JWKS = `{"keys":[{"kid":"next"}]}`
+	state(next, reasonClaimCheckFewer, checkTestNS)
+	check := &appsv1.Deployment{}
+	if err := c.Get(ctx, checkKey(next), check); err != nil {
+		t.Fatal(err)
+	}
+	if *check.Spec.Replicas != 2 || check.Spec.Template.Annotations[claimJWKSAnnotation] != r.Claim.JWKS {
+		t.Errorf("The check has %d pods and the JWKS %q.", *check.Spec.Replicas, check.Spec.Template.Annotations[claimJWKSAnnotation])
+	}
+	res, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(next)})
+	if err != nil || res.RequeueAfter != appLiveWait {
+		t.Errorf("The next reconcile is after %s, want %s: %v", res.RequeueAfter, appLiveWait, err)
+	}
 }
 
 // A change of an object in the check namespace starts a reconcile of its version. The same labels
@@ -247,6 +276,11 @@ func TestVersionOfCheck(t *testing.T) {
 	if len(got) != 1 || got[0].NamespacedName != client.ObjectKeyFromObject(av) {
 		t.Errorf("The check Deployment gives %v.", got)
 	}
+	r.Namespaces = []string{checkTestEntry}
+	if got := r.versionOfCheck(t.Context(), check); got != nil {
+		t.Errorf("A version of a namespace that the manager does not watch gives %v.", got)
+	}
+	r.Namespaces = nil
 	check.Namespace = checkTestApp
 	if got := r.versionOfCheck(t.Context(), check); got != nil {
 		t.Errorf("A Deployment of an App namespace gives %v.", got)
@@ -409,6 +443,9 @@ func makeSidecarVersion(t *testing.T, c client.Client, av *corev1beta1.AppVersio
 		t.Fatal(err)
 	}
 	live.Status.TenantTokenKey = checkTestOldKey
+	// The earlier release wrote this condition.
+	meta.SetStatusCondition(&live.Status.Conditions, metav1.Condition{Type: condClaimCheck,
+		Status: metav1.ConditionTrue, Reason: "Enforced"})
 	if err := c.Status().Update(ctx, live); err != nil {
 		t.Fatal(err)
 	}
@@ -435,6 +472,24 @@ func recordSteps(c client.WithWatch, av *corev1beta1.AppVersion, order *[]string
 			return w.Update(ctx, o, opts...)
 		},
 	})
+}
+
+// failToClose reconciles a version while the API server refuses the change of its NetworkPolicy. The
+// old path does not close, so the old pods continue to serve with their key.
+func failToClose(t *testing.T, c client.WithWatch, r *AppVersionReconciler, av *corev1beta1.AppVersion) {
+	t.Helper()
+	last := r.Client
+	r.Client = interceptor.NewClient(c, interceptor.Funcs{Update: func(ctx context.Context, w client.WithWatch,
+		o client.Object, opts ...client.UpdateOption) error {
+		if _, ok := o.(*networkingv1.NetworkPolicy); ok && o.GetNamespace() == av.Namespace {
+			return apierrors.NewServiceUnavailable("test")
+		}
+		return w.Update(ctx, o, opts...)
+	}})
+	if _, err := r.Reconcile(t.Context(), reconcile.Request{NamespacedName: client.ObjectKeyFromObject(av)}); err == nil {
+		t.Fatal("The reconcile must fail if the old path does not close.")
+	}
+	r.Client = last
 }
 
 // A version of a release with the check in the App pod keeps its old path until the check pods are
@@ -471,6 +526,9 @@ func TestClaimCheckCutover(t *testing.T) {
 	if svc := state(reasonClaimCheckNotReady, true); svc == nil || svc.Namespace != av.Namespace {
 		t.Errorf("Before the check is ready, the route must use the old Service: %v", svc)
 	}
+	if got := meta.FindStatusCondition(live.Status.Conditions, condClaimCheck); got.Reason != reasonClaimOldPath {
+		t.Errorf("Before the check is ready, the condition is %+v.", got)
+	}
 	old := &appsv1.Deployment{}
 	if err := c.Get(ctx, appKey, old); err != nil || !hasClaimSidecar(&old.Spec.Template.Spec) {
 		t.Fatalf("Before the check is ready, the pods of the App must stay: %v", err)
@@ -484,6 +542,10 @@ func TestClaimCheckCutover(t *testing.T) {
 	check.Status = appsv1.DeploymentStatus{Replicas: 1, UpdatedReplicas: 1, ReadyReplicas: 1}
 	if err := c.Status().Update(ctx, check); err != nil {
 		t.Fatal(err)
+	}
+	failToClose(t, c, r, av)
+	if svc := state(reasonClaimCheckNotReady, true); svc == nil || svc.Namespace != av.Namespace {
+		t.Errorf("Before the old path closes, the route must use the old Service: %v", svc)
 	}
 	order = nil
 	// The old Service has different ports, so the controller deletes it and tries again.
@@ -515,7 +577,9 @@ func TestClaimCheckCutover(t *testing.T) {
 	if got := claimCheck(); got.Status != metav1.ConditionFalse || got.Reason != reasonClaimOldPods {
 		t.Errorf("With an old pod, the condition is %+v.", got)
 	}
-	if err := c.Delete(ctx, oldPod); err != nil {
+	// An old pod that ended can stay in the API. It gets no request.
+	oldPod.Status.Phase = corev1.PodFailed
+	if err := c.Status().Update(ctx, oldPod); err != nil {
 		t.Fatal(err)
 	}
 	reconcileVersion(t, c, r, av)

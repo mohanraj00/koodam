@@ -365,7 +365,7 @@ func (r *AppVersionReconciler) apply(ctx context.Context, av *corev1beta1.AppVer
 		checkState = reason
 		// A version that waits for an object keeps the renew of its key.
 		setProvisioned(av, reason)
-		applied = reason == ""
+		applied = reason == "" || reason == reasonClaimCheckFewer
 	}
 	if av.Spec.Lifecycle != corev1beta1.AppVersionRetiring {
 		meta.SetStatusCondition(&av.Status.Conditions, metav1.Condition{Type: corev1beta1.AppVersionTrafficAllowed,
@@ -611,6 +611,10 @@ func setProvisioned(av *corev1beta1.AppVersion, reason string) {
 	case reasonClaimCheckFull:
 		c.Message = fmt.Sprintf("The versions of the namespace can have %d claim check pods together. This version waits.",
 			maxNamespaceCheckReplicas)
+	case reasonClaimCheckFewer:
+		c.Status = metav1.ConditionTrue
+		c.Message = fmt.Sprintf("The version serves with fewer claim check pods than it asks for. The versions of the namespace can have %d together.",
+			maxNamespaceCheckReplicas)
 	}
 	meta.SetStatusCondition(&av.Status.Conditions, c)
 }
@@ -778,13 +782,37 @@ func (r *AppVersionReconciler) applyVersion(ctx context.Context, av *corev1beta1
 	if !r.Claim.enabled() {
 		return r.applyObjects(ctx, av, deploy)
 	}
-	if reason, err := r.prepareCheck(ctx, av, old, deploy); reason != "" || err != nil {
+	// This is first, so that a version with no place makes no object in the check namespace.
+	places, err := r.checkPlaces(ctx, av)
+	if err != nil {
+		return "", err
+	}
+	if places == 0 && checkReplicas(av) > 0 {
+		return reasonClaimCheckFull, nil
+	}
+	if reason, err := r.prepareCheck(ctx, av, old, deploy, places); reason != "" || err != nil {
 		return reason, err
 	}
 	if reason, err := r.applyObjects(ctx, av, deploy); reason != "" || err != nil {
 		return reason, err
 	}
-	return r.openCheck(ctx, av, deploy)
+	// The old path is closed now, so no old check container signs a token for a new request.
+	public := ""
+	if r.Claim.tokenEnabled() {
+		if public, err = r.tenantTokenKey(ctx, av); err != nil {
+			return refusal(err)
+		}
+	}
+	if err := r.publishTokenKey(ctx, av, old, public); err != nil {
+		return "", err
+	}
+	if reason, err := r.openCheck(ctx, av, deploy); reason != "" || err != nil {
+		return reason, err
+	}
+	if places < checkReplicas(av) {
+		return reasonClaimCheckFewer, nil
+	}
+	return "", nil
 }
 
 // applyObjects makes the ServiceAccount, the Role, the RoleBinding, the Service and the

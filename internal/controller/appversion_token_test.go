@@ -88,7 +88,7 @@ func checkOf(t *testing.T, c client.Client, r *AppVersionReconciler, av *corev1b
 			t.Error("The pod of the App must have no check container and no seed.")
 		}
 	}
-	reason, err := r.prepareCheck(t.Context(), av, av.Status.DeepCopy(), d)
+	reason, err := r.prepareCheck(t.Context(), av, av.Status.DeepCopy(), d, checkReplicas(av))
 	if reason != "" || err != nil {
 		return nil, errors.Join(errors.New(reason), err)
 	}

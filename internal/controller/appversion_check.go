@@ -64,6 +64,9 @@ const (
 	// reasonClaimCheckFull is the reason of a version whose check pods do not fit in the maximum of
 	// its namespace.
 	reasonClaimCheckFull = "ClaimCheckFull"
+	// reasonClaimCheckFewer is the reason of a version that serves with fewer check pods than it
+	// asks for, because of the same maximum.
+	reasonClaimCheckFewer = "ClaimCheckFewer"
 	// claimCheckWait is the time between two checks of a version that waits for its check pods or
 	// for the end of its old pods.
 	claimCheckWait = 5 * time.Second
@@ -240,29 +243,33 @@ func (c AppClaimCheck) getCheck(ctx context.Context, reader client.Reader, av *c
 	return err == nil, err
 }
 
-// checkFull is true if the check pods of a version do not fit in the maximum of its namespace. A
-// version that has its check pods keeps them. The controller has 1 worker, thus 2 versions do not
-// take the last places at the same time.
-func (r *AppVersionReconciler) checkFull(ctx context.Context, av *corev1beta1.AppVersion) (bool, error) {
+// checkPlaces gives back the number of check pods that a version can have. If the maximum of the
+// namespace is too small for the number that it asks for, the version keeps the number that it has,
+// and a new version gets 0. The controller has 1 worker, thus 2 versions do not take the last
+// places at the same time.
+func (r *AppVersionReconciler) checkPlaces(ctx context.Context, av *corev1beta1.AppVersion) (int32, error) {
 	list := &appsv1.DeploymentList{}
 	if err := r.APIReader.List(ctx, list, client.InNamespace(r.Claim.Namespace),
 		client.MatchingLabels{claimNamespaceLabel: av.Namespace}); err != nil {
-		return false, err
+		return 0, err
 	}
-	want, others := int64(checkReplicas(av)), int64(0)
+	want, own, others := checkReplicas(av), int32(0), int64(0)
 	for i := range list.Items {
 		d := &list.Items[i]
-		n := int64(1)
+		n := int32(1)
 		if d.Spec.Replicas != nil {
-			n = int64(*d.Spec.Replicas)
+			n = *d.Spec.Replicas
 		}
-		if d.Labels[claimUIDLabel] != string(av.UID) {
-			others += n
-		} else if n >= want {
-			return false, nil
+		if d.Labels[claimUIDLabel] == string(av.UID) {
+			own = n
+		} else {
+			others += int64(n)
 		}
 	}
-	return want > 0 && others+want > maxNamespaceCheckReplicas, nil
+	if others+int64(want) <= maxNamespaceCheckReplicas {
+		return want, nil
+	}
+	return min(own, want), nil
 }
 
 // versionOfCheck gives back the version of an object in the check namespace. An object of a
@@ -272,22 +279,21 @@ func (r *AppVersionReconciler) versionOfCheck(_ context.Context, obj client.Obje
 	if obj.GetNamespace() != r.Claim.Namespace || l[claimNamespaceLabel] == "" || l[claimVersionLabel] == "" {
 		return nil
 	}
+	// The list of namespaces can be shorter than at the time of the create.
+	if len(r.Namespaces) > 0 && !slices.Contains(r.Namespaces, l[claimNamespaceLabel]) {
+		return nil
+	}
 	return []reconcile.Request{{NamespacedName: types.NamespacedName{
 		Namespace: l[claimNamespaceLabel], Name: l[claimVersionLabel]}}}
 }
 
 // prepareCheck makes the check pods of a version with their policy, their limits file and their
 // seed. A version from a release with the check in the App pod keeps its old path until the new
-// check pods are ready: then prepareCheck gives back reasonClaimCheckNotReady. The public key of
-// the tenant token is in the status before a check pod that serves can have the seed.
+// check pods are ready: until then prepareCheck gives back reasonClaimCheckNotReady. The public key
+// of the tenant token is in the status before a check pod that serves can have the seed. For the
+// old path, applyVersion writes it after the path closes. places is the number of check pods.
 func (r *AppVersionReconciler) prepareCheck(ctx context.Context, av *corev1beta1.AppVersion,
-	old *corev1beta1.AppVersionStatus, deploy *appsv1.Deployment) (string, error) {
-	// This is first, so that a version with no place makes no object in the check namespace.
-	if full, err := r.checkFull(ctx, av); err != nil {
-		return "", err
-	} else if full {
-		return reasonClaimCheckFull, nil
-	}
+	old *corev1beta1.AppVersionStatus, deploy *appsv1.Deployment, places int32) (string, error) {
 	app := &appsv1.Deployment{}
 	found, err := r.getOwned(ctx, av, app)
 	if err != nil {
@@ -304,16 +310,8 @@ func (r *AppVersionReconciler) prepareCheck(ctx context.Context, av *corev1beta1
 			return refusal(err)
 		}
 	}
-	writeKey := func() error {
-		av.Status.TenantTokenKey = public
-		if err := r.writeStatus(ctx, av, old); err != nil {
-			return err
-		}
-		*old = *av.Status.DeepCopy()
-		return nil
-	}
 	if !oldPath {
-		if err := writeKey(); err != nil {
+		if err := r.publishTokenKey(ctx, av, old, public); err != nil {
 			return "", err
 		}
 	}
@@ -339,6 +337,7 @@ func (r *AppVersionReconciler) prepareCheck(ctx context.Context, av *corev1beta1
 	if err != nil {
 		return "", err
 	}
+	check.Spec.Replicas = &places
 	have := &appsv1.Deployment{}
 	switch found, err := r.Claim.getCheck(ctx, r.APIReader, av, have); {
 	case err != nil:
@@ -355,13 +354,21 @@ func (r *AppVersionReconciler) prepareCheck(ctx context.Context, av *corev1beta1
 			return refusal(err)
 		}
 	}
-	if !oldPath {
-		return "", nil
-	}
-	if !podsReady(have) {
+	if oldPath && !podsReady(have) {
 		return reasonClaimCheckNotReady, nil
 	}
-	return "", writeKey()
+	return "", nil
+}
+
+// publishTokenKey writes the public key of the tenant token to the status.
+func (r *AppVersionReconciler) publishTokenKey(ctx context.Context, av *corev1beta1.AppVersion,
+	old *corev1beta1.AppVersionStatus, public string) error {
+	av.Status.TenantTokenKey = public
+	if err := r.writeStatus(ctx, av, old); err != nil {
+		return err
+	}
+	*old = *av.Status.DeepCopy()
+	return nil
 }
 
 // openCheck makes the Service of the check after the old path is closed. The App controller sends
@@ -417,7 +424,18 @@ func (r *AppVersionReconciler) sidecarPods(ctx context.Context, av *corev1beta1.
 		client.MatchingLabels(appVersionLabels(av))); err != nil {
 		return false, err
 	}
-	return slices.ContainsFunc(pods.Items, func(p corev1.Pod) bool { return hasClaimSidecar(&p.Spec) }), nil
+	return slices.ContainsFunc(pods.Items, func(p corev1.Pod) bool {
+		// A pod that ended, for example after an eviction, gets no request and can stay for a long time.
+		return hasClaimSidecar(&p.Spec) && p.Status.Phase != corev1.PodFailed && p.Status.Phase != corev1.PodSucceeded
+	}), nil
+}
+
+// claimOldPath tells if a version served with the claim check before its check pods existed. Only the
+// controller writes the status. A user of the App namespace can make a Service or a Deployment that
+// looks like one of an earlier release, so these objects are not sufficient for the route.
+func claimOldPath(av *corev1beta1.AppVersion) bool {
+	c := meta.FindStatusCondition(av.Status.Conditions, condClaimCheck)
+	return c != nil && (c.Status == metav1.ConditionTrue || c.Reason == reasonClaimOldPath)
 }
 
 // claimCondition writes the condition ClaimCheck of a version, or removes it if the check is off.
@@ -431,7 +449,12 @@ func (r *AppVersionReconciler) claimCondition(ctx context.Context, av *corev1bet
 	if oldPods, err = r.sidecarPods(ctx, av); err != nil {
 		return false, err
 	}
-	meta.SetStatusCondition(&av.Status.Conditions, r.Claim.condition(policy, applied, oldPods, av.Generation))
+	cond := r.Claim.condition(policy, applied, oldPods, av.Generation)
+	if cond.Reason == reasonClaimNotApplied && oldPods && claimOldPath(av) {
+		cond.Reason = reasonClaimOldPath
+		cond.Message = "The version serves with the check container of an earlier release until its check pods can serve."
+	}
+	meta.SetStatusCondition(&av.Status.Conditions, cond)
 	return oldPods, nil
 }
 
@@ -446,9 +469,9 @@ func (r *AppVersionReconciler) gateWaitsForCheck(av *corev1beta1.AppVersion) boo
 // condition Provisioned, and after is the time with no wait for the check.
 func (r *AppVersionReconciler) checkWait(av *corev1beta1.AppVersion, reason string, after time.Duration) time.Duration {
 	if reason == reasonClaimCheckNotReady || r.gateWaitsForCheck(av) {
-		return claimCheckWait
+		return sooner(after, claimCheckWait)
 	}
-	if reason == reasonClaimCheckFull {
+	if reason == reasonClaimCheckFull || reason == reasonClaimCheckFewer {
 		return sooner(after, appLiveWait)
 	}
 	return after
