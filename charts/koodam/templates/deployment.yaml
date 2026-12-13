@@ -132,6 +132,13 @@ spec:
         {{- $labels = append $labels (printf "%s=%s" $k $v) }}
         {{- end }}
         - "--egress-proxy-pod-labels={{ join "," $labels }}"
+        {{- if dig "startGuard" "enabled" true .Values.egressProxy }}
+        # The containers of a pod start only after the NetworkPolicy of the pod is active.
+        - --start-guard
+        {{- with dig "networkPolicy" "namespaces" list (.Values.workspace | default dict) }}
+        - "--start-guard-namespaces={{ join "," . }}"
+        {{- end }}
+        {{- end }}
         {{- end }}
         {{- if .Values.apps.enabled }}
         - --apps-enabled

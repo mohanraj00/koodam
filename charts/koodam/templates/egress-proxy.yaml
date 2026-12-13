@@ -3,6 +3,9 @@
 {{- if or (not $ep.httpPorts) (not $ep.connectPorts) }}
 {{- fail "egressProxy.httpPorts and egressProxy.connectPorts must have items." }}
 {{- end }}
+{{- if or (has (int $ep.port) (list 8081 8083 8084)) (has (int $ep.totalsPort) (list 8081 8083 8084)) }}
+{{- fail "egressProxy.port and egressProxy.totalsPort must not be 8081, 8083 or 8084. The proxy uses these ports for the start guard and for its health answer." }}
+{{- end }}
 {{- $name := printf "%s-egress-proxy" (include "koodam.fullname" .) -}}
 {{- $np := dig "networkPolicy" dict (.Values.workspace | default dict) | default dict -}}
 {{- $namespaces := $np.namespaces | default list -}}
@@ -17,6 +20,34 @@ a tenant. It then reads the public key of the token from the status of the AppVe
 {{- $claim := $apps.claimCheck | default dict -}}
 {{- $tenantTokens := and $apps.enabled $claim.issuer $claim.tenantClaim $claim.tenantToken -}}
 {{- $epnp := $ep.networkPolicy | default dict -}}
+{{- /* The start guard never finds an active policy if the Agent and Workspace pods can reach each
+address on its port. The chart cannot find each such rule: a selector or a smaller range can also
+permit the proxy pods. */ -}}
+{{- if and (dig "startGuard" "enabled" true $ep) $namespaces }}
+{{- range $rule := $np.extraEgress }}
+{{- $everywhere := not $rule.to -}}
+{{- range $peer := $rule.to }}
+{{- if and $peer.ipBlock (eq $peer.ipBlock.cidr "0.0.0.0/0") (not $peer.ipBlock.except) }}
+{{- $everywhere = true -}}
+{{- end }}
+{{- end }}
+{{- $open := not $rule.ports -}}
+{{- range $p := $rule.ports }}
+{{- if eq ($p.protocol | default "TCP") "TCP" }}
+{{- if not $p.port }}
+{{- $open = true -}}
+{{- else if eq (toString $p.port) "policy-forbid" }}
+{{- $open = true -}}
+{{- else if and (le (int $p.port) 8081) (ge (int ($p.endPort | default $p.port)) 8081) }}
+{{- $open = true -}}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- if and $everywhere $open }}
+{{- fail "A rule of workspace.networkPolicy.extraEgress permits TCP port 8081 to each address. Then the start guard cannot find that the policy is active, and no Agent or Workspace pod starts. Limit the ports or the addresses of the rule, or set egressProxy.startGuard.enabled to false." }}
+{{- end }}
+{{- end }}
+{{- end }}
 {{- $podLabels := include "koodam.gatewaySelector" (list . "egress-proxy") | fromYaml -}}
 {{- /* A spread item with no labelSelector gets the labels of the proxy pods of this release. */ -}}
 {{- $spread := list -}}
@@ -192,6 +223,19 @@ spec:
     protocol: TCP
     port: 80
     targetPort: http
+  # The start guard of the App, Agent and Workspace pods tests this port. The policy of these pods
+  # forbids it. It accepts and closes each connection. The number permits a proxy pod of an older
+  # release during an upgrade: its port 8081 has a different name.
+  - name: policy-forbid
+    protocol: TCP
+    port: 8081
+    targetPort: 8081
+  # The start guard of the gate pods tests the two ports. The policy of a gate pod permits only
+  # this one. It also accepts and closes each connection.
+  - name: policy-test
+    protocol: TCP
+    port: 8083
+    targetPort: policy-test
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -228,7 +272,10 @@ spec:
         - /egress-proxy
         args:
         - "--listen=:{{ $ep.port }}"
-        - --probe-address=:8081
+        # Only the kubelet uses the probe port. The Service does not have it.
+        - --probe-address=:8084
+        - --forbidden-test-address=:8081
+        - --policy-test-address=:8083
         - "--gateway-url={{ include "koodam.gatewayUrl" . }}"
         - "--http-ports={{ join "," $ep.httpPorts }}"
         - "--connect-ports={{ join "," $ep.connectPorts }}"
@@ -279,8 +326,14 @@ spec:
         - containerPort: 8080
           name: http
           protocol: TCP
-        - containerPort: 8081
+        - containerPort: 8084
           name: health
+          protocol: TCP
+        - containerPort: 8081
+          name: policy-forbid
+          protocol: TCP
+        - containerPort: 8083
+          name: policy-test
           protocol: TCP
         - containerPort: {{ int $ep.totalsPort }}
           name: totals
@@ -371,10 +424,16 @@ spec:
       port: 8443
     - protocol: TCP
       port: 8080
-  # The kubelet probes. Some network plugins apply the policy to the traffic from the node.
+  # The kubelet probes, and the two ports of the start guard. Some network plugins apply the policy to
+  # the traffic from the node. The ports of the guard must have no source rule: only the policy of the
+  # pod can block its test.
   - ports:
     - protocol: TCP
+      port: 8084
+    - protocol: TCP
       port: 8081
+    - protocol: TCP
+      port: 8083
   # Only the controller pods can read the egress byte totals of the runs.
   - from:
     - podSelector:

@@ -242,6 +242,16 @@ egressProxy:
   # their DNS server and their proxy. It is necessary if enabled is true.
   clusterIP: ""
   port: 3128
+  # The start guard. If it is on, the first init container of each App and evidence gate pod, and
+  # of each Agent and Workspace pod in workspace.networkPolicy.namespaces, waits until the
+  # NetworkPolicy of the pod is active. No container of the user starts before that. Each pod start
+  # takes 2 seconds or more longer. A pod does not start if no policy blocks TCP port 8081 of the
+  # proxy pods for it, for example on a cluster whose network plugin does not enforce NetworkPolicy,
+  # or with a wide rule in workspace.networkPolicy.extraEgress. The condition StartGuard then gives
+  # the reason, and the condition Evidence gives it for a gate pod. If the guard is off, the
+  # containers of a pod start with no wait for the policy.
+  startGuard:
+    enabled: true
   # The permitted ports for plain HTTP and for CONNECT. Each list must have items.
   httpPorts: ["80"]
   connectPorts: ["443"]

@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strings"
 	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -78,28 +79,39 @@ func (r *AppVersionReconciler) applyGate(ctx context.Context, av *corev1beta1.Ap
 	}
 	subject, target := gateSubject(av, digest), r.gateTarget(av, deploy)
 	policy := r.gatePolicy(av, appContainer(&deploy.Spec.Template.Spec).Ports)
+	want := gateJob(av, target, subject)
+	r.Egress.addStartGuard(&want.Spec.Template.Spec, r.Egress.guardsApps(), egressTestPort)
 	job := &batchv1.Job{}
 	err := r.APIReader.Get(ctx, types.NamespacedName{Namespace: av.Namespace, Name: gateName(av)}, job)
 	switch {
 	case apierrors.IsNotFound(err):
-		return r.startGate(ctx, av, policy, gateJob(av, target, subject), set)
+		return r.startGate(ctx, av, policy, want, set)
 	case err != nil:
 		return err
 	case !metav1.IsControlledBy(job, av):
 		set(metav1.ConditionUnknown, corev1beta1.EvidenceWaiting, "A Job with the name of the gate Job is not from this version.")
 		return nil
 	}
-	if c := job.Spec.Template.Spec.InitContainers; len(c) != 1 || !slices.ContainsFunc(c[0].Env, func(e corev1.EnvVar) bool {
+	rest, guarded := r.Egress.cutGateGuard(job.Spec.Template.Spec)
+	if c := rest.InitContainers; !guarded || len(c) != 1 || !slices.ContainsFunc(c[0].Env, func(e corev1.EnvVar) bool {
 		return e.Name == gateTargetEnv && e.Value == target
 	}) {
-		// The Job is from before a change of the claim check, so its requests go to the old address.
+		// The Job is from before a change of the claim check, so its requests go to the old address,
+		// or it does not have the start guard of this release.
 		uid := job.UID
 		if err := r.Delete(ctx, job, client.Preconditions{UID: &uid},
 			client.PropagationPolicy(metav1.DeletePropagationBackground)); client.IgnoreNotFound(err) != nil {
 			return err
 		}
-		set(metav1.ConditionUnknown, corev1beta1.EvidenceWaiting, "The address of the version changed, so the gate starts again.")
+		set(metav1.ConditionUnknown, corev1beta1.EvidenceWaiting, "The address or the start guard of the version changed, so the gate starts again.")
 		return nil
+	}
+	note := ""
+	if phase, _, _ := jobEnd(job); phase != corev1beta1.AgentSucceeded {
+		// The pod of an earlier try can stay after a try that passed.
+		if note, err = r.gateGuardNote(ctx, av, job); err != nil {
+			return err
+		}
 	}
 	for _, c := range job.Status.Conditions {
 		switch {
@@ -108,7 +120,12 @@ func (r *AppVersionReconciler) applyGate(ctx context.Context, av *corev1beta1.Ap
 			if gateRecordKind(av) == corev1beta1.EvidenceReleaseRecord {
 				msg += " The time in deadlineSeconds is for all gate files of releaseGates together."
 			}
-			set(metav1.ConditionFalse, corev1beta1.EvidenceJobFailed, msg)
+			if last := meta.FindStatusCondition(av.Status.Conditions, corev1beta1.AppVersionEvidence); note == "" &&
+				last != nil && strings.HasSuffix(last.Message, gateGuardWaits) {
+				// The deadline of the Job deletes the pod, so the last message is the only record.
+				note = gateGuardWaits
+			}
+			set(metav1.ConditionFalse, corev1beta1.EvidenceJobFailed, msg+note)
 			return nil
 		case c.Type == batchv1.JobComplete && c.Status == corev1.ConditionTrue:
 			return r.checkGate(ctx, av, job, target, subject, set)
@@ -122,7 +139,7 @@ func (r *AppVersionReconciler) applyGate(ctx context.Context, av *corev1beta1.Ap
 	} else if err != nil {
 		return err
 	}
-	set(metav1.ConditionUnknown, corev1beta1.EvidenceRunning, "The gate Job runs.")
+	set(metav1.ConditionUnknown, corev1beta1.EvidenceRunning, "The gate Job runs."+note)
 	return nil
 }
 
@@ -214,7 +231,7 @@ func (r *AppVersionReconciler) checkGate(ctx context.Context, av *corev1beta1.Ap
 	var reports []string
 	for i := range pods.Items {
 		p := &pods.Items[i]
-		if !metav1.IsControlledBy(p, job) || p.Status.Phase != corev1.PodSucceeded || !isGatePod(&p.Spec, av, target) {
+		if !metav1.IsControlledBy(p, job) || p.Status.Phase != corev1.PodSucceeded || !r.isGatePod(&p.Spec, av, target) {
 			continue
 		}
 		for _, s := range p.Status.ContainerStatuses {

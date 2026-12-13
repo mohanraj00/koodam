@@ -388,3 +388,19 @@ func TestEgressTotalsReader(t *testing.T) {
 		}
 	}
 }
+
+func TestLoadStartGuard(t *testing.T) {
+	const image, ip = "example.com/koodam:v1", "10.96.0.50"
+	got, err := loadStartGuard(true, "team-a,team-b", image, ip)
+	if err != nil || got.Image != image || !slices.Equal(got.Namespaces, []string{"team-a", "team-b"}) {
+		t.Errorf("got %+v and %v", got, err)
+	}
+	if got, err := loadStartGuard(false, "team-a", image, ip); err != nil || got.Image != "" {
+		t.Errorf("off: got %+v and %v", got, err)
+	}
+	for _, c := range [][3]string{{"", "", ip}, {"", image, ""}, {"Not_A_Name", image, ip}} {
+		if _, err := loadStartGuard(true, c[0], c[1], c[2]); err == nil {
+			t.Errorf("%q: got no error", c)
+		}
+	}
+}

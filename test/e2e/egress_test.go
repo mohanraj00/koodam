@@ -94,9 +94,9 @@ var _ = Describe("Traced egress", Ordered, Label("egress"), func() {
 	)
 	var koodam, agentPod, wsPod, runID string
 
-	// kexec runs a shell command in the first container of pod in egNS.
+	// kexec runs a shell command in the first container of pod in egNS. It gives back the standard output.
 	kexec := func(pod, shell, command string) (string, error) {
-		return utils.Run(exec.Command("kubectl", "exec", "-n", egNS, pod, "--", shell, "-c", command))
+		return utils.Stdout(exec.Command("kubectl", "exec", "-n", egNS, pod, "--", shell, "-c", command))
 	}
 	// reach is true if pod opens a TCP connection to host/port in 5 seconds. The Workspace image
 	// has bash and no nc. The curl image of the other pods has the busybox nc.
@@ -361,6 +361,26 @@ gateway:
 				Expect(reach(pod, a.addr)).To(BeFalse(), pod+" can make "+a.what+": "+a.addr)
 			}
 			Expect(dnsUDP(pod, udpServer)).To(BeFalse(), pod+" can make a direct UDP DNS query to "+udpServer+".")
+		}
+
+		// The runs start at different times of the update period of the network plugin. The first act of a
+		// run is a direct call, and the policy must refuse it.
+		const runs = 10
+		By("checking that the policy is active at the first act of each run")
+		for i := range runs {
+			a := sampleAgent(fmt.Sprintf("egress-start-%d", i),
+				"for i in 1 2 3 4 5; do nc -z -w 1 "+controlIP+" 9000 && exit 1; done; exit 0")
+			a.Namespace = egNS
+			Expect(k8s.Create(ctx, a)).To(Succeed())
+			time.Sleep(1300 * time.Millisecond)
+		}
+		for i := range runs {
+			a := &corev1beta1.Agent{}
+			Eventually(func(g Gomega) {
+				g.Expect(k8s.Get(ctx, client.ObjectKey{Namespace: egNS, Name: fmt.Sprintf("egress-start-%d", i)}, a)).To(Succeed())
+				g.Expect(a.Status.Phase).To(Or(Equal(corev1beta1.AgentSucceeded), Equal(corev1beta1.AgentFailed)))
+			}, 3*time.Minute, time.Second).Should(Succeed())
+			Expect(a.Status.Phase).To(Equal(corev1beta1.AgentSucceeded), "The policy did not refuse the first call of the run %d.", i)
 		}
 
 		By("checking that the proxy refuses a CONNECT to port 22")

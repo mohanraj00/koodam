@@ -171,6 +171,31 @@ var _ = Describe("AppVersion controller", func() {
 		})
 	})
 
+	It("starts the guard before each other container of the App pod, also after a change of the proxy", func() {
+		on := guardedEgress()
+		rec.Egress.Namespace, rec.Egress.PodLabels = on.Namespace, on.PodLabels
+		newApp(2)
+		newVersion(name)
+		mustReconcile()
+		containers := func() []corev1.Container {
+			d := &appsv1.Deployment{}
+			Expect(k8sClient.Get(ctx, nn("kd-"+name), d)).To(Succeed())
+			return d.Spec.Template.Spec.InitContainers
+		}
+		Expect(containers()).To(BeEmpty())
+		// An upgrade turns the guard on. The template of each version then gets it.
+		rec.Egress.Guard = on.Guard
+		Expect(mustReconcile().RequeueAfter).To(Equal(startGuardWait))
+		Expect(containers()).To(HaveLen(1))
+		Expect(containers()[0].Name).To(Equal(startGuardContainer))
+		av := version(name)
+		av.Spec.Template.PodTemplate.Spec.InitContainers = userSidecar()
+		pod, err := rec.deployment(ctx, av, testProfile)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(pod.Spec.Template.Spec.InitContainers).To(HaveLen(2))
+		Expect(pod.Spec.Template.Spec.InitContainers[0].Name).To(Equal(startGuardContainer))
+	})
+
 	It("makes a default-deny NetworkPolicy with egress to the proxy only, and then the egress is traced", func() {
 		proxy := map[string]string{"app.kubernetes.io/component": "egress-proxy"}
 		rec.Egress.Namespace, rec.Egress.PodLabels = "koodam-system", proxy

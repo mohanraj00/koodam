@@ -19,6 +19,7 @@ package controller
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -102,6 +103,7 @@ func (r *WorkspaceReconciler) mergedStatefulSet(ctx context.Context, ws *corev1b
 		return nil, err
 	}
 	r.Egress.apply(&tmpl.Spec, ws.Namespace)
+	r.Egress.addStartGuard(&tmpl.Spec, r.Egress.guardsNamespace(ws.Namespace), r.Egress.Port)
 	sts.Spec.Template = tmpl
 	return sts, nil
 }
@@ -126,6 +128,10 @@ func withPodTemplate(ctx context.Context, rd client.Reader, ns string, base core
 			return base, err
 		}
 		errs = append(errs, claims...)
+	}
+	isGuard := func(c corev1.Container) bool { return c.Name == startGuardContainer }
+	if slices.ContainsFunc(t.Spec.InitContainers, isGuard) || slices.ContainsFunc(t.Spec.Containers, isGuard) {
+		errs = append(errs, field.Forbidden(path.Child("spec"), "Koodam uses the container name "+startGuardContainer+"."))
 	}
 	if len(errs) > 0 {
 		return base, &invalidTemplateError{errs: errs}

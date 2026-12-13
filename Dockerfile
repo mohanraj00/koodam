@@ -30,6 +30,7 @@ RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} go build -a -o ha
 RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} go build -a -o egress-proxy ./cmd/egress-proxy
 RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} go build -a -o agent-admission ./cmd/agent-admission
 RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} go build -a -o output-digest ./cmd/output-digest
+RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} go build -a -o start-guard ./cmd/start-guard
 RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} go build -a -o app-claim-check ./cmd/app-claim-check
 RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} go build -a -o conversion ./cmd/conversion
 RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} go build -a -o model-files ./cmd/model-files
@@ -60,6 +61,7 @@ COPY --from=builder /workspace/harness-install .
 COPY --from=builder /workspace/egress-proxy .
 COPY --from=builder /workspace/agent-admission .
 COPY --from=builder /workspace/output-digest .
+COPY --from=builder /workspace/start-guard .
 COPY --from=builder /workspace/app-claim-check .
 COPY --from=builder /workspace/conversion .
 COPY --from=builder /workspace/model-files .

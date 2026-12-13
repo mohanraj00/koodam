@@ -35,6 +35,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
+	"k8s.io/client-go/tools/events"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
@@ -321,6 +322,89 @@ var _ = Describe("AppVersion evidence gate", func() {
 		expectEvidence(metav1.ConditionTrue, corev1beta1.EvidencePassed)
 		run()
 		Expect(policy("kd-" + name).Spec.Ingress).To(BeEmpty())
+	})
+
+	It("starts the gate after its policy is active, and shows why a gate pod waits", func() {
+		rec.Egress = guardedEgress()
+		newVersion(appImage, true)
+		run()
+		job := ready()
+		Expect(job.Spec.Template.Spec.InitContainers[0].Name).To(Equal(startGuardContainer))
+		message := func(status metav1.ConditionStatus, reason string) string {
+			GinkgoHelper()
+			av := expectEvidence(status, reason)
+			return meta.FindStatusCondition(av.Status.Conditions, corev1beta1.AppVersionEvidence).Message
+		}
+		Expect(message(metav1.ConditionUnknown, corev1beta1.EvidenceRunning)).To(Equal("The gate Job runs."))
+
+		// The proxy does not answer, so the guard runs for a long time. Then the deadline ends the Job.
+		p := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: name + "-waits", Namespace: ns,
+			Labels: map[string]string{batchv1.JobNameLabel: job.Name}}, Spec: job.Spec.Template.Spec}
+		Expect(k8sClient.Create(ctx, p)).To(Succeed())
+		DeferCleanup(func() { Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, p))).To(Succeed()) })
+		p.Status.InitContainerStatuses = []corev1.ContainerStatus{{Name: startGuardContainer, State: corev1.ContainerState{
+			Running: &corev1.ContainerStateRunning{StartedAt: metav1.NewTime(now.Add(-time.Minute))}}}}
+		Expect(k8sClient.Status().Update(ctx, p)).To(Succeed())
+		res, err := rec.Reconcile(ctx, reconcile.Request{NamespacedName: nn(name)})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(res.RequeueAfter).To(BeNumerically("<=", startGuardWait))
+		Expect(message(metav1.ConditionUnknown, corev1beta1.EvidenceRunning)).To(HaveSuffix(gateGuardWaits))
+		Expect(k8sClient.Delete(ctx, p, client.GracePeriodSeconds(0))).To(Succeed())
+		end(job, false)
+		run()
+		Expect(message(metav1.ConditionFalse, corev1beta1.EvidenceJobFailed)).To(HaveSuffix(gateGuardWaits))
+	})
+
+	It("writes no event about an earlier gate pod after the gate passed", func() {
+		rec.Egress = guardedEgress()
+		events := events.NewFakeRecorder(20)
+		rec.Recorder = events
+		newVersion(appImage, true)
+		run()
+		job := ready()
+		p := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: name + "-open", Namespace: ns,
+			Labels: map[string]string{batchv1.JobNameLabel: job.Name}}, Spec: job.Spec.Template.Spec}
+		Expect(k8sClient.Create(ctx, p)).To(Succeed())
+		DeferCleanup(func() { Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, p))).To(Succeed()) })
+		p.Status.Phase = corev1.PodFailed
+		p.Status.InitContainerStatuses = guardPod(nil).Status.InitContainerStatuses
+		Expect(k8sClient.Status().Update(ctx, p)).To(Succeed())
+		pod(job, report(0, "pass", subject()), nil)
+		end(job, true)
+		run()
+		expectEvidence(metav1.ConditionTrue, corev1beta1.EvidencePassed)
+		run()
+		close(events.Events)
+		for e := range events.Events {
+			Expect(e).NotTo(ContainSubstring(reasonPolicyNotActive))
+		}
+	})
+
+	It("accepts the report only of a pod with the start guard", func() {
+		rec.Egress = guardedEgress()
+		newVersion(appImage, true)
+		run()
+		job := ready()
+		pod(job, report(0, "pass", subject()), func(p *corev1.PodSpec) { p.InitContainers = p.InitContainers[1:] })
+		end(job, true)
+		run()
+		expectEvidence(metav1.ConditionFalse, corev1beta1.EvidenceNotVerified)
+	})
+
+	It("accepts the report of a pod with the start guard, and starts a Job with no guard again", func() {
+		newVersion(appImage, true)
+		run()
+		old := ready()
+		rec.Egress = guardedEgress()
+		run()
+		expectEvidence(metav1.ConditionUnknown, corev1beta1.EvidenceWaiting)
+		Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, old, client.GracePeriodSeconds(0)))).To(Succeed())
+		job := ready()
+		Expect(job.UID).NotTo(Equal(old.UID))
+		pod(job, report(0, "pass", subject()), nil)
+		end(job, true)
+		run()
+		expectEvidence(metav1.ConditionTrue, corev1beta1.EvidencePassed)
 	})
 
 	It("waits if a NetworkPolicy with the name of the gate policy is not from the version", func() {

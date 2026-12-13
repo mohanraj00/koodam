@@ -618,7 +618,7 @@ for a in sys.argv[1:]:
 			`-d '{"model":"` + mockModel + `","messages":[{"role":"user","content":"hi"}],"user":"` + tenant + `"}' ` +
 			`"$OPENAI_BASE_URL/chat/completions"`
 		Eventually(func() string {
-			out, _ := utils.Run(exec.Command("kubectl", "exec", "-n", appNS, pod, "--", "sh", "-c", curl))
+			out, _ := utils.Stdout(exec.Command("kubectl", "exec", "-n", appNS, pod, "--", "sh", "-c", curl))
 			return out
 		}, time.Minute, 2*time.Second).Should(Equal("200"), "The model call of the Agent pod did not work.")
 		Eventually(func() int { return count(egress.NoTenantCustomer) }, 3*time.Minute, 2*time.Second).

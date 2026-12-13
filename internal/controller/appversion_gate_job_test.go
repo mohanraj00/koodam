@@ -17,6 +17,7 @@ limitations under the License.
 package controller
 
 import (
+	"slices"
 	"strings"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -193,6 +194,53 @@ var _ = Describe("AppVersion gate Job", func() {
 		av := newVersion()
 		av.Spec.Gate.Nookku.DeadlineSeconds = nil
 		Expect(gateJob(av, target, subject).Spec.ActiveDeadlineSeconds).To(HaveValue(Equal(int64(gateDeadlineSeconds))))
+	})
+
+	It("puts the start guard first in the gate pod, and opens only the test port of the proxy for it", func() {
+		av := newVersion()
+		r := &AppVersionReconciler{Egress: guardedEgress()}
+		pod := func() corev1.PodSpec {
+			p := gatePod(av, target, subject)
+			r.Egress.addStartGuard(&p, true, egressTestPort)
+			return p
+		}
+		p := pod()
+		Expect(p.InitContainers).To(HaveLen(2))
+		Expect(p.InitContainers[0].Command).To(Equal([]string{"/start-guard",
+			"--permitted=10.96.0.53:8083", "--forbidden=10.96.0.53:8081"}))
+		Expect(r.isGatePod(&p, av, target)).To(BeTrue())
+
+		egress := r.gatePolicy(av, []corev1.ContainerPort{{ContainerPort: 8080}}).Spec.Egress
+		Expect(egress).To(HaveLen(3))
+		Expect(egress[2].To).To(Equal([]networkingv1.NetworkPolicyPeer{r.Egress.proxyPeer()}))
+		Expect(egress[2].Ports).To(HaveLen(1))
+		Expect(egress[2].Ports[0].Port.IntValue()).To(Equal(egressTestPort))
+
+		always := corev1.ContainerRestartPolicyAlways
+		for name, change := range map[string]func(*corev1.PodSpec){
+			"no guard":                 func(p *corev1.PodSpec) { p.InitContainers = p.InitContainers[1:] },
+			"no init container":        func(p *corev1.PodSpec) { p.InitContainers = nil },
+			"the guard is second":      func(p *corev1.PodSpec) { slices.Reverse(p.InitContainers) },
+			"two guards":               func(p *corev1.PodSpec) { p.InitContainers = append(p.InitContainers[:1:1], p.InitContainers...) },
+			"a different name":         func(p *corev1.PodSpec) { p.InitContainers[0].Name = "x" },
+			"a different image":        func(p *corev1.PodSpec) { p.InitContainers[0].Image = gateTestOtherImage },
+			"a different argv":         func(p *corev1.PodSpec) { p.InitContainers[0].Command[2] = "--forbidden=10.96.0.53:1" },
+			"args":                     func(p *corev1.PodSpec) { p.InitContainers[0].Args = []string{"x"} },
+			"an env":                   func(p *corev1.PodSpec) { p.InitContainers[0].Env = make([]corev1.EnvVar, 1) },
+			"an env from a Secret":     func(p *corev1.PodSpec) { p.InitContainers[0].EnvFrom = make([]corev1.EnvFromSource, 1) },
+			"a mount":                  func(p *corev1.PodSpec) { p.InitContainers[0].VolumeMounts = make([]corev1.VolumeMount, 1) },
+			"a sidecar":                func(p *corev1.PodSpec) { p.InitContainers[0].RestartPolicy = &always },
+			"a different verify image": func(p *corev1.PodSpec) { p.Containers[0].Image = gateTestOtherImage },
+		} {
+			p := pod()
+			change(&p)
+			Expect(r.isGatePod(&p, av, target)).To(BeFalse(), name)
+		}
+		// With the guard off, only a pod with no guard is the gate pod.
+		off, plain := &AppVersionReconciler{}, gatePod(av, target, subject)
+		Expect(off.isGatePod(&plain, av, target)).To(BeTrue())
+		Expect(off.isGatePod(&p, av, target)).To(BeFalse())
+		Expect(off.gatePolicy(av, nil).Spec.Egress).To(HaveLen(2))
 	})
 
 	It("knows the pod of the gate Job by its containers, and not by the subject in its argv", func() {
