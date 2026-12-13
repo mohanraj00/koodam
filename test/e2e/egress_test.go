@@ -94,9 +94,9 @@ var _ = Describe("Traced egress", Ordered, Label("egress"), func() {
 	)
 	var koodam, agentPod, wsPod, runID string
 
-	// kexec runs a shell command in the first container of pod in egNS.
+	// kexec runs a shell command in the first container of pod in egNS. It gives back the standard output.
 	kexec := func(pod, shell, command string) (string, error) {
-		return utils.Run(exec.Command("kubectl", "exec", "-n", egNS, pod, "--", shell, "-c", command))
+		return utils.Stdout(exec.Command("kubectl", "exec", "-n", egNS, pod, "--", shell, "-c", command))
 	}
 	// reach is true if pod opens a TCP connection to host/port in 5 seconds. The Workspace image
 	// has bash and no nc. The curl image of the other pods has the busybox nc.

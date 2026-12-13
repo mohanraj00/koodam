@@ -77,7 +77,7 @@ exec docker-entrypoint.sh postgres -c ssl=on -c ssl_cert_file=/tmp/tls.crt -c ss
 
 	// sh runs a shell command in a pod or a Deployment of the App namespace.
 	sh := func(target, command string) (string, error) {
-		out, err := utils.Run(exec.Command("kubectl", "exec", "-n", appNS, target, "--", "sh", "-c", command))
+		out, err := utils.Stdout(exec.Command("kubectl", "exec", "-n", appNS, target, "--", "sh", "-c", command))
 		return strings.TrimSpace(out), err
 	}
 	app := func(version string) string { return "deployment/kd-" + version }
@@ -362,9 +362,8 @@ exec docker-entrypoint.sh postgres -c ssl=on -c ssl_cert_file=/tmp/tls.crt -c ss
 			return sh(app(v2), `psql "$(echo "$DATABASE_URL" | sed 's/@[^:]*:/@`+name+`:/')&hostaddr=`+extAddr+`" -qAtc "SELECT 1"`)
 		}
 		Expect(withName(certName)).To(Equal("1"))
-		out, err := withName("other.library.example")
-		Expect(err).To(HaveOccurred())
-		Expect(out).To(ContainSubstring("does not match host name"))
+		_, err := withName("other.library.example")
+		Expect(err).To(MatchError(ContainSubstring("does not match host name")))
 	})
 })
 

@@ -59,6 +59,21 @@ func Run(cmd *exec.Cmd) (string, error) {
 	return string(output), nil
 }
 
+// Stdout executes the provided command as Run does, but it gives back only the standard output. Thus a
+// message of kubectl on the standard error, for example the name of the default container, does not
+// change the result. The error has the standard error.
+func Stdout(cmd *exec.Cmd) (string, error) {
+	var stderr strings.Builder
+	cmd.Stderr = &stderr
+	command := strings.Join(cmd.Args, " ")
+	_, _ = fmt.Fprintf(GinkgoWriter, "running: %q\n", command)
+	output, err := cmd.Output()
+	if err != nil {
+		return string(output), fmt.Errorf("%q failed with error %q: %w", command, stderr.String(), err)
+	}
+	return string(output), nil
+}
+
 // UninstallCertManager uninstalls the cert manager
 func UninstallCertManager() {
 	url := fmt.Sprintf(certmanagerURLTmpl, certmanagerVersion)
