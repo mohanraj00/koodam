@@ -208,20 +208,24 @@ apps:
     jwks: '{"keys":[...]}'
 ```
 
-Then each AppVersion pod gets the container `koodam-claim` in front of the `app` container:
+Then each AppVersion gets a claim check in its own pods, in front of the pods of the App:
 
-- The Service of the version sends each request to the check container. The route and the weights do not change.
+- The check pods are in the check namespace, `apps.claimCheck.namespace`. The default is the namespace of the install with the suffix `-checks`. The chart makes it, and only the operator has access to it. Each object of the check of a version has the name `kd-<UID of the AppVersion>` and the labels `koodam.dev/claim-namespace`, `koodam.dev/claim-app` and `koodam.dev/claim-app-version`.
+- The route sends each request to the Service of the check, and the check sends a permitted request to the Service `kd-<version>` of the version. The weights do not change. The route uses a Service of a different namespace, so the cluster must have the `ReferenceGrant` kind of the Gateway API.
+- The number of check pods is `spec.replicas` of the version, or `spec.scale.maxReplicas` for a version with a scale, with a maximum of 10. The value 10 is a selected value, not a measured one, and no chart value changes it. The ResourceQuota of the namespace of the App does not count these pods. Thus the versions of one namespace have a maximum of 100 check pods together. The value 100 is a selected value, not a measured one, and no chart value changes it. A new version that does not fit waits with the reason `ClaimCheckFull`. It has no pods, and the route sends no request to it. The controller tries again each 30 seconds, and the version starts after other versions stop or get fewer replicas. If a version that serves asks for more check pods than the maximum permits, it keeps the number of its check pods and gets each other change. `Provisioned` then has the reason `ClaimCheckFewer`. The two maximums count the replicas of the check Deployments. While check pods start or stop, for example after a change of `jwks`, the number of pods can be higher for a short time. During an update of an App, the old version and the new version have check pods at the same time. Thus an update needs free places for the new version. In a full namespace, the old version serves and the new version waits. Then lower `spec.replicas` or `spec.scale.maxReplicas` of a version, or set `spec.lifecycle: Retiring` on a version that gets no traffic. For a smaller total, add the key `count/appversions.core.koodam.dev` to the ResourceQuota of the namespace. The check pods use the node selector, the tolerations and the node affinity of the pods of the App.
+- If no check pod can serve, each request fails. A request does not get to the App with no check. No container of the App shares a port with the check, so the App cannot receive a request in its place.
+- The app must listen on the pod IP, or on all interfaces, on each declared port. An app that listens only on the loopback address gets no request from the check.
 - The check accepts the algorithms RS256 and ES256 only. It verifies the signature with the keys of `jwks`, and it checks `iss`, `aud`, `exp` and `nbf`.
 - A request with no valid claim gets the status 401. It does not get to the `app` container.
 - The `app` container does not get the token. It gets the caller label in the header `Koodam-Caller`, and the tenant label in `Koodam-Tenant` if `tenantClaim` is set. A caller cannot set these headers.
 - With a tenant claim, the `app` container also gets a tenant token in the header `Koodam-Tenant-Token`. The app must send this header with each model call. See [tenants.md](tenants.md#the-tenant-token).
-- The check container writes one JSON line for each request to its log: the time, the App, the version, the method, the status, the outcome and the 2 labels. The line has no token, no path and no header.
+- The check writes one JSON line for each request to its log: the time, the App, the version, the method, the status, the outcome and the 2 labels. The line has no token, no path and no header.
 
-`jwks` has the public keys of the issuer. A change of `jwks` starts the manager again, and then each AppVersion gets new pods. A JWKS URL is not in this step.
+`jwks` has the public keys of the issuer. A change of `jwks` starts the manager again, and then each AppVersion gets new check pods. The pods of the App stay. A JWKS URL is not in this step.
 
-The check protects a version only if the version has its NetworkPolicy. The policy permits ingress to the port of the check container only. Thus the claim check needs `egressProxy.enabled`: the chart refuses an issuer with no egress proxy, and the manager does not start with the claim flags and no egress proxy flags. The condition `ClaimCheck` of the AppVersion shows the state: `True` with the reason `Enforced`, `False` with the reason `NoNetworkPolicy` if the policy does not exist, or `False` with the reason `NotApplied` if the objects of the version stay from an earlier template.
+The check protects a version only if the version has its NetworkPolicy. The policy permits ingress from the check pods of the version only. Thus the claim check needs `egressProxy.enabled`: the chart refuses an issuer with no egress proxy, and the manager does not start with the claim flags and no egress proxy flags. The condition `ClaimCheck` of the AppVersion shows the state: `True` with the reason `Enforced`, `False` with the reason `NoNetworkPolicy` if the policy does not exist, `False` with the reason `NotApplied` if the objects of the version stay from an earlier template, `False` with the reason `OldPath` while a version from a release with the check in the App pod serves on its old path, or `False` with the reason `OldPods` while a pod from such a release stays.
 
-The JWKS has public keys only. The manager refuses a JWKS with private or symmetric key material, because it copies the document into an annotation of each App pod.
+The JWKS has public keys only. The manager refuses a JWKS with private or symmetric key material, because it copies the document into an annotation of each check pod.
 
 The kubelet sends the probes of the `app` container directly to that container, with no claim.
 
@@ -319,6 +323,8 @@ The proxy does not carry database traffic, and the NetworkPolicy of the version 
 | App | `routeState: NameConflict` | An HTTPRoute of that name belongs to a different owner. |
 | AppVersion | `Provisioned=False`, `AppNotFound` | The App of `spec.appRef` does not exist. |
 | AppVersion | `Provisioned=False`, `LiveVersionsFull` | The App has `maxLiveVersions` live versions. |
+| AppVersion | `Provisioned=False`, `ClaimCheckFull` | The check pods of the version do not fit in the maximum of 100 for its namespace. |
+| AppVersion | `Provisioned=True`, `ClaimCheckFewer` | The version serves with fewer check pods than it asks for, because of the same maximum. |
 | AppVersion | `GatewayKey=False`, `CostGroupNotAllowed` | The Profile does not permit the cost group. |
 | AppVersion | `Evidence=False`, `Failed`, `Inconclusive`, `NotVerified`, `SubjectMismatch` or `ImageNotPinned` | The gate did not pass. The weight stays 0. |
 | AppVersion | `TracedEgress=False`, `NoEgressPolicy` | No egress policy selects the pods. |

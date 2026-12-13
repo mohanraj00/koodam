@@ -295,6 +295,14 @@ func installChart(extra ...string) {
 		args = append(args, "--set", "apps.enabled=true")
 	}
 	args = append(args, extra...)
+	// An install with no claim check deletes the namespace of the check pods. Helm cannot make the
+	// namespace again until that delete is complete.
+	checks := "ns/" + systemNS + "-checks"
+	if phase, _ := exec.Command("kubectl", "get", checks, "--ignore-not-found", "-o",
+		"jsonpath={.status.phase}").Output(); string(phase) == "Terminating" {
+		_, err := utils.Run(exec.Command("kubectl", "wait", "--for=delete", checks, "--timeout", "3m"))
+		Expect(err).NotTo(HaveOccurred(), "The namespace of the check pods did not go.")
+	}
 	out, err := utils.Run(exec.Command("helm", args...))
 	Expect(err).NotTo(HaveOccurred(), "Failed to install the chart: "+out)
 }

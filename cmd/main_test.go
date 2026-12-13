@@ -29,6 +29,7 @@ import (
 	"testing"
 	"time"
 
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 
 	"github.com/mohanraj00/koodam/internal/controller"
@@ -162,13 +163,34 @@ func TestInstallScope(t *testing.T) {
 
 // With no namespaces, the cache has each namespace. With namespaces, it has only them.
 func TestWorkspaceCacheNamespaces(t *testing.T) {
-	if all := workspaceCache(nil); all.DefaultNamespaces != nil || len(all.ByObject) != 2 {
+	claim := controller.AppClaimCheck{Issuer: "issuer", Namespace: "checks"}
+	const team = "team-a"
+	if all := workspaceCache(nil, claim); all.DefaultNamespaces != nil || len(all.ByObject) != 2 {
 		t.Errorf("the cache of a full cluster: %v", all.DefaultNamespaces)
 	}
-	scoped := workspaceCache([]string{"team-1", "team-2"})
+	scoped := workspaceCache([]string{"team-1", "team-2"}, controller.AppClaimCheck{})
 	_, ok := scoped.DefaultNamespaces["team-2"]
 	if !ok || len(scoped.DefaultNamespaces) != 2 || len(scoped.ByObject) != 2 {
 		t.Errorf("the cache of 2 namespaces: %v", scoped.DefaultNamespaces)
+	}
+	// The namespace of the claim check is in the cache for its Deployments and its Services only.
+	checks := workspaceCache([]string{team}, claim)
+	if len(checks.DefaultNamespaces) != 1 || len(checks.ByObject) != 4 {
+		t.Errorf("the cache with a claim check: %v", checks)
+	}
+	for o, by := range checks.ByObject {
+		_, app := by.Namespaces[team]
+		_, check := by.Namespaces[claim.Namespace]
+		switch o.(type) {
+		case *appsv1.Deployment, *corev1.Service:
+			if !app || !check || len(by.Namespaces) != 2 {
+				t.Errorf("the cache of %T: %v", o, by.Namespaces)
+			}
+		default:
+			if by.Namespaces != nil {
+				t.Errorf("the cache of %T: %v", o, by.Namespaces)
+			}
+		}
 	}
 }
 

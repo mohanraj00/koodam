@@ -73,9 +73,13 @@ func gateName(av *corev1beta1.AppVersion) string {
 	return fmt.Sprintf("%s-%x%s", name[:keep], sum[:hashLen/2], suffix)
 }
 
-// gateTarget is the address of the Service of the version for the entries of the gate project.
-func gateTarget(av *corev1beta1.AppVersion, deploy *appsv1.Deployment) string {
+// gateTarget is the address of the Service of the version for the entries of the gate project. With
+// the claim check, it is the address of the Service of the check.
+func (r *AppVersionReconciler) gateTarget(av *corev1beta1.AppVersion, deploy *appsv1.Deployment) string {
 	port := appContainer(&deploy.Spec.Template.Spec).Ports[0].ContainerPort
+	if r.Claim.enabled() {
+		return fmt.Sprintf("%s.%s.svc:%d", claimCheckName(av), r.Claim.Namespace, port)
+	}
 	return fmt.Sprintf("%s.%s.svc:%d", appVersionName(av), av.Namespace, port)
 }
 

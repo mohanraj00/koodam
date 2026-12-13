@@ -379,7 +379,8 @@ var _ = Describe("Embedding model", Ordered, Label("embedding"), func() {
 			g.Expect(err).NotTo(HaveOccurred())
 		}, 5*time.Minute, 2*time.Second).Should(Succeed(), "The App did not start.")
 		// 15080 is the first port of the check container.
-		fwd := exec.Command("kubectl", "-n", ns, "port-forward", "deployment/kd-"+v1, localPort+":15080")
+		checks, check := expectClaimCheck(systemNS, ns, v1)
+		fwd := exec.Command("kubectl", "-n", checks, "port-forward", "deployment/"+check, localPort+":15080")
 		fwd.Stdout, fwd.Stderr = GinkgoWriter, GinkgoWriter
 		Expect(fwd.Start()).To(Succeed())
 		DeferCleanup(func() { _ = fwd.Process.Kill() })

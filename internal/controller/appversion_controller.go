@@ -300,6 +300,22 @@ func appContainer(pod *corev1.PodSpec) *corev1.Container {
 	return &pod.Containers[i]
 }
 
+// recordStart writes the condition Started of a version, one time.
+func (r *AppVersionReconciler) recordStart(ctx context.Context, av *corev1beta1.AppVersion,
+	old *corev1beta1.AppVersionStatus) error {
+	if meta.IsStatusConditionTrue(av.Status.Conditions, condStarted) {
+		return nil
+	}
+	meta.SetStatusCondition(&av.Status.Conditions, metav1.Condition{Type: condStarted,
+		Status: metav1.ConditionTrue, Reason: condStarted,
+		Message: "The controller started to make the objects of the version.", ObservedGeneration: av.Generation})
+	if err := r.writeStatus(ctx, av, old); err != nil {
+		return err
+	}
+	*old = *av.Status.DeepCopy()
+	return nil
+}
+
 // apply makes the key and the objects of an active AppVersion.
 func (r *AppVersionReconciler) apply(ctx context.Context, av *corev1beta1.AppVersion) (ctrl.Result, error) {
 	old := av.Status.DeepCopy()
@@ -336,30 +352,20 @@ func (r *AppVersionReconciler) apply(ctx context.Context, av *corev1beta1.AppVer
 	// key refuses.
 	// applied shows that this reconcile made the objects equal to the template. Objects that stay
 	// from an earlier template can be without the claim check.
-	applied := false
+	applied, checkState := false, ""
 	if deploy != nil && !renewErr {
-		// The record of the start is in the status before the first object exists. The public
-		// key of the tenant token is also in the status before a pod gets the seed, because the
-		// egress proxy refuses a model call of a version with no key.
-		started := meta.IsStatusConditionTrue(av.Status.Conditions, condStarted)
-		if !started {
-			meta.SetStatusCondition(&av.Status.Conditions, metav1.Condition{Type: condStarted,
-				Status: metav1.ConditionTrue, Reason: condStarted,
-				Message: "The controller started to make the objects of the version.", ObservedGeneration: av.Generation})
+		// The record of the start is in the status before the first object exists.
+		if err := r.recordStart(ctx, av, old); err != nil {
+			return ctrl.Result{}, err
 		}
-		if !started || av.Status.TenantTokenKey != old.TenantTokenKey {
-			if err := r.writeStatus(ctx, av, old); err != nil {
-				return ctrl.Result{}, err
-			}
-			*old = *av.Status.DeepCopy()
-		}
-		reason, err := r.applyObjects(ctx, av, deploy)
+		reason, err := r.applyVersion(ctx, av, old, deploy)
 		if err != nil {
 			return ctrl.Result{}, err
 		}
+		checkState = reason
 		// A version that waits for an object keeps the renew of its key.
 		setProvisioned(av, reason)
-		applied = reason == ""
+		applied = reason == "" || reason == reasonClaimCheckFewer
 	}
 	if av.Spec.Lifecycle != corev1beta1.AppVersionRetiring {
 		meta.SetStatusCondition(&av.Status.Conditions, metav1.Condition{Type: corev1beta1.AppVersionTrafficAllowed,
@@ -371,10 +377,9 @@ func (r *AppVersionReconciler) apply(ctx context.Context, av *corev1beta1.AppVer
 		return ctrl.Result{}, err
 	}
 	meta.SetStatusCondition(&av.Status.Conditions, egress)
-	if r.Claim.enabled() {
-		meta.SetStatusCondition(&av.Status.Conditions, r.Claim.condition(egress.Status, applied, av.Generation))
-	} else {
-		meta.RemoveStatusCondition(&av.Status.Conditions, condClaimCheck)
+	oldPods, err := r.claimCondition(ctx, av, egress.Status, applied)
+	if err != nil {
+		return ctrl.Result{}, err
 	}
 	if !applied {
 		deploy = nil
@@ -396,7 +401,10 @@ func (r *AppVersionReconciler) apply(ctx context.Context, av *corev1beta1.AppVer
 	} else {
 		after = sooner(after, res.RequeueAfter)
 	}
-	return ctrl.Result{RequeueAfter: after}, nil
+	if oldPods {
+		checkState = reasonClaimCheckNotReady
+	}
+	return ctrl.Result{RequeueAfter: r.checkWait(av, checkState, after)}, nil
 }
 
 // applyVersionKey makes or renews the key of a version with a model. A version with no model
@@ -514,15 +522,10 @@ func (r *AppVersionReconciler) template(ctx context.Context, av *corev1beta1.App
 		if err == nil {
 			return deploy, nil
 		}
-		switch {
-		case errors.Is(err, errTokenSecret):
-			msg, reason = "A Secret with the name of the tenant token key is not from this AppVersion, "+
-				"or it has no valid seed.", reasonNameConflict
-		case isInvalidTemplate(err):
-			msg, reason = err.Error(), reasonInvalidPodTemplate
-		default:
+		if !isInvalidTemplate(err) {
 			return nil, err
 		}
+		msg, reason = err.Error(), reasonInvalidPodTemplate
 	}
 	return nil, r.wait(ctx, av, old, reason, msg)
 }
@@ -601,6 +604,20 @@ func setProvisioned(av *corev1beta1.AppVersion, reason string) {
 	if reason != "" {
 		c.Status, c.Reason = metav1.ConditionFalse, reason
 		c.Message = "The controller cannot make an object of the version."
+	}
+	switch reason {
+	case reasonNameConflict:
+		c.Message = "An object with a name that the version needs is not from this AppVersion, " +
+			"or the Secret of its tenant token key has no valid seed."
+	case reasonClaimCheckNotReady:
+		c.Message = "The version keeps its old path until each pod of its claim check is Ready."
+	case reasonClaimCheckFull:
+		c.Message = fmt.Sprintf("The versions of the namespace can have %d claim check pods together. This version waits.",
+			maxNamespaceCheckReplicas)
+	case reasonClaimCheckFewer:
+		c.Status = metav1.ConditionTrue
+		c.Message = fmt.Sprintf("The version serves with fewer claim check pods than it asks for. The versions of the namespace can have %d together.",
+			maxNamespaceCheckReplicas)
 	}
 	meta.SetStatusCondition(&av.Status.Conditions, c)
 }
@@ -760,6 +777,51 @@ func (r *AppVersionReconciler) applyKey(ctx context.Context, av *corev1beta1.App
 	return false, nil
 }
 
+// applyVersion makes the objects of a version and of its claim check. With the claim check, the
+// order is: the check pods, then the objects of the version, which close the old path, then the
+// Service of the check. Thus no request gets to the app container with no check.
+func (r *AppVersionReconciler) applyVersion(ctx context.Context, av *corev1beta1.AppVersion,
+	old *corev1beta1.AppVersionStatus, deploy *appsv1.Deployment) (string, error) {
+	if !r.Claim.enabled() {
+		// The key of an earlier configuration has no signer now.
+		if err := r.publishTokenKey(ctx, av, old, ""); err != nil {
+			return "", err
+		}
+		return r.applyObjects(ctx, av, deploy)
+	}
+	// This is first, so that a version with no place makes no object in the check namespace.
+	places, err := r.checkPlaces(ctx, av)
+	if err != nil {
+		return "", err
+	}
+	if places == 0 && checkReplicas(av) > 0 {
+		return reasonClaimCheckFull, nil
+	}
+	if reason, err := r.prepareCheck(ctx, av, old, deploy, places); reason != "" || err != nil {
+		return reason, err
+	}
+	if reason, err := r.applyObjects(ctx, av, deploy); reason != "" || err != nil {
+		return reason, err
+	}
+	// The old path is closed now, so no old check container signs a token for a new request.
+	public := ""
+	if r.Claim.tokenEnabled() {
+		if public, err = r.tenantTokenKey(ctx, av); err != nil {
+			return refusal(err)
+		}
+	}
+	if err := r.publishTokenKey(ctx, av, old, public); err != nil {
+		return "", err
+	}
+	if reason, err := r.openCheck(ctx, av, deploy); reason != "" || err != nil {
+		return reason, err
+	}
+	if places < checkReplicas(av) {
+		return reasonClaimCheckFewer, nil
+	}
+	return "", nil
+}
+
 // applyObjects makes the ServiceAccount, the Role, the RoleBinding, the Service and the
 // Deployment. It returns a reason if an object with the version name is not from av, or if the
 // API server refuses an object.
@@ -767,18 +829,10 @@ func (r *AppVersionReconciler) applyObjects(ctx context.Context, av *corev1beta1
 	deploy *appsv1.Deployment) (string, error) {
 	name := appVersionName(av)
 	ports := appContainer(&deploy.Spec.Template.Spec).Ports
-	// With the claim check, the Service and the NetworkPolicy use the ports of the check
-	// container. Then no request gets to the app container with no check. The ports come from the
-	// pod template, so the Service, the policy and the check container agree.
-	listen := r.Claim.claimPorts(&deploy.Spec.Template.Spec, ports)
 	svcPorts := make([]corev1.ServicePort, 0, len(ports))
-	for i, p := range ports {
-		target := intstr.FromString(p.Name)
-		if r.Claim.enabled() {
-			target = intstr.FromInt32(listen[i].ContainerPort)
-		}
+	for _, p := range ports {
 		svcPorts = append(svcPorts, corev1.ServicePort{Name: p.Name, Port: p.ContainerPort,
-			TargetPort: target, Protocol: corev1.ProtocolTCP})
+			TargetPort: intstr.FromString(p.Name), Protocol: corev1.ProtocolTCP})
 	}
 	objs := []client.Object{
 		&corev1.ServiceAccount{ObjectMeta: appVersionMeta(av), AutomountServiceAccountToken: new(false)},
@@ -790,14 +844,8 @@ func (r *AppVersionReconciler) applyObjects(ctx context.Context, av *corev1beta1
 		&corev1.Service{ObjectMeta: appVersionMeta(av), Spec: corev1.ServiceSpec{
 			Selector: appVersionLabels(av), Ports: svcPorts}},
 	}
-	// The limits file of the tenants is there before a pod of the version starts.
-	if err := applyTenantLimits(ctx, r.Client, r.APIReader, r.Claim, av); errors.Is(err, errNotOwned) {
-		return reasonNameConflict, nil
-	} else if err != nil {
-		return "", err
-	}
 	// The NetworkPolicy is first, so that no pod of the version starts before its policy.
-	want := r.versionPolicy(av, listen)
+	want := r.versionPolicy(av, ports)
 	if want != nil {
 		objs = append([]client.Object{want.DeepCopy()}, objs...)
 	}
@@ -926,9 +974,7 @@ func (r *AppVersionReconciler) deployment(ctx context.Context, av *corev1beta1.A
 	c := appContainer(&tmpl.Spec)
 	c.Ports, c.ReadinessProbe, c.LivenessProbe, c.StartupProbe = ports, ready, live, start
 	// Drop all capabilities of each user container, and do not permit privilege escalation.
-	// With a claim check, the user containers share its network namespace, and NET_RAW can
-	// read a request before the check removes the bearer token. The pod template cannot set
-	// a container securityContext, so Koodam owns this field.
+	// The pod template cannot set a container securityContext, so Koodam owns this field.
 	for _, containers := range [][]corev1.Container{tmpl.Spec.Containers, tmpl.Spec.InitContainers} {
 		for i := range containers {
 			containers[i].SecurityContext = &corev1.SecurityContext{
@@ -937,26 +983,9 @@ func (r *AppVersionReconciler) deployment(ctx context.Context, av *corev1beta1.A
 			}
 		}
 	}
-	if r.Claim.tokenEnabled() {
-		if err := checkTokenNames(&tmpl); err != nil {
-			return nil, err
-		}
-	}
-	if err := r.Claim.add(&tmpl, av, ports); err != nil {
+	if err := r.Claim.checkNames(&tmpl.Spec); err != nil {
 		return nil, err
 	}
-	// The Secret of the tenant token key comes after each check of the template, so that a
-	// template that is not valid makes no Secret. The public key goes to the status of the
-	// version, where the egress proxy reads it. This is the only change of av in this function.
-	tokenKey := ""
-	if r.Claim.tokenEnabled() {
-		if tokenKey, err = r.tenantTokenKey(ctx, av); err != nil {
-			return nil, err
-		}
-		// The check container is the first init container.
-		addToken(&tmpl, &tmpl.Spec.InitContainers[0], av, tokenKey)
-	}
-	av.Status.TenantTokenKey = tokenKey
 	r.Egress.apply(&tmpl.Spec, av.Namespace)
 	hash, err := templateHash(tmpl)
 	if err != nil {
@@ -1053,6 +1082,9 @@ func (r *AppVersionReconciler) deleteObjects(ctx context.Context, av *corev1beta
 		if err := r.deleteOwned(ctx, av, o); err != nil {
 			return err
 		}
+	}
+	if err := r.deleteCheck(ctx, av); err != nil {
+		return err
 	}
 	return r.stopGate(ctx, av)
 }
@@ -1151,7 +1183,13 @@ func (r *AppVersionReconciler) versionsOfApp(ctx context.Context, obj client.Obj
 
 // SetupWithManager sets up the controller with the Manager.
 func (r *AppVersionReconciler) SetupWithManager(mgr ctrl.Manager) error {
-	return ctrl.NewControllerManagedBy(mgr).
+	b := ctrl.NewControllerManagedBy(mgr)
+	if r.Claim.enabled() {
+		// The check objects are in a different namespace, so they have no owner reference.
+		b = b.Watches(&appsv1.Deployment{}, handler.EnqueueRequestsFromMapFunc(r.versionOfCheck)).
+			Watches(&corev1.Service{}, handler.EnqueueRequestsFromMapFunc(r.versionOfCheck))
+	}
+	return b.
 		For(&corev1beta1.AppVersion{}).
 		Owns(&appsv1.Deployment{}).
 		Owns(&corev1.Service{}).

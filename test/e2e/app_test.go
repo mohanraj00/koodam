@@ -28,6 +28,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -66,9 +67,10 @@ const resultsEnv = "KOODAM_E2E_RESULTS"
 // path /model, it makes a model call and answers with the status of that call. The body and a
 // header of the model call have the label of a different tenant, in each field from which the
 // gateway can read a customer. With the query "token", the call has the tenant token of the
-// request.
+// request. The app also listens on 15080, the port of the claim check in its own pod, and it writes
+// the path of each request with the text "marker" to its log, with the port.
 const appServer = `
-import http.server, json, os, urllib.error, urllib.request
+import http.server, json, os, threading, urllib.error, urllib.request
 OTHER = "` + otherTenant + `"
 class H(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
@@ -102,6 +104,12 @@ class H(http.server.BaseHTTPRequestHandler):
             return "error " + type(e).__name__
     def log_message(self, *args):
         pass
+    def parse_request(self):
+        ok = super().parse_request()
+        if ok and "marker" in self.path:
+            print("port", self.server.server_address[1], self.path, flush=True)
+        return ok
+threading.Thread(target=http.server.ThreadingHTTPServer(("", 15080), H).serve_forever, daemon=True).start()
 http.server.ThreadingHTTPServer(("", 8080), H).serve_forever()
 `
 
@@ -253,6 +261,7 @@ var _ = Describe("Thin App", Ordered, Label("app"), func() {
 		for _, args := range [][]string{
 			{"get", "apps,appversions,httproutes,gateways,deployments,pods,networkpolicies", "-n", appNS, "-o", "wide"},
 			{"get", "apps,httproutes", "-n", appNS, "-o", "yaml"},
+			{"get", "deployments,pods,services,networkpolicies,referencegrants", "-n", systemNS + "-checks", "-o", "wide"},
 			{"logs", "-n", systemNS, "-l", "control-plane=controller-manager", "--tail", "100"},
 		} {
 			out, _ := utils.Run(exec.Command("kubectl", args...))
@@ -271,6 +280,7 @@ var _ = Describe("Thin App", Ordered, Label("app"), func() {
 			_, err := utils.Run(exec.Command("kubectl", "-n", appNS, "rollout", "status", "deployment/kd-"+v,
 				"--timeout", "5m"))
 			Expect(err).NotTo(HaveOccurred(), "The pods of "+v+" did not start.")
+			expectClaimCheck(systemNS, appNS, v)
 		}
 
 		By("refusing a template change on a version with a key")
@@ -357,7 +367,7 @@ var _ = Describe("Thin App", Ordered, Label("app"), func() {
 	})
 
 	// The release workflow sets utils.SamplesEnv. The sample is the spans of the requests above,
-	// as the check containers of the App pods wrote them. The drain of the next spec stops the
+	// as the check pods of the App wrote them. The drain of the next spec stops the
 	// pods of v1, so this spec reads the spans first.
 	It("writes the release sample of the App ingress spans", func() {
 		dir := os.Getenv(utils.SamplesEnv)
@@ -365,8 +375,8 @@ var _ = Describe("Thin App", Ordered, Label("app"), func() {
 			Skip(utils.SamplesEnv + " is not set")
 		}
 		By("reading the spans of the check containers")
-		out, err := exec.Command("kubectl", "-n", appNS, "logs", "-l", "koodam.dev/app="+appName,
-			"-c", "koodam-claim", "--tail=-1", "--max-log-requests=10").Output()
+		out, err := exec.Command("kubectl", "-n", systemNS+"-checks", "logs", "-l", "koodam.dev/claim-app="+appName,
+			"--tail=-1", "--max-log-requests=10").Output()
 		Expect(err).NotTo(HaveOccurred())
 		// kubectl logs also gives the stderr of the container. Only a JSON line is a span.
 		var lines []byte
@@ -389,6 +399,118 @@ var _ = Describe("Thin App", Ordered, Label("app"), func() {
 
 		By("checking the sample for credentials and writing it")
 		Expect(utils.WriteSamples(dir, map[string][]byte{utils.AppSpanSample: lines}, token, masterKey)).To(Succeed())
+	})
+
+	// A container of the App can listen on the port of the claim check. While the check is down, no
+	// request, and thus no bearer token, gets to that listener or to the app container (#492).
+	It("sends no request to the App while the claim check is down", func() {
+		checks, check := expectClaimCheck(systemNS, appNS, v1)
+		// get sends one request with the signed claim to v1, and it gives back the status.
+		get := func(path string) int {
+			req, err := http.NewRequest(http.MethodGet, localURL+path, nil)
+			Expect(err).NotTo(HaveOccurred())
+			req.Header.Set(corev1beta1.AppVersionHeader, v1)
+			req.Header.Set("Authorization", "Bearer "+token)
+			resp, err := httpClient.Do(req)
+			if err != nil {
+				return 0
+			}
+			_ = resp.Body.Close()
+			return resp.StatusCode
+		}
+		appLog := func() string {
+			out, err := exec.Command("kubectl", "-n", appNS, "logs", "deployment/kd-"+v1, "--tail=-1").Output()
+			Expect(err).NotTo(HaveOccurred())
+			return string(out)
+		}
+		scale := func(ns, name, replicas string) {
+			_, err := utils.Run(exec.Command("kubectl", "-n", ns, "scale", "deployment/"+name, "--replicas="+replicas))
+			Expect(err).NotTo(HaveOccurred())
+		}
+		pods := &corev1.PodList{}
+		Expect(k8s.List(ctx, pods, client.InNamespace(appNS),
+			client.MatchingLabels{"koodam.dev/app-version": v1})).To(Succeed())
+		Expect(pods.Items).To(HaveLen(1))
+
+		By("showing that the two listeners of the App write the markers that they get")
+		Expect(get("marker-up")).To(Equal(http.StatusOK))
+		_, err := utils.Run(exec.Command("kubectl", "-n", appNS, "exec", pods.Items[0].Name, "--", "python", "-c",
+			`import urllib.request; urllib.request.urlopen("http://127.0.0.1:15080/marker-local").read()`))
+		Expect(err).NotTo(HaveOccurred())
+		Eventually(appLog, 30*time.Second, time.Second).Should(And(ContainSubstring("port 8080 /marker-up"),
+			ContainSubstring("port 15080 /marker-local")))
+
+		By("calling the Service and the pod of the version from a client that is not the check")
+		// The first address is the control: the client gets the 401 of the check through the Gateway.
+		script := `import sys, urllib.error, urllib.request
+for a in sys.argv[1:]:
+    try:
+        print(a, urllib.request.urlopen("http://" + a + "/marker-direct", timeout=5).status)
+    except urllib.error.HTTPError as e:
+        print(a, e.code)
+    except Exception as e:
+        print(a, "blocked")
+`
+		gateways := &corev1.ServiceList{}
+		Expect(k8s.List(ctx, gateways, client.InNamespace(egNS), client.MatchingLabels{
+			"gateway.envoyproxy.io/owning-gateway-name": gwName})).To(Succeed())
+		Expect(gateways.Items).To(HaveLen(1))
+		control := gateways.Items[0].Name + "." + egNS + ".svc"
+		closed := []string{"kd-" + v1 + "." + appNS + ".svc:8080", pods.Items[0].Status.PodIP + ":8080",
+			pods.Items[0].Status.PodIP + ":15080"}
+		run := append([]string{"-n", "default", "run", "direct-client", "--image", pythonImage, "--restart=Never",
+			"--rm", "-i", "--quiet", "--command", "--", "python", "-c", script, control}, closed...)
+		out, err := exec.Command("kubectl", run...).Output()
+		Expect(err).NotTo(HaveOccurred())
+		Expect(string(out)).To(ContainSubstring(control + " 401"))
+		for _, address := range closed {
+			Expect(string(out)).To(ContainSubstring(address + " blocked"))
+		}
+
+		By("deleting the check Deployment while the controller runs")
+		deleted := &appsv1.Deployment{}
+		Expect(k8s.Get(ctx, client.ObjectKey{Namespace: checks, Name: check}, deleted)).To(Succeed())
+		Expect(k8s.Delete(ctx, deleted)).To(Succeed())
+		Eventually(func(g Gomega) {
+			again := &appsv1.Deployment{}
+			g.Expect(k8s.Get(ctx, client.ObjectKey{Namespace: checks, Name: check}, again)).To(Succeed())
+			g.Expect(again.UID).NotTo(Equal(deleted.UID))
+			g.Expect(get("")).To(Equal(http.StatusOK))
+		}, 2*time.Minute, time.Second).Should(Succeed(), "The controller did not make the check again.")
+
+		By("stopping the check pods of the version and the controller that makes them again")
+		controllers := &appsv1.DeploymentList{}
+		Expect(k8s.List(ctx, controllers, client.InNamespace(systemNS),
+			client.MatchingLabels{"control-plane": "controller-manager"})).To(Succeed())
+		Expect(controllers.Items).To(HaveLen(1))
+		manager := controllers.Items[0]
+		DeferCleanup(func() {
+			scale(systemNS, manager.Name, strconv.Itoa(int(*manager.Spec.Replicas)))
+			_, err := utils.Run(exec.Command("kubectl", "-n", systemNS, "rollout", "status", "deployment/"+manager.Name,
+				"--timeout", "3m"))
+			Expect(err).NotTo(HaveOccurred())
+			Eventually(func() int { return get("") }, 3*time.Minute, time.Second).Should(Equal(http.StatusOK),
+				"The controller did not start the check again.")
+		})
+		scale(systemNS, manager.Name, "0")
+		_, err = utils.Run(exec.Command("kubectl", "-n", systemNS, "wait", "--for=delete", "pod", "-l",
+			"control-plane=controller-manager", "--timeout", "2m"))
+		Expect(err).NotTo(HaveOccurred())
+		scale(checks, check, "0")
+		Eventually(func() int {
+			l := &corev1.PodList{}
+			Expect(k8s.List(ctx, l, client.InNamespace(checks), client.MatchingLabels{
+				"koodam.dev/claim-app-version": v1})).To(Succeed())
+			return len(l.Items)
+		}, 2*time.Minute, time.Second).Should(BeZero())
+
+		By("sending 30 requests with a valid claim while the check is down")
+		for i := range 30 {
+			Expect(get(fmt.Sprintf("marker-down-%d", i))).NotTo(Equal(http.StatusOK))
+			time.Sleep(200 * time.Millisecond)
+		}
+		Expect(appLog()).NotTo(Or(ContainSubstring("marker-down"), ContainSubstring("marker-direct")),
+			"A request got to a container of the App with no check.")
 	})
 
 	// The gateway must count a model call for the tenant of the request, not for a label that
@@ -604,7 +726,9 @@ var _ = Describe("Thin App", Ordered, Label("app"), func() {
 					return
 				default:
 				}
+				sent := time.Now()
 				got, out := model()
+				took := time.Since(sent).Round(time.Millisecond)
 				mu.Lock()
 				total++
 				if out == "200 200" && (got == v2 || got == v3) {
@@ -613,9 +737,9 @@ var _ = Describe("Thin App", Ordered, Label("app"), func() {
 						afterRevoke++
 					}
 				} else {
-					failures = append(failures, fmt.Sprintf("%s after %s, in %s: version %q, %s",
+					failures = append(failures, fmt.Sprintf("%s after %s, in %s: %s, version %q, %s",
 						time.Now().UTC().Format(time.RFC3339Nano), time.Since(start).Round(time.Millisecond), step,
-						got, out))
+						took, got, out))
 				}
 				mu.Unlock()
 				time.Sleep(100 * time.Millisecond)
