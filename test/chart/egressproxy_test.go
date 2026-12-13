@@ -532,10 +532,18 @@ func TestStartGuardRefusesOpenEgress(t *testing.T) {
 			"\nworkspace:\n  networkPolicy:\n    namespaces: [team-a]\n    extraEgress:\n    - " + rule + "\n"
 	}
 	open := []string{"{}", "{to: [{ipBlock: {cidr: 0.0.0.0/0}}]}", "{ports: [{port: 8081}]}", "{ports: [{protocol: TCP}]}",
-		"{ports: [{port: 8000, endPort: 9000}]}", "{ports: [{port: health}]}"}
+		"{ports: [{port: 8000, endPort: 9000}]}", "{ports: [{port: policy-forbid}]}"}
 	closed := []string{"{ports: [{port: 5432}]}", "{ports: [{port: https}]}", "{ports: [{protocol: UDP, port: 8081}]}",
+		"{ports: [{port: health}]}",
 		"{to: [{ipBlock: {cidr: 192.0.2.0/24}}]}",
 		"{ports: [{port: 8000, endPort: 8080}]}", "{to: [{ipBlock: {cidr: 0.0.0.0/0, except: [10.0.0.0/8]}}]}"}
+	// The check of the chart uses the name of the port 8081 of the proxy pods.
+	proxy := decode[appsv1.Deployment](t, render(t, proxyValues), "Deployment", proxyName)[0]
+	if !slices.ContainsFunc(proxy.Spec.Template.Spec.Containers[0].Ports, func(p corev1.ContainerPort) bool {
+		return p.Name == "policy-forbid" && p.ContainerPort == 8081
+	}) {
+		t.Error("the name of the port 8081 does not agree with the rules of this test")
+	}
 	for _, rule := range open {
 		if out, err := helmTemplate(t, values(rule, "true")); err == nil ||
 			!strings.Contains(out, "egressProxy.startGuard.enabled") {

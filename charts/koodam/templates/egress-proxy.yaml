@@ -36,7 +36,7 @@ permit the proxy pods. */ -}}
 {{- if eq ($p.protocol | default "TCP") "TCP" }}
 {{- if not $p.port }}
 {{- $open = true -}}
-{{- else if eq (toString $p.port) "health" }}
+{{- else if eq (toString $p.port) "policy-forbid" }}
 {{- $open = true -}}
 {{- else if and (le (int $p.port) 8081) (ge (int ($p.endPort | default $p.port)) 8081) }}
 {{- $open = true -}}
