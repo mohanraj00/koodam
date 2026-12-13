@@ -22,6 +22,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"maps"
 	"math"
 	"net/netip"
 	"os"
@@ -108,10 +109,11 @@ func workspaceImageFor(v string) string {
 // applies to all the controllers of the manager. A controller that reads other ConfigMaps or
 // StatefulSets (for example koodam-globals) must use the API reader or change this cache.
 //
-// With namespaces, the cache has the namespaced objects of these namespaces only. Then the
+// With namespaces, the cache has the namespaced objects of these namespaces only. It also has the
+// Deployments and the Services of the namespace of the claim check, if the install has one. Then the
 // controllers of this manager do not see an object of a different install of the cluster. A
 // cluster-scoped object, for example a Profile, is in the cache of each install.
-func workspaceCache(namespaces []string) cache.Options {
+func workspaceCache(namespaces []string, claim controller.AppClaimCheck) cache.Options {
 	req, err := labels.NewRequirement(controller.WorkspaceLabel, selection.Exists, nil)
 	utilruntime.Must(err)
 	sel := labels.NewSelector().Add(*req)
@@ -123,6 +125,13 @@ func workspaceCache(namespaces []string) cache.Options {
 		opts.DefaultNamespaces = map[string]cache.Config{}
 		for _, ns := range namespaces {
 			opts.DefaultNamespaces[ns] = cache.Config{}
+		}
+		if claim.Issuer != "" {
+			// The AppVersion controller watches the Deployments and the Services of the claim check.
+			with := maps.Clone(opts.DefaultNamespaces)
+			with[claim.Namespace] = cache.Config{}
+			opts.ByObject[&appsv1.Deployment{}] = cache.ByObject{Namespaces: with}
+			opts.ByObject[&corev1.Service{}] = cache.ByObject{Namespaces: with}
 		}
 	}
 	return opts
@@ -637,7 +646,7 @@ func main() {
 	setupLog.Info("The scope of this install", "zone", zone, "namespaces", watched)
 	mgr, err := ctrl.NewManager(ctrl.GetConfigOrDie(), ctrl.Options{
 		Scheme:                 scheme,
-		Cache:                  workspaceCache(watched),
+		Cache:                  workspaceCache(watched, claim),
 		Metrics:                metricsServerOptions,
 		WebhookServer:          webhookServer,
 		HealthProbeBindAddress: probeAddr,

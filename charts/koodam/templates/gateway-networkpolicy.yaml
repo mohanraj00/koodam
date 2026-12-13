@@ -1,0 +1,74 @@
+{{- if eq .Values.gateway.mode "bundled" }}
+{{- $np := .Values.gateway.bundled.networkPolicy | default dict }}
+# Only the parts of Koodam can connect to the gateway.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "koodam.fullname" . }}-litellm
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "koodam.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "koodam.gatewaySelector" (list . "litellm") | nindent 6 }}
+  policyTypes:
+  - Ingress
+  ingress:
+  - from:
+    - podSelector:
+        matchLabels:
+          {{- include "koodam.selectorLabels" . | nindent 10 }}
+    # A spend API that you run in this namespace with this label (docs/spend-api.md).
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/component: spend-api
+    {{- if .Values.egressProxy.enabled }}
+    # The egress proxy makes each model call of the Agent, Workspace and App pods.
+    - podSelector:
+        matchLabels:
+          {{- include "koodam.gatewaySelector" (list . "egress-proxy") | nindent 10 }}
+    {{- else }}
+    # With no egress proxy, the Agent, Workspace and App pods call the gateway themselves.
+    {{- $clients := list "koodam.dev/agent" "koodam.dev/workspace" }}
+    {{- if .Values.apps.enabled }}
+    {{- $clients = append $clients "koodam.dev/app" }}
+    {{- end }}
+    {{- range $label := $clients }}
+    - namespaceSelector: {}
+      podSelector:
+        matchExpressions:
+        - key: {{ $label }}
+          operator: Exists
+    {{- end }}
+    {{- end }}
+    {{- with $np.extraFrom }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+    ports:
+    - protocol: TCP
+      port: 4000
+---
+# Only the gateway can connect to its database.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "koodam.fullname" . }}-postgres
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "koodam.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "koodam.gatewaySelector" (list . "postgres") | nindent 6 }}
+  policyTypes:
+  - Ingress
+  ingress:
+  - from:
+    - podSelector:
+        matchLabels:
+          {{- include "koodam.gatewaySelector" (list . "litellm") | nindent 10 }}
+    ports:
+    - protocol: TCP
+      port: 5432
+{{- end }}

@@ -88,7 +88,7 @@ func checkOf(t *testing.T, c client.Client, r *AppVersionReconciler, av *corev1b
 			t.Error("The pod of the App must have no check container and no seed.")
 		}
 	}
-	reason, err := r.prepareCheck(t.Context(), av, av.Status.DeepCopy(), d)
+	reason, err := r.prepareCheck(t.Context(), av, av.Status.DeepCopy(), d, checkReplicas(av))
 	if reason != "" || err != nil {
 		return nil, errors.Join(errors.New(reason), err)
 	}
@@ -165,6 +165,22 @@ func TestTenantTokenOff(t *testing.T) {
 	}
 }
 
+// A version had a tenant token, and then the operator removed the issuer.
+func TestTenantTokenKeyWithNoIssuer(t *testing.T) {
+	c, r, av := tokenWorld(t, AppClaimCheck{})
+	av.Status.TenantTokenKey = "a key from an earlier configuration"
+	if err := c.Status().Update(t.Context(), av); err != nil {
+		t.Fatal(err)
+	}
+	reconcileVersion(t, c, r, av)
+	if err := c.Get(t.Context(), client.ObjectKeyFromObject(av), av); err != nil {
+		t.Fatal(err)
+	}
+	if !meta.IsStatusConditionTrue(av.Status.Conditions, condProvisioned) || av.Status.TenantTokenKey != "" {
+		t.Errorf("The version must run with no key in the status: %q, %+v", av.Status.TenantTokenKey, av.Status.Conditions)
+	}
+}
+
 func TestTenantTokenSecretConflict(t *testing.T) {
 	ctx := t.Context()
 	for name, secret := range map[string]func(av *corev1beta1.AppVersion) *corev1.Secret{
@@ -193,7 +209,7 @@ func TestTenantTokenSecretConflict(t *testing.T) {
 			}
 			cond := meta.FindStatusCondition(got.Status.Conditions, condProvisioned)
 			if cond == nil || cond.Status != metav1.ConditionFalse || cond.Reason != reasonNameConflict ||
-				got.Status.TenantTokenKey != "" {
+				!strings.Contains(cond.Message, "Secret of its tenant token key") || got.Status.TenantTokenKey != "" {
 				t.Errorf("The version must wait with the reason %s: %+v", reasonNameConflict, cond)
 			}
 			if err := c.Get(ctx, key, &appsv1.Deployment{}); !apierrors.IsNotFound(err) {

@@ -22,6 +22,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
@@ -34,6 +35,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
@@ -48,6 +50,7 @@ const (
 	checkTestUID   = "shop-uid"
 	checkTestAdmin = "admin"
 	checkTestImage = "registry.example.com/koodam:test"
+	checkTestJWKS  = `{"keys":[]}`
 	checkTestEntry = "gateway-ns"
 )
 
@@ -77,9 +80,219 @@ func checkTestVersion() (*corev1beta1.AppVersion, *corev1.PodSpec) {
 	return av, pod
 }
 
+// TestClaimCheckReplicas checks the maximum of the check pods. They are in the shared namespace,
+// so the quota of the namespace of the App does not count them.
+func TestClaimCheckReplicas(t *testing.T) {
+	claim := AppClaimCheck{Issuer: limitsIssuer, JWKS: checkTestJWKS, Namespace: checkTestNS, Image: checkTestImage}
+	for name, c := range map[string]struct {
+		replicas *int32
+		scale    *corev1beta1.AppVersionScale
+		want     int32
+	}{
+		"no value":        {want: 1},
+		"zero":            {replicas: new(int32(0)), want: 0},
+		"at the maximum":  {replicas: new(int32(10)), want: 10},
+		"above it":        {replicas: new(int32(5000)), want: 10},
+		"scale":           {scale: &corev1beta1.AppVersionScale{MaxReplicas: 6}, want: 6},
+		"scale, above it": {scale: &corev1beta1.AppVersionScale{MaxReplicas: 1000}, want: 10},
+	} {
+		av, app := checkTestVersion()
+		av.Spec.Replicas, av.Spec.Scale = c.replicas, c.scale
+		d, err := claim.deployment(av, app, testEgress.ClusterDomain, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if *d.Spec.Replicas != c.want {
+			t.Errorf("%s: the check has %d pods, want %d.", name, *d.Spec.Replicas, c.want)
+		}
+		// The rate of a tenant is divided by the number of check pods, not of App pods.
+		n, err := appReplicas(t.Context(), fake.NewClientBuilder().WithScheme(ingWorld(t).Scheme()).Build(), av)
+		if err != nil || n != c.want {
+			t.Errorf("%s: %d pods share the rate, want %d (%v).", name, n, c.want, err)
+		}
+	}
+}
+
+// The check pods of all the versions of one namespace have a maximum together. A version with no
+// place makes no object in the check namespace, and a version that has its pods keeps them.
+func TestClaimCheckNamespaceMaximum(t *testing.T) {
+	ctx := t.Context()
+	c, r, av := tokenWorld(t, tokenClaim)
+	r.Egress = checkTestProxy()
+	other := func(name, namespace string, replicas int32) *appsv1.Deployment {
+		return &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: checkTestNS,
+			Labels: map[string]string{claimUIDLabel: name, claimNamespaceLabel: namespace}},
+			Spec: appsv1.DeploymentSpec{Replicas: &replicas}}
+	}
+	full := other("kd-other", av.Namespace, maxNamespaceCheckReplicas)
+	// The pods of a different namespace are not in the sum.
+	for _, o := range []client.Object{full, other("kd-far", "far", maxNamespaceCheckReplicas)} {
+		if err := c.Create(ctx, o); err != nil {
+			t.Fatal(err)
+		}
+	}
+	key := client.ObjectKeyFromObject(av)
+	run := func(reason string, want time.Duration) {
+		t.Helper()
+		reconcileVersion(t, c, r, av)
+		res, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		if err != nil {
+			t.Fatal(err)
+		}
+		live := &corev1beta1.AppVersion{}
+		if err := c.Get(ctx, key, live); err != nil {
+			t.Fatal(err)
+		}
+		if got := meta.FindStatusCondition(live.Status.Conditions, condProvisioned); got == nil || got.Reason != reason {
+			t.Fatalf("The condition is %+v, want the reason %s.", got, reason)
+		}
+		if want != 0 && res.RequeueAfter != want {
+			t.Errorf("The next reconcile is after %s, want %s.", res.RequeueAfter, want)
+		}
+	}
+	run(reasonClaimCheckFull, appLiveWait)
+	for _, o := range []client.Object{&appsv1.Deployment{}, &corev1.ConfigMap{}, &corev1.Secret{}, &networkingv1.NetworkPolicy{}} {
+		if err := c.Get(ctx, checkKey(av), o); !apierrors.IsNotFound(err) {
+			t.Errorf("A version with no place has a %T in the check namespace: %v", o, err)
+		}
+	}
+
+	// One place is free, and the version has 1 replica.
+	set := func(n int32) {
+		t.Helper()
+		full.Spec.Replicas = &n
+		if err := c.Update(ctx, full); err != nil {
+			t.Fatal(err)
+		}
+	}
+	set(maxNamespaceCheckReplicas - 1)
+	run("Provisioned", 0)
+	set(maxNamespaceCheckReplicas)
+	run("Provisioned", 0)
+	if err := c.Get(ctx, checkKey(av), &appsv1.Deployment{}); err != nil {
+		t.Errorf("A version with its check pods must keep them: %v", err)
+	}
+}
+
+// A new version of an App does not fit while the old version has all the places. It gets no traffic
+// from the route. The owner lowers the replicas of the old version, which is permitted in a full
+// namespace, and then the new version starts at its next try.
+func TestClaimCheckFullUpdate(t *testing.T) {
+	ctx := t.Context()
+	c, r, old := tokenWorld(t, tokenClaim)
+	r.Egress = checkTestProxy()
+	apps := &AppReconciler{Client: c, APIReader: c, Claim: tokenClaim}
+	next := old.DeepCopy()
+	next.Name, next.UID, next.ResourceVersion = "next-version", "next-version-uid", ""
+	old.Spec.Replicas, next.Spec.Replicas = new(int32(2)), new(int32(2))
+	if err := c.Update(ctx, old); err != nil {
+		t.Fatal(err)
+	}
+	// With the 2 check pods of the old version, one place is free.
+	for _, o := range []client.Object{next, &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "kd-other",
+		Namespace: checkTestNS, Labels: map[string]string{claimUIDLabel: "other-uid", claimNamespaceLabel: old.Namespace}},
+		Spec: appsv1.DeploymentSpec{Replicas: new(int32(maxNamespaceCheckReplicas - 3))}}} {
+		if err := c.Create(ctx, o); err != nil {
+			t.Fatal(err)
+		}
+	}
+	state := func(av *corev1beta1.AppVersion, reason, namespace string) {
+		t.Helper()
+		reconcileVersion(t, c, r, av)
+		live := &corev1beta1.AppVersion{}
+		if err := c.Get(ctx, client.ObjectKeyFromObject(av), live); err != nil {
+			t.Fatal(err)
+		}
+		if got := meta.FindStatusCondition(live.Status.Conditions, condProvisioned); got == nil || got.Reason != reason {
+			t.Fatalf("The condition of %s is %+v, want the reason %s.", av.Name, got, reason)
+		}
+		svc, err := apps.servingService(ctx, live)
+		if err != nil || (svc == nil) != (namespace == "") || (svc != nil && svc.Namespace != namespace) {
+			t.Errorf("The route of %s uses %v, want the namespace %q: %v", av.Name, svc, namespace, err)
+		}
+	}
+	state(old, "Provisioned", checkTestNS)
+	state(next, reasonClaimCheckFull, "")
+
+	// The Service of a version from before the claim check goes to the app container. The route
+	// must not use it while the version waits.
+	plain := &corev1.Service{ObjectMeta: appVersionMeta(next), Spec: corev1.ServiceSpec{Ports: []corev1.ServicePort{{
+		Name: jobIngWebPort, Port: 8080, TargetPort: intstr.FromString(jobIngWebPort)}}}}
+	if err := c.Create(ctx, plain); err != nil {
+		t.Fatal(err)
+	}
+	state(next, reasonClaimCheckFull, "")
+	// A user of the App namespace can make a Service that looks like one of an earlier release.
+	plain.Spec.Ports[0].TargetPort = intstr.FromInt32(claimPortBase)
+	if err := c.Update(ctx, plain); err != nil {
+		t.Fatal(err)
+	}
+	state(next, reasonClaimCheckFull, "")
+	if err := c.Delete(ctx, plain); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := c.Get(ctx, client.ObjectKeyFromObject(old), old); err != nil {
+		t.Fatal(err)
+	}
+	old.Spec.Replicas = new(int32(1))
+	if err := c.Update(ctx, old); err != nil {
+		t.Fatal(err)
+	}
+	state(old, "Provisioned", checkTestNS)
+	state(next, "Provisioned", checkTestNS)
+
+	// A version that serves asks for more than the namespace permits. It keeps the number of its
+	// check pods, and it gets each other change, for example a new JWKS.
+	if err := c.Get(ctx, client.ObjectKeyFromObject(next), next); err != nil {
+		t.Fatal(err)
+	}
+	next.Spec.Replicas = new(int32(5))
+	if err := c.Update(ctx, next); err != nil {
+		t.Fatal(err)
+	}
+	r.Claim.JWKS = `{"keys":[{"kid":"next"}]}`
+	state(next, reasonClaimCheckFewer, checkTestNS)
+	check := &appsv1.Deployment{}
+	if err := c.Get(ctx, checkKey(next), check); err != nil {
+		t.Fatal(err)
+	}
+	if *check.Spec.Replicas != 2 || check.Spec.Template.Annotations[claimJWKSAnnotation] != r.Claim.JWKS {
+		t.Errorf("The check has %d pods and the JWKS %q.", *check.Spec.Replicas, check.Spec.Template.Annotations[claimJWKSAnnotation])
+	}
+	res, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(next)})
+	if err != nil || res.RequeueAfter != appLiveWait {
+		t.Errorf("The next reconcile is after %s, want %s: %v", res.RequeueAfter, appLiveWait, err)
+	}
+}
+
+// A change of an object in the check namespace starts a reconcile of its version. The same labels
+// in a different namespace have no effect.
+func TestVersionOfCheck(t *testing.T) {
+	av, _ := checkTestVersion()
+	r := &AppVersionReconciler{Claim: AppClaimCheck{Issuer: limitsIssuer, Namespace: checkTestNS}}
+	check := &appsv1.Deployment{ObjectMeta: r.Claim.objectMeta(av)}
+	got := r.versionOfCheck(t.Context(), check)
+	if len(got) != 1 || got[0].NamespacedName != client.ObjectKeyFromObject(av) {
+		t.Errorf("The check Deployment gives %v.", got)
+	}
+	r.Namespaces = []string{checkTestEntry}
+	if got := r.versionOfCheck(t.Context(), check); got != nil {
+		t.Errorf("A version of a namespace that the manager does not watch gives %v.", got)
+	}
+	r.Namespaces = nil
+	check.Namespace = checkTestApp
+	if got := r.versionOfCheck(t.Context(), check); got != nil {
+		t.Errorf("A Deployment of an App namespace gives %v.", got)
+	}
+	if got := r.versionOfCheck(t.Context(), &corev1.Service{ObjectMeta: metav1.ObjectMeta{Namespace: checkTestNS}}); got != nil {
+		t.Errorf("A Service with no labels gives %v.", got)
+	}
+}
+
 func TestClaimCheckDeployment(t *testing.T) {
 	av, app := checkTestVersion()
-	claim := AppClaimCheck{Issuer: limitsIssuer, JWKS: `{"keys":[]}`, Namespace: checkTestNS,
+	claim := AppClaimCheck{Issuer: limitsIssuer, JWKS: checkTestJWKS, Namespace: checkTestNS,
 		Image: checkTestImage}
 	d, err := claim.deployment(av, app, testEgress.ClusterDomain, "")
 	if err != nil {
@@ -108,6 +321,14 @@ func TestClaimCheckDeployment(t *testing.T) {
 		if !strings.Contains(args, want) {
 			t.Errorf("The arguments %q must have %q.", args, want)
 		}
+	}
+	// A second DNS try must be in the 5 seconds that the check has for a new connection.
+	options := map[string]string{}
+	for _, o := range pod.DNSConfig.Options {
+		options[o.Name] = *o.Value
+	}
+	if options["timeout"] != "1" || options["attempts"] != "3" {
+		t.Errorf("The DNS options are %v.", options)
 	}
 	if check.ReadinessProbe.TCPSocket.Port.IntVal != 15081 {
 		t.Error("The readiness probe must use the last port.")
@@ -222,6 +443,9 @@ func makeSidecarVersion(t *testing.T, c client.Client, av *corev1beta1.AppVersio
 		t.Fatal(err)
 	}
 	live.Status.TenantTokenKey = checkTestOldKey
+	// The earlier release wrote this condition.
+	meta.SetStatusCondition(&live.Status.Conditions, metav1.Condition{Type: condClaimCheck,
+		Status: metav1.ConditionTrue, Reason: "Enforced"})
 	if err := c.Status().Update(ctx, live); err != nil {
 		t.Fatal(err)
 	}
@@ -248,6 +472,24 @@ func recordSteps(c client.WithWatch, av *corev1beta1.AppVersion, order *[]string
 			return w.Update(ctx, o, opts...)
 		},
 	})
+}
+
+// failToClose reconciles a version while the API server refuses the change of its NetworkPolicy. The
+// old path does not close, so the old pods continue to serve with their key.
+func failToClose(t *testing.T, c client.WithWatch, r *AppVersionReconciler, av *corev1beta1.AppVersion) {
+	t.Helper()
+	last := r.Client
+	r.Client = interceptor.NewClient(c, interceptor.Funcs{Update: func(ctx context.Context, w client.WithWatch,
+		o client.Object, opts ...client.UpdateOption) error {
+		if _, ok := o.(*networkingv1.NetworkPolicy); ok && o.GetNamespace() == av.Namespace {
+			return apierrors.NewServiceUnavailable("test")
+		}
+		return w.Update(ctx, o, opts...)
+	}})
+	if _, err := r.Reconcile(t.Context(), reconcile.Request{NamespacedName: client.ObjectKeyFromObject(av)}); err == nil {
+		t.Fatal("The reconcile must fail if the old path does not close.")
+	}
+	r.Client = last
 }
 
 // A version of a release with the check in the App pod keeps its old path until the check pods are
@@ -284,6 +526,9 @@ func TestClaimCheckCutover(t *testing.T) {
 	if svc := state(reasonClaimCheckNotReady, true); svc == nil || svc.Namespace != av.Namespace {
 		t.Errorf("Before the check is ready, the route must use the old Service: %v", svc)
 	}
+	if got := meta.FindStatusCondition(live.Status.Conditions, condClaimCheck); got.Reason != reasonClaimOldPath {
+		t.Errorf("Before the check is ready, the condition is %+v.", got)
+	}
 	old := &appsv1.Deployment{}
 	if err := c.Get(ctx, appKey, old); err != nil || !hasClaimSidecar(&old.Spec.Template.Spec) {
 		t.Fatalf("Before the check is ready, the pods of the App must stay: %v", err)
@@ -297,6 +542,10 @@ func TestClaimCheckCutover(t *testing.T) {
 	check.Status = appsv1.DeploymentStatus{Replicas: 1, UpdatedReplicas: 1, ReadyReplicas: 1}
 	if err := c.Status().Update(ctx, check); err != nil {
 		t.Fatal(err)
+	}
+	failToClose(t, c, r, av)
+	if svc := state(reasonClaimCheckNotReady, true); svc == nil || svc.Namespace != av.Namespace {
+		t.Errorf("Before the old path closes, the route must use the old Service: %v", svc)
 	}
 	order = nil
 	// The old Service has different ports, so the controller deletes it and tries again.
@@ -328,7 +577,9 @@ func TestClaimCheckCutover(t *testing.T) {
 	if got := claimCheck(); got.Status != metav1.ConditionFalse || got.Reason != reasonClaimOldPods {
 		t.Errorf("With an old pod, the condition is %+v.", got)
 	}
-	if err := c.Delete(ctx, oldPod); err != nil {
+	// An old pod that ended can stay in the API. It gets no request.
+	oldPod.Status.Phase = corev1.PodFailed
+	if err := c.Status().Update(ctx, oldPod); err != nil {
 		t.Fatal(err)
 	}
 	reconcileVersion(t, c, r, av)

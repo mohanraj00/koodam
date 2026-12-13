@@ -396,7 +396,7 @@ var _ = Describe("AppVersion controller", func() {
 		checks := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "checks-"}}
 		Expect(k8sClient.Create(ctx, checks)).To(Succeed())
 		rec.Claim = AppClaimCheck{Issuer: limitsIssuer, Audience: "shop", CallerClaim: "sub",
-			JWKS: `{"keys":[]}`, Image: checkTestImage, Namespace: checks.Name}
+			JWKS: checkTestJWKS, Image: checkTestImage, Namespace: checks.Name}
 		newApp(2)
 		newVersion(name)
 		mustReconcile()

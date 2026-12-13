@@ -243,6 +243,7 @@ connects in the pod network namespace. These connections work with an empty `ssh
 | `gateway.bundled.guard.action` | `record` | `record`, `mark` or `block`. |
 | `gateway.bundled.guard.sources` | `[toolResult, document]` | The sources that the guard examines. |
 | `gateway.bundled.guard.maxBytes` | `65536` | The guard examines at most this count of bytes of each block. |
+| `gateway.bundled.networkPolicy.extraFrom` | `[]` | More sources that can connect to the bundled gateway, as `NetworkPolicyPeer` items. See [The network access to the bundled gateway](../../docs/gateway.md#the-network-access-to-the-bundled-gateway). |
 | `gateway.bundled.postgres.image` | `docker.io/library/postgres:16-alpine@sha256:721873c34ceb9f8d8fc265984940dc982404c105f19ad51be9fdc5970a6080ea` | The PostgreSQL image. |
 | `gateway.bundled.postgres.passwordSecret.name`, `.key` | empty, `password` | The Secret with the database password. If empty, the chart makes it. |
 | `gateway.bundled.postgres.persistence.enabled` | `false` | Use a PVC, not an `emptyDir`. |

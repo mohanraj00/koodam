@@ -39,6 +39,11 @@ The chart does not deploy spend-api. Run it in your own Deployment, with a servi
 permissions in this file. The image does not include the issuer JWKS file or the master key file.
 Mount them from a Secret.
 
+With the bundled gateway, a NetworkPolicy of the chart refuses each connection of an unknown pod to the gateway. Run
+the server in the namespace of the release, and give its pod the label `app.kubernetes.io/component: spend-api`. For a
+different namespace, add the pod to `gateway.bundled.networkPolicy.extraFrom`
+([gateway.md](gateway.md#the-network-access-to-the-bundled-gateway)).
+
 ## Viewer review
 
 For people, use `-viewer-review` in place of the issuer flags and the local token file. The caller
