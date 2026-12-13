@@ -57,6 +57,35 @@ helm install koodam oci://ghcr.io/mohanraj00/charts/koodam --version "$VERSION" 
 
 With the bundled gateway, the LiteLLM pod waits for PostgreSQL before LiteLLM starts. Its init container `wait-for-postgres` runs `pg_isready` on the PostgreSQL Service until the server accepts TCP connections. The first init of PostgreSQL uses a temporary server with no TCP port, so the LiteLLM migration does not start during that init. While the pod waits, its status is `Init:0/1`, and the log of `wait-for-postgres` shows each attempt.
 
+### The network access to the bundled gateway
+
+The chart gives the bundled gateway and its database a NetworkPolicy each. The namespace of the release must be on a network plugin that enforces NetworkPolicy.
+
+| Pod | Sources that can connect |
+|---|---|
+| LiteLLM, port 4000 | The controller. A spend API in the namespace of the release with the label `app.kubernetes.io/component: spend-api`. With the egress proxy, the proxy. With no egress proxy, each pod with the label `koodam.dev/agent` or `koodam.dev/workspace`, and with `koodam.dev/app` if `apps.enabled` is `true`. |
+| PostgreSQL, port 5432 | LiteLLM |
+
+If a different client in the cluster uses the gateway, for example a tool of your team or a metrics server, name it in `gateway.bundled.networkPolicy.extraFrom`:
+
+```yaml
+gateway:
+  bundled:
+    networkPolicy:
+      extraFrom:
+      - namespaceSelector:
+          matchLabels:
+            kubernetes.io/metadata.name: my-tools
+```
+
+With the egress proxy, do not name a namespace with Agents, Workspaces or Apps there. Their pods must call the gateway through the proxy.
+
+`kubectl port-forward` to the two pods continues to work on kind. The policies have no source for a node. If your network plugin applies a policy to the probes of the kubelet, the LiteLLM pod does not get ready. Then add an `ipBlock` with the addresses of the nodes to `extraFrom`.
+
+The policies do not change the access to an existing gateway. You control that access.
+
+### The existing gateway
+
 For an existing gateway, do not use `values-bundled.yaml`. Use `--set gateway.url=<address>`. If the agent pods use a different address to get to the gateway, set `gateway.agentUrl` also.
 
 ## Configure the models

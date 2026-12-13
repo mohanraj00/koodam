@@ -25,7 +25,8 @@ import (
 )
 
 // policies returns the rendered NetworkPolicies of the Workspaces and of the egress proxy. It does
-// not return the policy of the conversion webhook, which each default install has.
+// not return the policies of the conversion webhook and of the bundled gateway, which each install
+// of these tests has.
 func policies(t *testing.T, out string) []networkingv1.NetworkPolicy {
 	t.Helper()
 	docs := objects(t, out, "NetworkPolicy")
@@ -35,7 +36,7 @@ func policies(t *testing.T, out string) []networkingv1.NetworkPolicy {
 		if err := yaml.Unmarshal([]byte(doc), &np); err != nil {
 			t.Fatal(err)
 		}
-		if np.Name == conversionName {
+		if slices.Contains([]string{conversionName, gatewayPolicy, databasePolicy}, np.Name) {
 			continue
 		}
 		nps = append(nps, np)

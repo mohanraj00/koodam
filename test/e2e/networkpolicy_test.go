@@ -39,7 +39,8 @@ import (
 )
 
 // This spec applies the chart policy to a probe pod with the Workspace label. It checks direct
-// connections before and after it applies the policy. kindnet enforces NetworkPolicy.
+// connections before and after it applies the policy. It also checks the policies of the gateway and
+// of its database, which are always on. kindnet enforces NetworkPolicy.
 var _ = Describe("Workspace NetworkPolicy", Ordered, Label("workspace"), func() {
 	const npNS, sourceNS, probe = "koodam-e2e-np", "koodam-e2e-np-source", "probe"
 
@@ -97,8 +98,15 @@ var _ = Describe("Workspace NetworkPolicy", Ordered, Label("workspace"), func() 
 		Expect(k8s.Get(ctx, client.ObjectKey{Namespace: npNS, Name: probe}, target)).To(Succeed())
 		sshAddr := target.Status.PodIP + "/2222"
 
-		By("reaching each target before the policy")
-		for _, a := range []string{gw, gwSvc, db, apiAddr, public, dnsOut} {
+		By("blocking the gateway and its database for a pod with no Koodam label, and the database for a Workspace pod")
+		Expect(reach(sourceNS, public)).To(BeTrue(), "The probe with no label has no network.")
+		for _, a := range []string{gw, gwSvc, db} {
+			Expect(reach(sourceNS, a)).To(BeFalse(), "A pod with no Koodam label can reach "+a+".")
+		}
+		Expect(reach(npNS, db)).To(BeFalse(), "A Workspace pod can reach the gateway database.")
+
+		By("reaching each other target before the policy of the Workspace")
+		for _, a := range []string{gw, gwSvc, apiAddr, public, dnsOut} {
 			Expect(reach(npNS, a)).To(BeTrue(), "The probe cannot reach "+a+" with no policy.")
 		}
 		Eventually(func() bool { return reach(sourceNS, sshAddr) }, time.Minute, time.Second).Should(BeTrue(),
@@ -115,10 +123,10 @@ var _ = Describe("Workspace NetworkPolicy", Ordered, Label("workspace"), func() 
 		out, err = utils.Run(exec.Command("kubectl", "apply", "-f", file))
 		Expect(err).NotTo(HaveOccurred(), out)
 
-		By("blocking the database, the API server and public DNS, and keeping the gateway, DNS and the internet")
-		Eventually(func() bool { return reach(npNS, db) }, time.Minute, 2*time.Second).Should(BeFalse(),
-			"The policy does not block the gateway database.")
-		Expect(reach(npNS, apiAddr)).To(BeFalse(), "The policy does not block the API server.")
+		By("blocking the API server and public DNS, and keeping the gateway, DNS and the internet")
+		Eventually(func() bool { return reach(npNS, apiAddr) }, time.Minute, 2*time.Second).Should(BeFalse(),
+			"The policy does not block the API server.")
+		Expect(reach(npNS, db)).To(BeFalse(), "The policies do not block the gateway database.")
 		Expect(reach(npNS, dnsOut)).To(BeFalse(), "The policy does not block a public DNS server.")
 		Expect(reach(npNS, gw)).To(BeTrue(), "The policy blocks the gateway.")
 		Expect(reach(npNS, gwSvc)).To(BeTrue(), "The policy blocks the gateway Service.")
