@@ -606,6 +606,9 @@ func setProvisioned(av *corev1beta1.AppVersion, reason string) {
 		c.Message = "The controller cannot make an object of the version."
 	}
 	switch reason {
+	case reasonNameConflict:
+		c.Message = "An object with a name that the version needs is not from this AppVersion, " +
+			"or the Secret of its tenant token key has no valid seed."
 	case reasonClaimCheckNotReady:
 		c.Message = "The version keeps its old path until each pod of its claim check is Ready."
 	case reasonClaimCheckFull:
@@ -780,6 +783,10 @@ func (r *AppVersionReconciler) applyKey(ctx context.Context, av *corev1beta1.App
 func (r *AppVersionReconciler) applyVersion(ctx context.Context, av *corev1beta1.AppVersion,
 	old *corev1beta1.AppVersionStatus, deploy *appsv1.Deployment) (string, error) {
 	if !r.Claim.enabled() {
+		// The key of an earlier configuration has no signer now.
+		if err := r.publishTokenKey(ctx, av, old, ""); err != nil {
+			return "", err
+		}
 		return r.applyObjects(ctx, av, deploy)
 	}
 	// This is first, so that a version with no place makes no object in the check namespace.
