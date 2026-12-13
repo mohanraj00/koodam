@@ -19,6 +19,7 @@ package appclaim
 import (
 	"bytes"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -49,7 +50,7 @@ func TestParseClaimHeaders(t *testing.T) {
 	entry := func(claim, header string) string { return `{"claim":"` + claim + `","header":"` + header + `"}` }
 	many := make([]string, maxClaimHeaders+1)
 	for i := range many {
-		many[i] = entry("c", ClaimHeaderPrefix+strconv.Itoa(i))
+		many[i] = entry("c"+strconv.Itoa(i), ClaimHeaderPrefix+strconv.Itoa(i))
 	}
 	if _, err := ParseClaimHeaders("[" + strings.Join(many[1:], ",") + "]"); err != nil {
 		t.Errorf("%d entries: %v", maxClaimHeaders, err)
@@ -57,6 +58,8 @@ func TestParseClaimHeaders(t *testing.T) {
 	for name, text := range map[string]string{
 		"no JSON":                "roles",
 		"more text":              "[] []",
+		"closing bracket":        "[]]",
+		"closing brace":          "[" + entry(rolesClaim, rolesHeader) + "]}",
 		"unknown field":          `[{"claim":"roles","header":"Koodam-Claim-Roles","optional":true}]`,
 		"no claim name":          "[" + entry("", rolesHeader) + "]",
 		"long claim":             "[" + entry(strings.Repeat("a", maxLabel+1), rolesHeader) + "]",
@@ -69,6 +72,8 @@ func TestParseClaimHeaders(t *testing.T) {
 		"line break":             "[" + entry(rolesClaim, `Koodam-Claim-Roles\r\nX-Other`) + "]",
 		"not ASCII":              "[" + entry(rolesClaim, "Koodam-Claim-Rôles") + "]",
 		"hyphen at the end":      "[" + entry(rolesClaim, rolesHeader+"-") + "]",
+		"hyphen at the start":    "[" + entry(rolesClaim, ClaimHeaderPrefix+"-Roles") + "]",
+		"2 headers of 1 claim":   "[" + entry(rolesClaim, rolesHeader) + "," + entry(rolesClaim, deskHeader) + "]",
 		"long header":            "[" + entry(rolesClaim, ClaimHeaderPrefix+strings.Repeat("a", maxHeaderName)) + "]",
 		"2 spellings of 1 name":  "[" + entry(rolesClaim, rolesHeader) + "," + entry("groups", "KOODAM-CLAIM-ROLES") + "]",
 		"more than the maximum ": "[" + strings.Join(many, ",") + "]",
@@ -191,5 +196,52 @@ func TestCheckGivesTheSelectedClaims(t *testing.T) {
 	}
 	if !strings.Contains(spans.String(), `"outcome":"claim-value"`) {
 		t.Errorf("no span has the outcome of the refusal: %s", spans.String())
+	}
+}
+
+// Some servers add the trailers of a request to its headers. Thus the app must not get a trailer of
+// the caller with the name of a header of the check, with or without its declaration.
+func TestCheckRemovesTheTrailersOfTheCaller(t *testing.T) {
+	f := newFixture(t)
+	var got *http.Request
+	app := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		got = r
+	}))
+	defer app.Close()
+	_, port, _ := net.SplitHostPort(app.Listener.Addr().String())
+	n, _ := strconv.Atoi(port)
+	cfg, keys := testCfg, &Keys{}
+	cfg.ClaimHeaders = []ClaimHeader{{Claim: rolesClaim, Header: rolesHeader}}
+	keys.set.Store(f.keys)
+	front := httptest.NewServer(&Check{Config: cfg, Keys: keys, Now: func() time.Time { return now },
+		Next: Upstream("127.0.0.1", n)})
+	defer front.Close()
+	token := f.sign(t, header(algES256, "e1"), claims(func(c map[string]any) { c[rolesClaim] = desk }))
+	names := []string{rolesHeader, "Koodam_claim_roles", CallerHeader, TenantHeader, "Koodam-Tenant-Token"}
+	for name, declared := range map[string]string{
+		"declared": "Trailer: X-Sum, " + strings.Join(names, ", ") + "\r\n", "not declared": "Trailer: X-Sum\r\n"} {
+		got = nil
+		conn, err := net.Dial("tcp", front.Listener.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = io.WriteString(conn, "POST / HTTP/1.1\r\nHost: app\r\nConnection: close\r\nAuthorization: Bearer "+token+"\r\n"+
+			declared+"Transfer-Encoding: chunked\r\n\r\n1\r\nx\r\n0\r\nX-Sum: 1\r\n"+
+			strings.Join(names, ": "+forged+"\r\n")+": "+forged+"\r\n\r\n")
+		if err != nil {
+			t.Fatal(err)
+		}
+		answer, err := io.ReadAll(conn)
+		_ = conn.Close()
+		if err != nil || !strings.HasPrefix(string(answer), "HTTP/1.1 200") || got == nil {
+			t.Fatalf("%s: the app did not get the request: %q, %v", name, answer, err)
+		}
+		if roles := got.Header.Get(rolesHeader); roles != desk {
+			t.Errorf("%s: the app gets the roles %q", name, roles)
+		}
+		if _, sum := got.Trailer["X-Sum"]; !sum || len(got.Trailer) != 1 {
+			t.Errorf("%s: the app gets the trailers %v", name, got.Trailer)
+		}
 	}
 }

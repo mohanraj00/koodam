@@ -165,7 +165,11 @@ func (c *Check) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// The app gets the labels and the selected values of the claim only. A caller cannot set
 	// them, and the app does not get the token.
 	r.Header.Del("Authorization")
-	maps.DeleteFunc(r.Header, func(name string, _ []string) bool { return isCheckHeader(name) })
+	fromCheck := func(name string, _ []string) bool { return isCheckHeader(name) }
+	maps.DeleteFunc(r.Header, fromCheck)
+	// The proxy sends only the trailers that are here now. It drops a trailer that comes after the
+	// body with no declaration.
+	maps.DeleteFunc(r.Trailer, fromCheck)
 	if err != nil {
 		span.Outcome = string(RefusedSyntax)
 		if refusal, ok := errors.AsType[Refusal](err); ok {

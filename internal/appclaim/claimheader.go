@@ -20,6 +20,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"slices"
 	"strings"
@@ -61,28 +62,33 @@ func ParseClaimHeaders(s string) ([]ClaimHeader, error) {
 	var list []ClaimHeader
 	d := json.NewDecoder(strings.NewReader(s))
 	d.DisallowUnknownFields()
-	if err := d.Decode(&list); err != nil || d.More() {
+	err := d.Decode(&list)
+	if _, end := d.Token(); err != nil || !errors.Is(end, io.EOF) {
 		return nil, errors.New("the claim headers are a JSON list of objects with claim, header and required")
 	}
 	return list, validClaimHeaders(list)
 }
 
 // validClaimHeaders gives back an error if a name or the number of the selected claims is not
-// valid, or if two entries have the same header.
+// valid, or if two entries have the same claim or the same header.
 func validClaimHeaders(list []ClaimHeader) error {
 	if len(list) > maxClaimHeaders {
 		return fmt.Errorf("the claim headers have a maximum of %d entries", maxClaimHeaders)
 	}
-	seen := map[string]bool{}
+	seen, claims := map[string]bool{}, map[string]bool{}
 	for _, h := range list {
 		if h.Claim == "" || len(h.Claim) > maxLabel {
 			return fmt.Errorf("the claim of a claim header has 1 to %d bytes", maxLabel)
 		}
+		if claims[h.Claim] {
+			return fmt.Errorf("the claim %q is in 2 claim headers", h.Claim)
+		}
+		claims[h.Claim] = true
 		name := http.CanonicalHeaderKey(h.Header)
 		rest, ok := strings.CutPrefix(name, ClaimHeaderPrefix)
 		if !ok || rest == "" || len(name) > maxHeaderName || plainHeader(name) != strings.ToLower(name) ||
 			strings.HasPrefix(rest, "-") || strings.HasSuffix(rest, "-") {
-			return fmt.Errorf("the header %q must be %s and a name of letters, digits and hyphens, with a maximum of %d bytes",
+			return fmt.Errorf("the header %q must be %s and a name of letters, digits and hyphens, with no hyphen at its start or its end and a maximum of %d bytes",
 				h.Header, ClaimHeaderPrefix, maxHeaderName)
 		}
 		if seen[name] {
