@@ -628,9 +628,8 @@ func (p *Proxy) reverse(w http.ResponseWriter, r *http.Request, sp *Span, rt htt
 			// response. These deadlines put a limit on that work. After the response, the server
 			// removes the write deadline and sets a new read deadline for the next request.
 			d := time.Now().Add(idle)
-			if errors.Is(context.Cause(call), errMaxLife) {
-				// The life ended, but the handler stopped before fire. The connection closes now.
-				d = time.Now()
+			if end, ok := call.Deadline(); ok && end.Before(d) {
+				d = end
 			}
 			_ = rc.SetReadDeadline(d)
 			_ = rc.SetWriteDeadline(d)

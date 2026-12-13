@@ -20,10 +20,12 @@ import (
 	"bufio"
 	"context"
 	"crypto/tls"
+	"errors"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -167,6 +169,7 @@ func TestRefusalDoesNotWaitForTheSink(t *testing.T) {
 	if sp := chanSink(sink.first).next(t); sp.Reason != reasonNamespaceLimit || sp.Namespace != limitedNamespace {
 		t.Fatalf("span %+v", sp)
 	}
+	time.Sleep(50 * time.Millisecond)
 	if n := sink.writes.Load(); n != 1 {
 		t.Fatalf("%d spans for 5 refused connections in one pause", n)
 	}
@@ -291,6 +294,26 @@ func TestMaxLife(t *testing.T) {
 		host := net.JoinHostPort(testHost, port(t, big.URL))
 		_, _ = io.WriteString(c, "GET http://"+host+"/ HTTP/1.1\r\nHost: "+host+"\r\n\r\n")
 		check(t, sink, began)
+	})
+	t.Run("an upload that stops after the response", func(t *testing.T) {
+		early := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusRequestEntityTooLarge)
+		}))
+		defer early.Close()
+		pu, _ := start(t, false, port(t, early.URL), nil, maxLife)
+		c, err := net.Dial("tcp", pu.Host)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = c.Close() }()
+		host := net.JoinHostPort(testHost, port(t, early.URL))
+		_, _ = io.WriteString(c, "POST http://"+host+"/ HTTP/1.1\r\nHost: "+host+
+			"\r\nConnection: close\r\nTransfer-Encoding: chunked\r\n\r\n1\r\nx\r\n")
+		// The idle limit is 10 minutes, so only the life can close the connection in this time.
+		_ = c.SetReadDeadline(time.Now().Add(5 * time.Second))
+		if _, err := io.Copy(io.Discard, c); errors.Is(err, os.ErrDeadlineExceeded) {
+			t.Fatal("the connection is open after the maximum life")
+		}
 	})
 	t.Run("plain HTTP with a slow client in the limit", func(t *testing.T) {
 		const size = 8 << 20
