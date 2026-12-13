@@ -225,6 +225,16 @@ Then each AppVersion gets a claim check in its own pods, in front of the pods of
 
 The check protects a version only if the version has its NetworkPolicy. The policy permits ingress from the check pods of the version only. Thus the claim check needs `egressProxy.enabled`: the chart refuses an issuer with no egress proxy, and the manager does not start with the claim flags and no egress proxy flags. The condition `ClaimCheck` of the AppVersion shows the state: `True` with the reason `Enforced`, `False` with the reason `NoNetworkPolicy` if the policy does not exist, `False` with the reason `NotApplied` if the objects of the version stay from an earlier template, `False` with the reason `OldPath` while a version from a release with the check in the App pod serves on its old path, or `False` with the reason `OldPods` while a pod from such a release stays.
 
+The check in its own pods adds a network hop between the check and the App. The kind test `measures the same check in the pod of the app and in its own pod` in `test/e2e/claim_hop_test.go` compares the two locations. It sends 5 rounds of 1000 requests to each check, with one connection. These are the medians of the 5 rounds on commit `9a79a23` ([results](results/app-claim-check-hop.json)):
+
+| | Check in the pod of the App | Check in its own pod |
+|---|---|---|
+| p50 | 0.508 ms | 0.527 ms |
+| p95 | 0.588 ms | 0.604 ms |
+| p99 | 0.717 ms | 0.725 ms |
+
+All the pods were on one node of a kind cluster in CI. Thus the numbers do not include the network between two nodes. They also do not show the time with many connections.
+
 The JWKS has public keys only. The manager refuses a JWKS with private or symmetric key material, because it copies the document into an annotation of each check pod.
 
 The kubelet sends the probes of the `app` container directly to that container, with no claim.

@@ -47,6 +47,8 @@ var (
 	claimOnce sync.Once
 	claimKey  *ecdsa.PrivateKey
 	claimFile string
+	// claimJWKS is the public part of claimKey.
+	claimJWKS string
 )
 
 // claimValues gives back a Helm values file that sets the claim check of the Apps. The chart
@@ -59,13 +61,13 @@ func claimValues() string {
 		point, err := claimKey.PublicKey.Bytes()
 		Expect(err).NotTo(HaveOccurred())
 		enc := base64.RawURLEncoding.EncodeToString
-		jwks := fmt.Sprintf(`{"keys":[{"kty":"EC","kid":"e2e","crv":"P-256","x":"%s","y":"%s"}]}`,
+		claimJWKS = fmt.Sprintf(`{"keys":[{"kty":"EC","kid":"e2e","crv":"P-256","x":"%s","y":"%s"}]}`,
 			enc(point[1:33]), enc(point[33:]))
 		dir, err := os.MkdirTemp("", "koodam-e2e-claim")
 		Expect(err).NotTo(HaveOccurred())
 		claimFile = filepath.Join(dir, "values.yaml")
 		values := fmt.Sprintf("apps:\n  claimCheck:\n    issuer: %s\n    audience: %s\n"+
-			"    tenantClaim: tenant\n    jwks: '%s'\n", claimIssuer, claimAudience, jwks)
+			"    tenantClaim: tenant\n    jwks: '%s'\n", claimIssuer, claimAudience, claimJWKS)
 		Expect(os.WriteFile(claimFile, []byte(values), 0o600)).To(Succeed())
 	})
 	return claimFile
