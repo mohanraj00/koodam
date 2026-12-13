@@ -173,7 +173,7 @@ func TestEgressProxyPorts(t *testing.T) {
 		ports = append(ports, fmt.Sprintf("%s/%d->%s", sp.Protocol, sp.Port, sp.TargetPort.String()))
 	}
 	if !slices.Equal(ports, []string{"TCP/3128->proxy", "UDP/53->dns", "TCP/53->dns-tcp",
-		"TCP/443->tls", "TCP/80->http"}) {
+		"TCP/443->tls", "TCP/80->http", "TCP/8081->health", "TCP/8083->policy-test"}) {
 		t.Fatalf("got the Service ports %q", ports)
 	}
 	c := deps[0].Spec.Template.Spec.Containers[0]
@@ -193,8 +193,9 @@ func TestEgressProxyNetworkPolicy(t *testing.T) {
 		t.Fatalf("got %d NetworkPolicies, want the proxy policy only", len(nps))
 	}
 	ing := nps[0].Spec.Ingress
-	if len(ing) != 3 || len(ing[1].From) != 0 || len(ing[1].Ports) != 1 || ing[1].Ports[0].Port.IntValue() != 8081 {
-		t.Fatalf("got the ingress rules %+v, want the pod ports, the probe port and the totals port", ing)
+	if len(ing) != 3 || len(ing[1].From) != 0 || len(ing[1].Ports) != 2 ||
+		ing[1].Ports[0].Port.IntValue() != 8081 || ing[1].Ports[1].Port.IntValue() != 8083 {
+		t.Fatalf("got the ingress rules %+v, want the pod ports, the two probe ports and the totals port", ing)
 	}
 	// Only the controller pods of the release namespace get the totals port.
 	totals := ing[2]
@@ -460,5 +461,87 @@ func TestEgressProxyTotals(t *testing.T) {
 		}) {
 			t.Fatalf("the controller does not mount the token: %+v", pod.Containers[0].VolumeMounts)
 		}
+	}
+}
+
+// guardArgs returns the start guard flags of the controller.
+func guardArgs(t *testing.T, values string) []string {
+	t.Helper()
+	deps := decode[appsv1.Deployment](t, render(t, values), "Deployment", "koodam-controller-manager")
+	if len(deps) != 1 {
+		t.Fatalf("got %d controller Deployments, want 1", len(deps))
+	}
+	return slices.DeleteFunc(slices.Clone(deps[0].Spec.Template.Spec.Containers[0].Args),
+		func(a string) bool { return !strings.HasPrefix(a, "--start-guard") })
+}
+
+// TestStartGuard checks the flags of the start guard, and the two ports that it tests: the pod
+// policy permits the proxy port and forbids the health port of the proxy Service.
+func TestStartGuard(t *testing.T) {
+	const policed = proxyValues + "\nworkspace:\n  networkPolicy:\n    namespaces: [team-a, team-b]\n"
+	off := strings.Replace(policed, "egressProxy:\n", "egressProxy:\n  startGuard: {enabled: false}\n", 1)
+	if off == policed {
+		t.Fatal("the values have no egressProxy")
+	}
+	for name, tc := range map[string]struct {
+		values string
+		want   []string
+	}{
+		"no proxy":      {"", nil},
+		"no namespaces": {proxyValues, []string{"--start-guard"}},
+		"namespaces":    {policed, []string{"--start-guard", "--start-guard-namespaces=team-a,team-b"}},
+		"off":           {off, nil},
+	} {
+		if got := guardArgs(t, tc.values); !slices.Equal(got, tc.want) {
+			t.Errorf("%s: got the flags %q, want %q", name, got, tc.want)
+		}
+	}
+	out := render(t, policed)
+	ports := map[int32]string{}
+	for _, p := range decode[corev1.Service](t, out, "Service", proxyName)[0].Spec.Ports {
+		ports[p.Port] = p.TargetPort.String()
+	}
+	if ports[3128] != "proxy" || ports[8081] != "health" {
+		t.Errorf("got the Service ports %v", ports)
+	}
+	for _, name := range []string{"workspace", "agent"} {
+		kind := "koodam-" + name
+		policies := decode[networkingv1.NetworkPolicy](t, out, "NetworkPolicy", kind)
+		if len(policies) != 2 {
+			t.Fatalf("got %d policies %s, want 2", len(policies), kind)
+		}
+		permitted := map[int]bool{}
+		for _, r := range policies[0].Spec.Egress {
+			for _, p := range r.Ports {
+				permitted[p.Port.IntValue()] = true
+			}
+		}
+		if !permitted[3128] || permitted[8081] {
+			t.Errorf("%s: got the egress ports %v", kind, permitted)
+		}
+	}
+}
+
+// TestStartGuardRefusesOpenEgress checks that the chart refuses a rule that lets each pod reach the
+// health port, and accepts the rules that do not.
+func TestStartGuardRefusesOpenEgress(t *testing.T) {
+	values := func(rule, guard string) string {
+		return strings.Replace(proxyValues, "egressProxy:\n", "egressProxy:\n  startGuard: {enabled: "+guard+"}\n", 1) +
+			"\nworkspace:\n  networkPolicy:\n    namespaces: [team-a]\n    extraEgress:\n    - " + rule + "\n"
+	}
+	open := []string{"{}", "{to: [{ipBlock: {cidr: 0.0.0.0/0}}]}", "{ports: [{port: 8081}]}", "{ports: [{protocol: TCP}]}",
+		"{ports: [{port: 8000, endPort: 9000}]}", "{ports: [{port: health}]}"}
+	closed := []string{"{ports: [{port: 5432}]}", "{ports: [{port: https}]}", "{ports: [{protocol: UDP, port: 8081}]}",
+		"{to: [{ipBlock: {cidr: 192.0.2.0/24}}]}",
+		"{ports: [{port: 8000, endPort: 8080}]}", "{to: [{ipBlock: {cidr: 0.0.0.0/0, except: [10.0.0.0/8]}}]}"}
+	for _, rule := range open {
+		if out, err := helmTemplate(t, values(rule, "true")); err == nil ||
+			!strings.Contains(out, "egressProxy.startGuard.enabled") {
+			t.Errorf("the chart accepts the rule %s, or the error is wrong: %v", rule, err)
+		}
+		render(t, values(rule, "false"))
+	}
+	for _, rule := range closed {
+		render(t, values(rule, "true"))
 	}
 }

@@ -151,6 +151,13 @@ func gateJob(av *corev1beta1.AppVersion, target, subject string) *batchv1.Job {
 	}}
 }
 
+// isGatePod is true if the pod has the start guard of this release, or none if the guard is off,
+// and the two containers of the gate Job.
+func (r *AppVersionReconciler) isGatePod(got *corev1.PodSpec, av *corev1beta1.AppVersion, target string) bool {
+	rest, ok := r.Egress.cutGateGuard(*got)
+	return ok && isGatePod(&rest, av, target)
+}
+
 // isGatePod is true if the pod has the two containers of the gate Job of this version: the same
 // names, images, argv and env. The subject in the argv of the pod is not a part of the compare,
 // because the check compares the subject of the report with the subject of the version.

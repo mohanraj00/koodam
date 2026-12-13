@@ -44,6 +44,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	corev1beta1 "github.com/mohanraj00/koodam/api/v1beta1"
+	"github.com/mohanraj00/koodam/internal/startguard"
 )
 
 var _ = Describe("Workspace Controller", func() {
@@ -132,6 +133,38 @@ var _ = Describe("Workspace Controller", func() {
 		Expect(sts.Spec.Template.Spec.NodeSelector).NotTo(HaveKey("pool"), "a removed field does not stay")
 		Expect(sts.Spec.Template.Labels).NotTo(HaveKey("group"))
 		Expect(sts.Spec.Template.Annotations).NotTo(HaveKey("note"))
+	})
+
+	It("shows the reason while the start guard keeps the pod from its start", func() {
+		rec := r()
+		rec.Egress = guardedEgress()
+		rec.Egress.Guard.Namespaces = []string{ns}
+		run := func() *metav1.Condition {
+			res, err := rec.Reconcile(ctx, reconcile.Request{NamespacedName: nn(name)})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(res.RequeueAfter).To(Equal(startGuardWait), "the controller does not watch the pods")
+			return meta.FindStatusCondition(workspace().Status.Conditions, condStartGuard)
+		}
+		Expect(run()).To(BeNil())
+		sts := &appsv1.StatefulSet{}
+		get(sts, name)
+		pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: name + "-0", Namespace: ns,
+			Labels: map[string]string{WorkspaceLabel: name}}, Spec: corev1.PodSpec{
+			InitContainers: sts.Spec.Template.Spec.InitContainers[:1],
+			Containers:     []corev1.Container{{Name: workspaceContainer, Image: image}}}}
+		Expect(k8sClient.Create(ctx, pod)).To(Succeed())
+		cleanup(pod)
+		pod.Status.InitContainerStatuses = []corev1.ContainerStatus{{Name: startGuardContainer, Image: "i", ImageID: "i",
+			LastTerminationState: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: startguard.ExitOpen}}}}
+		Expect(k8sClient.Status().Update(ctx, pod)).To(Succeed())
+		Expect(run()).To(HaveField("Reason", reasonPolicyNotActive))
+
+		sts.Status.ObservedGeneration, sts.Status.Replicas, sts.Status.ReadyReplicas = sts.Generation, 1, 1
+		Expect(k8sClient.Status().Update(ctx, sts)).To(Succeed())
+		res, err := rec.Reconcile(ctx, reconcile.Request{NamespacedName: nn(name)})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(res.RequeueAfter).To(BeZero())
+		Expect(meta.FindStatusCondition(workspace().Status.Conditions, condStartGuard)).To(BeNil())
 	})
 
 	It("keeps the StatefulSet if a change makes spec.podTemplate not valid", func() {

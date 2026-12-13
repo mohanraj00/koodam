@@ -216,6 +216,11 @@ func (r *AgentReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 		}
 		phase, reason, done := jobEnd(job)
 		changed := setJobTimes(a, job)
+		guardWait, guarded, err := r.startGuardState(ctx, a, job, phase, done)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		changed = changed || guarded
 		if done {
 			// fail writes the times in the same status update as the end phase, before the revoke.
 			return ctrl.Result{}, r.fail(ctx, a, phase, reason)
@@ -224,6 +229,7 @@ func (r *AgentReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 		if stop || err != nil {
 			return res, err
 		}
+		res.RequeueAfter = sooner(res.RequeueAfter, guardWait)
 		if changed {
 			return res, r.Status().Update(ctx, a)
 		}
@@ -479,6 +485,7 @@ func (r *AgentReconciler) provision(ctx context.Context, a *corev1beta1.Agent) e
 			msg, reason = err.Error(), reasonInvalidPodTemplate
 		}
 		r.Egress.apply(&job.Spec.Template.Spec, a.Namespace)
+		r.Egress.addStartGuard(&job.Spec.Template.Spec, r.Egress.guardsNamespace(a.Namespace), r.Egress.Port)
 		if msg == "" && a.Spec.Output != nil && !addOutputDigest(&job.Spec.Template.Spec, a.Spec.Output.Path, r.InstallerImage) {
 			msg = msgOutputMount
 		}

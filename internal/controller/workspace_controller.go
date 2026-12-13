@@ -224,6 +224,9 @@ func (r *WorkspaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	meta.SetStatusCondition(&ws.Status.Conditions, harnessCondition(ws, r.InstallerImage, r.PresetImages))
 	meta.SetStatusCondition(&ws.Status.Conditions, r.Egress.condition(ws.Generation))
 	res := ctrl.Result{}
+	if res.RequeueAfter, err = r.startGuardState(ctx, ws, reason); err != nil {
+		return ctrl.Result{}, err
+	}
 	var keyErr error
 	if c := meta.FindStatusCondition(ws.Status.Conditions, condGatewayKey); bound && wantKey(ws) && c != nil &&
 		c.Reason == reasonRenewFailed {
@@ -231,8 +234,8 @@ func (r *WorkspaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	} else if bound && wantKey(ws) && ws.Status.KeyHash != "" {
 		// The timer uses the models of the key, also for a pod template that is not valid (#631).
 		now := r.now()
-		res.RequeueAfter = sooner(max(time.Second, r.untilRenew(ws.Status.KeyHash)),
-			r.Models.untilRetire(r.retireModels(ws, now), now))
+		res.RequeueAfter = sooner(res.RequeueAfter, sooner(max(time.Second, r.untilRenew(ws.Status.KeyHash)),
+			r.Models.untilRetire(r.retireModels(ws, now), now)))
 	}
 	// The controller does not watch the pods. Thus it reads the pod again until it is gone.
 	if releasingQuarantine(ws) && (res.RequeueAfter == 0 || res.RequeueAfter > podGoneRecheck) {
@@ -335,7 +338,7 @@ func (r *WorkspaceReconciler) apply(ctx context.Context, ws *corev1beta1.Workspa
 		// The ready replica must come from the current StatefulSet spec.
 		return corev1beta1.WorkspaceRunning, "PodReady", "The pod is ready for SSH.", nil
 	default:
-		return corev1beta1.WorkspacePending, "PodNotReady", "The pod is not ready.", nil
+		return corev1beta1.WorkspacePending, reasonPodNotReady, "The pod is not ready.", nil
 	}
 }
 

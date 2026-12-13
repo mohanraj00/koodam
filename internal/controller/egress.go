@@ -43,6 +43,8 @@ type EgressProxy struct {
 	// If one is empty, the controller makes no NetworkPolicy.
 	Namespace string
 	PodLabels map[string]string
+	// Guard keeps the containers of the user from a start before the NetworkPolicy is active.
+	Guard StartGuard
 }
 
 // The ports of the egress proxy pod: the HTTP proxy port is Port, and these are the DNS, TLS and
@@ -60,7 +62,7 @@ const (
 // policy. It gives back nil if the controller does not know the pods of the proxy.
 func (e EgressProxy) policy(m metav1.ObjectMeta, sel map[string]string, ports []corev1.ContainerPort,
 	from []string) *networkingv1.NetworkPolicy {
-	if e.IP == "" || e.Namespace == "" || len(e.PodLabels) == 0 {
+	if !e.hasPolicy() {
 		return nil
 	}
 	tcp, udp := corev1.ProtocolTCP, corev1.ProtocolUDP
@@ -82,15 +84,19 @@ func (e EgressProxy) policy(m metav1.ObjectMeta, sel map[string]string, ports []
 		PolicyTypes: []networkingv1.PolicyType{networkingv1.PolicyTypeIngress, networkingv1.PolicyTypeEgress},
 		Ingress:     ingress,
 		Egress: []networkingv1.NetworkPolicyEgressRule{{
-			To: []networkingv1.NetworkPolicyPeer{{
-				NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{
-					corev1.LabelMetadataName: e.Namespace}},
-				PodSelector: &metav1.LabelSelector{MatchLabels: e.PodLabels},
-			}},
+			To: []networkingv1.NetworkPolicyPeer{e.proxyPeer()},
 			Ports: []networkingv1.NetworkPolicyPort{port(&tcp, e.Port), port(&udp, egressDNSPort),
 				port(&tcp, egressDNSPort), port(&tcp, egressTLSPort), port(&tcp, egressHTTPPort)},
 		}},
 	}}
+}
+
+// proxyPeer selects the proxy pods.
+func (e EgressProxy) proxyPeer() networkingv1.NetworkPolicyPeer {
+	return networkingv1.NetworkPolicyPeer{
+		NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{corev1.LabelMetadataName: e.Namespace}},
+		PodSelector:       &metav1.LabelSelector{MatchLabels: e.PodLabels},
+	}
 }
 
 // GatewayURL returns the gateway address for the pods: the /llm route of the proxy, or gatewayURL

@@ -387,6 +387,10 @@ func (r *AppVersionReconciler) apply(ctx context.Context, av *corev1beta1.AppVer
 	if err := r.applyGate(ctx, av, deploy); err != nil {
 		return ctrl.Result{}, err
 	}
+	guardWait, err := r.startGuardState(ctx, av)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
 	if err := r.writeStatus(ctx, av, old); err != nil {
 		return ctrl.Result{}, err
 	}
@@ -404,7 +408,7 @@ func (r *AppVersionReconciler) apply(ctx context.Context, av *corev1beta1.AppVer
 	if oldPods {
 		checkState = reasonClaimCheckNotReady
 	}
-	return ctrl.Result{RequeueAfter: r.checkWait(av, checkState, after)}, nil
+	return ctrl.Result{RequeueAfter: sooner(r.checkWait(av, checkState, after), guardWait)}, nil
 }
 
 // applyVersionKey makes or renews the key of a version with a model. A version with no model
@@ -987,6 +991,7 @@ func (r *AppVersionReconciler) deployment(ctx context.Context, av *corev1beta1.A
 		return nil, err
 	}
 	r.Egress.apply(&tmpl.Spec, av.Namespace)
+	r.Egress.addStartGuard(&tmpl.Spec, r.Egress.guardsApps(), r.Egress.Port)
 	hash, err := templateHash(tmpl)
 	if err != nil {
 		return nil, err

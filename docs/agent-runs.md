@@ -36,7 +36,7 @@ The [README quickstart](../README.md#quickstart) has a full example with the moc
 | `image`, `command` | Required. The agent container. |
 | `budget` | Required. The maximum spend of the run, in the currency of the gateway price table. |
 | `model` or `models` | Set one. The gateway models that the key permits. The first model is the model of the harness. |
-| `deadlineSeconds` | The time limit of the Job. The default is 900. The key TTL is this value plus the chart value `keyGrace`. |
+| `deadlineSeconds` | The time limit of the Job. The default is 900. With the egress proxy, it includes the time of [the start guard](traced-egress.md#the-start-guard). The key TTL is this value plus the chart value `keyGrace`. |
 | `rules` | The RBAC rules of the run Role, in the namespace of the Agent only. |
 | `env` | Env variables of the agent container. |
 | `user` | The owner of the run. It goes into the key metadata. |
@@ -55,6 +55,8 @@ The [README quickstart](../README.md#quickstart) has a full example with the moc
 `kubectl get agents` shows the columns `PHASE`, `MODEL`, `HARNESS`, `BUDGET`, `SPEND` and `AGE`. `koodam spend NAME` shows the calls and the tokens too.
 
 The phase is `Pending`, `Running`, `Succeeded` or `Failed`. `status.runID` is the run identity. The agent container has it in `KOODAM_RUN_ID`.
+
+If the Agent has the condition `StartGuard` with the reason `PolicyNotActive`, the run failed before its first container started, so no code of the run executed. The condition and a Warning event of the Agent give the cause. Correct the cause and make the Agent again ([the start guard](traced-egress.md#the-start-guard)).
 
 The controller deletes a finished Job and its pod 24 h after the end (the chart value `jobTTLSeconds`). Then `koodam logs` has no log. The Agent keeps the status and the spend.
 

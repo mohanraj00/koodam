@@ -119,6 +119,8 @@ func run() error {
 	connectPorts := flag.String("connect-ports", "443", "the permitted CONNECT ports, separated by commas")
 	namespaces := flag.String("namespaces", "", "the pod namespaces, separated by commas. Empty is all")
 	syncTimeout := flag.Duration("sync-timeout", 2*time.Minute, "the time limit of the first pod cache sync")
+	policyTest := flag.String("policy-test-address", "",
+		"the address that accepts and closes each connection, for the start guard of the gate pods. Empty is off")
 	dnsListen := flag.String("dns-listen", ":5353", "the UDP and TCP address of the DNS responder")
 	answerIP := flag.String("answer-ip", "",
 		"the IPv4 address in the DNS answers. If it is empty, the DNS responder is off")
@@ -201,6 +203,10 @@ func run() error {
 			stop()
 		}
 	}()
+	// The probe port, which the policy of a pod forbids, closes after this port.
+	if _, err := servePolicyTest(ctx, *policyTest); err != nil {
+		return err
+	}
 
 	cfg, err := ctrl.GetConfig()
 	if err != nil {
@@ -387,6 +393,36 @@ func parseGateway(v string) (*url.URL, error) {
 		return nil, errors.New("--gateway-url must have no user info, no query and no fragment")
 	}
 	return u, nil
+}
+
+// servePolicyTest listens on addr for the start guard of the gate pods. It accepts each connection and
+// closes it immediately, with no read and no answer. Thus the code of a user cannot hold a connection
+// open, and it cannot fill the queue of the port for the other pods. The port closes when ctx ends.
+// An empty addr gives no listener.
+func servePolicyTest(ctx context.Context, addr string) (net.Listener, error) {
+	if addr == "" {
+		return nil, nil
+	}
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		return nil, fmt.Errorf("the policy test port: %w", err)
+	}
+	context.AfterFunc(ctx, func() { _ = ln.Close() })
+	go func() {
+		for {
+			c, err := ln.Accept()
+			switch {
+			case err == nil:
+				_ = c.Close()
+			case errors.Is(err, net.ErrClosed):
+				return
+			default:
+				// For example, no file descriptor is free.
+				time.Sleep(50 * time.Millisecond)
+			}
+		}
+	}()
+	return ln, nil
 }
 
 // probeMux returns 200 on /healthz, and 200 on /readyz when ready is true.

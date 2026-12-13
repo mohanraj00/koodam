@@ -114,13 +114,14 @@ These rules apply to the Job:
 - The pod gets no service account token, no gateway key and no Secret. The tested app makes its model calls with the key of its own version.
 - The tested app runs in the pods of the version, not in the gate pod. Thus the app code cannot write the gate folder or the seal copy.
 - A NetworkPolicy lets the gate pod reach only the pods of the version, or with the signed claim check only the check pods of the version, and the cluster DNS in the namespace `kube-system`. The NetworkPolicy of these pods permits ingress from the gate pod until the gate has an end state. Each reconcile applies the policy of the gate pod again while the Job runs. The controller has no watch on NetworkPolicy (#359). The name of this policy is `kd-<version>.gate`. A version name has no dot, so the name is never the name of the NetworkPolicy of a version.
+- With the egress proxy, the first init container of the gate pod is [the start guard](traced-egress.md#the-start-guard). The gate image starts only after the egress part of the NetworkPolicy of the gate pod is active. The policy then also permits the port 8083 of the proxy, which only accepts and closes a connection. The guard adds 2 seconds or more to each gate pod. This time, and the time in which a gate pod waits for the proxy, are a part of `deadlineSeconds`.
 - The gate pod has the label `koodam.dev/app-gate`, and not the labels of the version. Thus it is not behind the Service of the version.
 - The Job has a `backoffLimit` of 2 and `activeDeadlineSeconds` from `deadlineSeconds`. Each retry is a new pod with new volumes.
 - The name of the Job is `kd-<version>-gate`. A Job name has 63 characters or fewer, so a long version name gets a short form with a hash of the name.
 - A revoke of the version deletes the Job and its pods after the block of the key.
 - The controller reads the report from the pod status with the existing `list` verb on pods. The controller already has the Job verbs. Thus the gate adds no RBAC verb.
 - The controller parses the report with fixed limits: exactly the known keys, each one time, no null value, a gate id of the Nookku form, and the subject. A report that does not parse gives `NotVerified`. A format version of `result.json` that the parser does not know also gives `NotVerified`.
-- The controller reads the report only from a pod that the Job controls, that succeeded, and that has the two containers of the gate Job: the same names, images, argv and env. If the Job has more than one such report, the controller accepts none.
+- The controller reads the report only from a pod that the Job controls, that succeeded, and that has the containers of the gate Job: the same names, images, argv and env. The start guard must also be the first container, with no mount. If the Job has more than one such report, the controller accepts none.
 
 ## The release form
 
@@ -199,7 +200,7 @@ The condition `Evidence` of the AppVersion has these states:
 | `False` | `NotVerified` | Exit code 2, a report that does not parse, or a verdict that does not agree with the exit code. In the release form, also a missing gate file, two gate files with the same bytes, a release file that is not the declaration of the spec, or a Nookku with no release record. | none |
 | `False` | `Inconclusive` | A cause outside the app made the gate run inconclusive. Create a new AppVersion after the cause is gone. | none |
 | `False` | `SubjectMismatch` | The subject of the report is not the expected subject, or a stored record does not apply to a spec with a [new field](#a-stored-record-and-a-new-field). | none |
-| `False` | `JobFailed` | The Job failed after its retries, or its deadline ended. | none |
+| `False` | `JobFailed` | The Job failed after its retries, or its deadline ended. The message also names the start guard if the controller found that the guard kept the pod from its start. | none |
 | `False` | `ImageNotPinned` | The image of the `app` container has no digest. | none |
 
 - "none" means that the App controller gives the version the weight 0 in effect. The header `Koodam-App-Version` also sends no request to the version. `status.endpoints` of the App shows the weight 0.

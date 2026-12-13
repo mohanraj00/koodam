@@ -17,10 +17,15 @@ limitations under the License.
 package main
 
 import (
+	"bufio"
+	"context"
+	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"os"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -66,6 +71,79 @@ func TestProbes(t *testing.T) {
 	ready.Store(true)
 	if code("/readyz") != http.StatusOK {
 		t.Fatal("/readyz is not ready after the sync")
+	}
+}
+
+// A pod cannot hold a connection to the policy test port, so it cannot stop the test of a different pod.
+func TestPolicyTestPortClosesEachConnection(t *testing.T) {
+	ctx, stop := context.WithCancel(context.Background())
+	defer stop()
+	ln, err := servePolicyTest(ctx, "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := ln.Addr().String()
+	for range 200 {
+		c, err := net.DialTimeout("tcp", addr, time.Second)
+		if err != nil {
+			t.Fatalf("the port does not accept a connection: %v", err)
+		}
+		defer func() { _ = c.Close() }()
+		_ = c.SetReadDeadline(time.Now().Add(5 * time.Second))
+		if n, err := c.Read(make([]byte, 1)); n != 0 || errors.Is(err, os.ErrDeadlineExceeded) {
+			t.Fatalf("the port sent %d bytes or did not close the connection: %v", n, err)
+		}
+	}
+	stop()
+	closed := false
+	for range 100 {
+		c, err := net.DialTimeout("tcp", addr, time.Second)
+		if closed = err != nil; closed {
+			break
+		}
+		_ = c.Close()
+		time.Sleep(20 * time.Millisecond)
+	}
+	if !closed {
+		t.Error("the port accepts a connection after the stop")
+	}
+	if _, err := servePolicyTest(context.Background(), "127.0.0.1:99999"); err == nil {
+		t.Error("a wrong address gives no error")
+	}
+}
+
+// A pod with no policy can reach the probe port, so a proxy request to it must not go to a different host.
+func TestProbesAreNotAProxy(t *testing.T) {
+	var ready atomic.Bool
+	s := httptest.NewServer(probeMux(&ready))
+	defer s.Close()
+	hits := 0
+	other := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { hits++ }))
+	defer other.Close()
+	host := strings.TrimPrefix(other.URL, "http://")
+	for req, want := range map[string]string{
+		"GET /healthz HTTP/1.1\r\nHost: x\r\n\r\n":                                    "200",
+		"CONNECT " + host + " HTTP/1.1\r\nHost: " + host + "\r\n\r\n":                 "404",
+		"GET " + other.URL + "/ HTTP/1.1\r\nHost: " + host + "\r\n\r\n":               "404",
+		"GET /llm/v1/models HTTP/1.1\r\nHost: x\r\n\r\n":                              "404",
+		"GET " + other.URL + "/healthz HTTP/1.1\r\nHost: x\r\n\r\n":                   "200",
+		"POST " + other.URL + "/llm HTTP/1.1\r\nHost: x\r\nContent-Length: 0\r\n\r\n": "404",
+	} {
+		c, err := net.Dial("tcp", strings.TrimPrefix(s.URL, "http://"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := io.WriteString(c, req); err != nil {
+			t.Fatal(err)
+		}
+		line, err := bufio.NewReader(c).ReadString('\n')
+		_ = c.Close()
+		if err != nil || !strings.HasPrefix(line, "HTTP/1.1 "+want) {
+			t.Errorf("%q: got %q, %v, want %s", req, line, err, want)
+		}
+	}
+	if hits != 0 {
+		t.Errorf("the port sent %d requests to a different host", hits)
 	}
 }
 

@@ -472,6 +472,33 @@ wire_api = "responses"
 		Expect(c.Status).To(Equal(metav1.ConditionTrue))
 	})
 
+	It("starts the guard before the containers of spec.podTemplate and shows why a run failed", func() {
+		a := agent()
+		a.Spec.PodTemplate = &corev1beta1.PodTemplate{Spec: corev1.PodSpec{InitContainers: userSidecar()}}
+		Expect(k8sClient.Update(ctx, a)).To(Succeed())
+		r := newReconciler()
+		r.Egress = guardedEgress()
+		r.Egress.Guard.Namespaces = []string{ns}
+		reconcileOnce(r)
+		job := &batchv1.Job{}
+		Expect(exists(job)).To(BeTrue())
+		spec := job.Spec.Template.Spec
+		Expect(spec.InitContainers).To(HaveLen(2))
+		Expect(spec.InitContainers[0].Name).To(Equal(startGuardContainer))
+
+		pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns,
+			Labels: map[string]string{batchv1.JobNameLabel: job.Name, agentLabel: name}}, Spec: corev1.PodSpec{
+			InitContainers: spec.InitContainers[:1], Containers: []corev1.Container{{Name: agentContainer, Image: "i"}}}}
+		Expect(k8sClient.Create(ctx, pod)).To(Succeed())
+		DeferCleanup(func() { Expect(k8sClient.Delete(context.Background(), pod)).To(Succeed()) })
+		pod.Status.InitContainerStatuses = guardPod(nil).Status.InitContainerStatuses
+		Expect(k8sClient.Status().Update(ctx, pod)).To(Succeed())
+		endJob(batchv1.JobFailed)
+		reconcileOnce(r)
+		Expect(agent().Status.Phase).To(Equal(corev1beta1.AgentFailed))
+		Expect(meta.FindStatusCondition(agent().Status.Conditions, condStartGuard)).To(HaveField("Reason", reasonPolicyNotActive))
+	})
+
 	It("fails an Agent with a spec.podTemplate that the merge refuses, and makes no key", func() {
 		setTemplate(corev1.Container{Name: agentContainer, Ports: []corev1.ContainerPort{{ContainerPort: 80}}})
 		reconcileOnce(newReconciler())

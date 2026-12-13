@@ -380,6 +380,30 @@ func checkAPIServerAddr(cidr string, addr netip.Addr) error {
 	return fmt.Errorf("the ipBlock %q is a %s address, not the address of an API server endpoint", cidr, class)
 }
 
+func loadStartGuardOrExit(on bool, namespaces, image, proxyIP string) controller.StartGuard {
+	guard, err := loadStartGuard(on, namespaces, image, proxyIP)
+	if err != nil {
+		setupLog.Error(err, "The start guard flags are not valid")
+		os.Exit(1)
+	}
+	return guard
+}
+
+// loadStartGuard returns the start guard of the pods, or an empty one if on is false.
+func loadStartGuard(on bool, namespaces, image, proxyIP string) (controller.StartGuard, error) {
+	if !on {
+		return controller.StartGuard{}, nil
+	}
+	if image == "" || proxyIP == "" {
+		return controller.StartGuard{}, errors.New("--start-guard needs --installer-image and --egress-proxy-ip")
+	}
+	names, err := splitNamespaces(namespaces)
+	if err != nil {
+		return controller.StartGuard{}, fmt.Errorf("--start-guard-namespaces: %w", err)
+	}
+	return controller.StartGuard{Image: image, Namespaces: names}, nil
+}
+
 // checkEgress refuses an egress proxy IP that is not an IPv4 address, and a port or a cluster
 // domain that is not valid. The pods use the IP as their DNS server.
 func checkEgress(e controller.EgressProxy) error {
@@ -459,6 +483,8 @@ func main() {
 	var egress controller.EgressProxy
 	var egressPodLabels, appIngressNamespaces, appAPIServerEgress, claimJWKSFile, modelRegistryFile string
 	var egressTotalsPort int
+	var startGuard bool
+	var startGuardNamespaces string
 	var egressTokenFile string
 	var claim controller.AppClaimCheck
 	var jobTTLSeconds, tenantDefaultBurst int
@@ -535,6 +561,11 @@ func main() {
 	flag.StringVar(&modelRegistryFile, "model-registry-file", "",
 		"The file with the model registry of the chart. The manager reads it at its start. Empty: each model "+
 			"is permitted in each namespace.")
+	flag.BoolVar(&startGuard, "start-guard", false,
+		"Put an init container before each container of the App, Agent and Workspace pods. It waits until the "+
+			"NetworkPolicy of the pod is active. It needs --egress-proxy-ip and --installer-image.")
+	flag.StringVar(&startGuardNamespaces, "start-guard-namespaces", "",
+		"The namespaces whose Agent and Workspace pods have a NetworkPolicy from the chart, separated by commas.")
 	flag.StringVar(&egress.ClusterDomain, "cluster-domain", "cluster.local", "The DNS domain of the cluster.")
 	flag.StringVar(&zone, "zone", "", "The zone of this install, as a DNS label. Empty: the install has no zone.")
 	flag.StringVar(&watchNamespaces, "watch-namespaces", "",
@@ -719,6 +750,7 @@ func main() {
 		setupLog.Error(err, "The App claim check flags or the tenant flags are not valid")
 		os.Exit(1)
 	}
+	egress.Guard = loadStartGuardOrExit(startGuard, startGuardNamespaces, installerImage, egress.IP)
 	models := loadModelPolicyOrExit(modelRegistryFile)
 	egressTotals, err := egressTotalsReader(mgr.GetAPIReader(), egress, egressTotalsPort, egressTokenFile)
 	if err != nil {
