@@ -435,6 +435,13 @@ var _ = Describe("Thin App", Ordered, Label("app"), func() {
 		expectHTTPSEndpoint(v, "koodam-e2e", egNS)
 	})
 
+	It("signs in a browser in front of the claim check, and signs it out", Label("signin"), func() {
+		v := version(signinVersion)
+		v.Spec.AppRef.Name, v.Spec.Template.Model, v.Spec.BudgetPerDay = signinApp, "", nil
+		v.Spec.Template.PodTemplate.Spec.Containers[0].Command = []string{"python", "-u", "-c", signinAppServer}
+		expectBrowserSignIn(v, "koodam-e2e", egNS)
+	})
+
 	It("sends no request to the App while the claim check is down", func() {
 		checks, check := expectClaimCheck(systemNS, appNS, v1)
 		// get sends one request with the signed claim to v1, and it gives back the status.
