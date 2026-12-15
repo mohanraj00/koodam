@@ -11,7 +11,7 @@ Traced egress is off by default. This page tells how it operates, how to turn it
 The chart adds the egress proxy (a Deployment and a Service with a fixed ClusterIP). The controller gets the proxy address and changes each Agent run pod and each Workspace pod:
 
 1. The pod DNS server is the proxy. The controller sets `dnsPolicy: None` and removes the `dnsConfig` and the `hostAliases` of `spec.podTemplate`.
-2. The proxy sends a name in the cluster domain to the cluster DNS. It answers each other name with its own IP address.
+2. The proxy sends a name in the cluster domain to the cluster DNS. If no answer comes in 1 second, it sends a UDP query again, for 5 seconds maximum. Then it gives SERVFAIL. It answers each other name with its own IP address.
 3. Thus a call to `example.com` goes to the proxy. The proxy reads the host from the TLS SNI or the HTTP `Host` header. Then it connects to the real host and writes a span.
 4. The gateway URL of the pod is the `/llm` route of the proxy. The proxy sends the model call to the gateway and writes a span of the kind `llm`.
 5. A NetworkPolicy makes the pod egress default-deny. The pod can send only to the proxy, the API server and the rules of `extraEgress`.

@@ -22,6 +22,7 @@ import (
 	"errors"
 	"net"
 	"net/netip"
+	"sync"
 	"testing"
 	"time"
 
@@ -262,5 +263,80 @@ func TestResolverServe(t *testing.T) {
 		if len(m.Answers) != 1 || netip.AddrFrom4(m.Answers[0].Body.(*dnsmessage.AResource).A).String() != tc.want {
 			t.Errorf("%s %s: answers %+v, want %s", tc.network, tc.name, m.Answers, tc.want)
 		}
+	}
+}
+
+// lossyDNS is a UDP cluster DNS that drops the first drop queries. It answers each later query
+// with a packet of a different ID first, and then with the response.
+func lossyDNS(t *testing.T, drop int) (string, func() int) {
+	t.Helper()
+	pc, err := net.ListenPacket(netUDP, "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = pc.Close() })
+	var mu sync.Mutex
+	got := 0
+	go func() {
+		buf := make([]byte, 512)
+		for {
+			n, addr, err := pc.ReadFrom(buf)
+			if err != nil {
+				return
+			}
+			mu.Lock()
+			got++
+			answer := got > drop
+			mu.Unlock()
+			if !answer {
+				continue
+			}
+			resp := bytes.Clone(buf[:n])
+			resp[2] |= 0x80
+			other := bytes.Clone(resp)
+			other[1]++
+			_, _ = pc.WriteTo(other, addr)
+			_, _ = pc.WriteTo(resp, addr)
+		}
+	}()
+	return pc.LocalAddr().String(), func() int { mu.Lock(); defer mu.Unlock(); return got }
+}
+
+func TestResolverSendsALostQueryAgain(t *testing.T) {
+	addr, got := lossyDNS(t, 1)
+	r := &Resolver{Answer: proxyIP, ClusterDNS: addr}
+	q := query(t, "kubernetes.default.svc.cluster.local.", dnsmessage.TypeA, 1)
+	start := time.Now()
+	resp := r.Respond(t.Context(), q, netUDP)
+	if took := time.Since(start); took >= dnsTimeout {
+		t.Fatalf("the answer took %v, want less than %v", took, dnsTimeout)
+	}
+	m := parse(t, resp)
+	if m.RCode != dnsmessage.RCodeSuccess || m.ID != 7 || len(m.Questions) != 1 {
+		t.Fatalf("response %+v, want the response of the cluster DNS", m.Header)
+	}
+	if !bytes.Equal(resp[3:], q[3:]) {
+		t.Error("the response is not the packet of the cluster DNS")
+	}
+	if n := got(); n != 2 {
+		t.Errorf("the cluster DNS got %d queries, want 2", n)
+	}
+}
+
+func TestResolverServerFailureAfterTheLastTry(t *testing.T) {
+	addr, got := lossyDNS(t, 1000)
+	r := &Resolver{Answer: proxyIP, ClusterDNS: addr, timeout: 600 * time.Millisecond,
+		retry: 200 * time.Millisecond}
+	start := time.Now()
+	m := parse(t, r.Respond(t.Context(), query(t, "kubernetes.default.svc.cluster.local.",
+		dnsmessage.TypeA, 1), netUDP))
+	if m.RCode != dnsmessage.RCodeServerFailure || len(m.Answers) != 0 {
+		t.Fatalf("rcode %v with %d answers, want SERVFAIL with no answer", m.RCode, len(m.Answers))
+	}
+	if took := time.Since(start); took < 600*time.Millisecond || took > 3*time.Second {
+		t.Errorf("SERVFAIL after %v, want it after the time limit of 600ms", took)
+	}
+	if n := got(); n < 3 {
+		t.Errorf("the cluster DNS got %d queries, want 3 or more", n)
 	}
 }
