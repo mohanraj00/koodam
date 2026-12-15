@@ -429,6 +429,12 @@ var _ = Describe("Thin App", Ordered, Label("app"), func() {
 		Expect(claims(claimTokenWith("e2e-client", "team-e2e", `"roles":"desk\nreader",`))).To(HavePrefix("401 "))
 	})
 
+	It("serves an App at an HTTPS address, and takes a new certificate with no restart", func() {
+		v := version(httpsVersion)
+		v.Spec.AppRef.Name, v.Spec.Template.Model, v.Spec.BudgetPerDay = httpsApp, "", nil
+		expectHTTPSEndpoint(v, "koodam-e2e", egNS)
+	})
+
 	It("sends no request to the App while the claim check is down", func() {
 		checks, check := expectClaimCheck(systemNS, appNS, v1)
 		// get sends one request with the signed claim to v1, and it gives back the status.

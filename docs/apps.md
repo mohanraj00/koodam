@@ -8,7 +8,7 @@ An `App` is an application that serves clients. Each `AppVersion` of the App is 
 
 Set `apps.enabled=true` in the chart. The chart then installs the `App`, `AppVersion` and `TenantQuota` CRDs, the App role and the admission policy of the AppVersion, and the manager runs the App controllers. Helm keeps the App CRDs on an uninstall.
 
-An endpoint of an App needs a Gateway API implementation in the cluster, with the `HTTPRoute` of the standard channel. The chart does not install one. Koodam has no router: the Gateway API implementation moves the traffic. The kind test of this repository uses Envoy Gateway.
+An endpoint of an App needs a Gateway API implementation in the cluster, with the `HTTPRoute` of the standard channel. The chart does not install one. Koodam has no router: the Gateway API implementation moves the traffic. The kind test of this repository uses Envoy Gateway. [An App with a public HTTPS address](app-https.md) has the steps for the Gateway, the certificate and the DNS record, and the controls that must be on before that.
 
 ## An App with 2 versions
 
