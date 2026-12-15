@@ -479,6 +479,20 @@ func expectBrowserSignIn(v *corev1beta1.AppVersion, class, proxyNS string) {
 	Expect(parseAppAnswer(last(renewed.follow(appURL))).Caller).To(Equal("e2e-refresh"))
 	Expect(strings.Count(issuerLog(), "refresh user=e2e-refresh")).To(Equal(1))
 
+	By("signing out a session with a refresh token, and sending a copy after its token expires")
+	// The test issuer revokes the refresh tokens of the user at the end of the session. Thus the
+	// copy ends when its access token expires.
+	renewedCopy := renewed.jar.Cookies(session)
+	Expect(isSignInPage(last(renewed.follow("https://" + signinHost + "/logout")))).To(BeTrue())
+	Expect(issuerLog()).To(ContainSubstring("end-session user=e2e-refresh hint=yes"))
+	time.Sleep(12 * time.Second)
+	forwarded()
+	thief := newBrowser(ca, ports)
+	thief.jar.SetCookies(session, renewedCopy)
+	Expect(isSignInPage(last(thief.follow(appURL)))).To(BeTrue(), "A copy of a signed-out session got a new token.")
+	Expect(issuerLog()).To(ContainSubstring("refresh refused"))
+	Expect(strings.Count(issuerLog(), "refresh user=e2e-refresh")).To(Equal(1))
+
 	By("calling the pods of the App and of the check from a client that is not the Gateway")
 	pods := &corev1.PodList{}
 	Expect(k8s.List(ctx, pods, client.InNamespace(appNS), client.MatchingLabels{"koodam.dev/app-version": v.Name})).
