@@ -33,6 +33,9 @@ import (
 
 const (
 	dnsTimeout = 5 * time.Second
+	// dnsRetry is the time after which the responder sends a UDP query to the cluster DNS again,
+	// as a stub resolver does. The total wait stays at dnsTimeout.
+	dnsRetry = time.Second
 	// maxDNSQueries is the limit of the queries that the responder answers at the same time.
 	maxDNSQueries = 512
 	// maxTCPPerSource is the limit of the open TCP connections from one source address.
@@ -58,6 +61,9 @@ type Resolver struct {
 	// Exchange sends a query to the cluster DNS and returns the response. The default dials
 	// ClusterDNS with network ("udp" or "tcp").
 	Exchange func(ctx context.Context, query []byte, network string) ([]byte, error)
+
+	// timeout and retry replace dnsTimeout and dnsRetry in a test.
+	timeout, retry time.Duration
 }
 
 // Respond returns the response to query. It returns nil if query has no valid header, or if
@@ -134,7 +140,11 @@ func (r *Resolver) exchange(ctx context.Context, query []byte, network string) (
 	if r.Exchange != nil {
 		return r.Exchange(ctx, query, network)
 	}
-	ctx, cancel := context.WithTimeout(ctx, dnsTimeout)
+	timeout, retry := dnsTimeout, dnsRetry
+	if r.timeout > 0 {
+		timeout, retry = r.timeout, r.retry
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	c, err := (&net.Dialer{}).DialContext(ctx, network, r.ClusterDNS)
 	if err != nil {
@@ -144,20 +154,42 @@ func (r *Resolver) exchange(ctx context.Context, query []byte, network string) (
 	deadline, _ := ctx.Deadline()
 	_ = c.SetDeadline(deadline)
 	if network == netUDP {
-		if _, err := c.Write(query); err != nil {
-			return nil, err
-		}
-		buf := make([]byte, 65535)
-		n, err := c.Read(buf)
-		if err != nil {
-			return nil, err
-		}
-		return buf[:n], nil
+		return exchangeUDP(c, query, deadline, retry)
 	}
 	if err := writeTCPMessage(c, query); err != nil {
 		return nil, err
 	}
 	return readTCPMessage(c)
+}
+
+// exchangeUDP sends query on c, and sends it again after each retry until deadline. It returns
+// the first response with the ID of query. It ignores each other packet.
+func exchangeUDP(c net.Conn, query []byte, deadline time.Time, retry time.Duration) ([]byte, error) {
+	buf := make([]byte, 65535)
+	for {
+		if _, err := c.Write(query); err != nil {
+			return nil, err
+		}
+		wait := time.Now().Add(retry)
+		if wait.After(deadline) {
+			wait = deadline
+		}
+		_ = c.SetReadDeadline(wait)
+		for {
+			n, err := c.Read(buf)
+			if err != nil {
+				var ne net.Error
+				if errors.As(err, &ne) && ne.Timeout() && time.Now().Before(deadline) {
+					break
+				}
+				return nil, err
+			}
+			// A response has the ID of the query and the QR bit.
+			if n >= 12 && buf[0] == query[0] && buf[1] == query[1] && buf[2]&0x80 != 0 {
+				return bytes.Clone(buf[:n]), nil
+			}
+		}
+	}
 }
 
 // ServeUDP answers the queries on pc until ctx ends.

@@ -4,6 +4,10 @@ This file records the changes for each Koodam version. The newest version is fir
 
 ## Unreleased
 
+### Egress proxy
+
+- The DNS responder of the egress proxy sends a query for a name of the cluster domain again after 1 second if the cluster DNS does not answer. The total wait stays at 5 seconds. Before, one lost packet gave SERVFAIL, and the lookup of an outside name failed ([#519](https://github.com/mohanraj00/koodam/issues/519)).
+
 ## v0.8.0 (2026-12-13)
 
 v0.8.0 is a minor release. The API stays `v1beta1`, and `v1alpha1` is served and deprecated. No CRD changes. [Upgrade notes for v0.8.0](#upgrade-notes-for-v080) lists the changes that need a step, and [docs/upgrade.md](docs/upgrade.md#upgrade-to-v080) has the steps.
