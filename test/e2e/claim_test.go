@@ -23,9 +23,11 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/rsa"
 	"crypto/sha256"
 	"encoding/base64"
 	"fmt"
+	"math/big"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -43,11 +45,17 @@ import (
 // start, gives the public part to the chart, and signs the tokens of its requests.
 const claimIssuer, claimAudience = "https://issuer.e2e.koodam.test", "koodam-e2e-apps"
 
+// claimRSAKid is the key ID of claimRSA.
+const claimRSAKid = "e2e-oidc"
+
 var (
 	claimOnce sync.Once
 	claimKey  *ecdsa.PrivateKey
+	// claimRSA is the key of the test OIDC issuer of the browser sign-in spec. The issuer runs in
+	// the cluster and has the same issuer name.
+	claimRSA  *rsa.PrivateKey
 	claimFile string
-	// claimJWKS is the public part of claimKey.
+	// claimJWKS is the public part of claimKey and of claimRSA.
 	claimJWKS string
 )
 
@@ -60,9 +68,12 @@ func claimValues() string {
 		Expect(err).NotTo(HaveOccurred())
 		point, err := claimKey.PublicKey.Bytes()
 		Expect(err).NotTo(HaveOccurred())
+		claimRSA, err = rsa.GenerateKey(rand.Reader, 2048)
+		Expect(err).NotTo(HaveOccurred())
 		enc := base64.RawURLEncoding.EncodeToString
-		claimJWKS = fmt.Sprintf(`{"keys":[{"kty":"EC","kid":"e2e","crv":"P-256","x":"%s","y":"%s"}]}`,
-			enc(point[1:33]), enc(point[33:]))
+		claimJWKS = fmt.Sprintf(`{"keys":[{"kty":"EC","kid":"e2e","crv":"P-256","x":"%s","y":"%s"},`+
+			`{"kty":"RSA","kid":"%s","n":"%s","e":"%s"}]}`, enc(point[1:33]), enc(point[33:]),
+			claimRSAKid, enc(claimRSA.N.Bytes()), enc(big.NewInt(int64(claimRSA.E)).Bytes()))
 		dir, err := os.MkdirTemp("", "koodam-e2e-claim")
 		Expect(err).NotTo(HaveOccurred())
 		claimFile = filepath.Join(dir, "values.yaml")

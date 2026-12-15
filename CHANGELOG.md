@@ -4,6 +4,11 @@ This file records the changes for each Koodam version. The newest version is fir
 
 ## Unreleased
 
+### Apps
+
+- The page [docs/app-https.md](docs/app-https.md) has the steps for an App with a public HTTPS address: the Gateway, the certificate and its renewal, the DNS record, and the controls that must be on before that. A kind test does the steps with a test certificate authority ([#643](https://github.com/mohanraj00/koodam/issues/643)).
+- The page [docs/app-signin.md](docs/app-signin.md) has the steps for a browser sign-in in front of the claim check, with the OIDC policy of Envoy Gateway. It says which part gives each control: the cookies, the session time, the refresh, the sign-out and the protection against a forged cross-site request. A kind test signs in, signs out and lets a session expire with a test issuer ([#656](https://github.com/mohanraj00/koodam/issues/656)).
+
 ### Egress proxy
 
 - The DNS responder of the egress proxy sends a query for a name of the cluster domain again after 1 second if the cluster DNS does not answer. The total wait stays at 5 seconds. Before, one lost packet gave SERVFAIL, and the lookup of an outside name failed ([#519](https://github.com/mohanraj00/koodam/issues/519)).
@@ -24,7 +29,6 @@ v0.8.0 is a minor release. The API stays `v1beta1`, and `v1alpha1` is served and
 
 - The signed claim check runs in its own pods, in a namespace that only the operator controls. If the check is down, each request fails, and no container of the App can receive it. The App ingress spans are in the log of the check pods ([docs/apps.md](docs/apps.md#the-signed-claim-check), [#492](https://github.com/mohanraj00/koodam/issues/492), [#332](https://github.com/mohanraj00/koodam/issues/332)).
 - The claim check can give the `app` container more claims of the token, for example the roles of the caller. `apps.claimCheck.claimHeaders` names each claim and its header, with the prefix `Koodam-Claim-`. The default is an empty list ([docs/apps.md](docs/apps.md#selected-claims), [#655](https://github.com/mohanraj00/koodam/issues/655)).
-- The page [docs/app-https.md](docs/app-https.md) has the steps for an App with a public HTTPS address: the Gateway, the certificate and its renewal, the DNS record, and the controls that must be on before that. A kind test does the steps with a test certificate authority ([#643](https://github.com/mohanraj00/koodam/issues/643)).
 
 ### Gateway
 
