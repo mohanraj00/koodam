@@ -35,6 +35,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -413,7 +414,8 @@ func expectBrowserSignIn(v *corev1beta1.AppVersion, class, proxyNS string) {
 	answer := parseAppAnswer(last(steps))
 	Expect(answer.Caller).To(Equal("e2e-reader"))
 	Expect(answer.Authorization).To(BeFalse(), "The App got the Authorization header.")
-	// Envoy sends its cookies on to the App. The App gets the two tokens in their encrypted form.
+	// Envoy removes its HMAC, expiry and refresh cookies, and it sends the two token cookies on to
+	// the App in their encrypted form.
 	Expect(answer.Cookies).To(ConsistOf(HavePrefix("AccessToken-"), HavePrefix("IdToken-")))
 	var set []*http.Cookie
 	for _, s := range steps {
@@ -431,13 +433,26 @@ func expectBrowserSignIn(v *corev1beta1.AppVersion, class, proxyNS string) {
 	Expect(parseAppAnswer(reader.get(appURL, "")).Caller).To(Equal("e2e-reader"))
 	Expect(issuerLog()).To(ContainSubstring("signed in user=e2e-reader nonce=no"))
 
+	By("sending only the cookies that the App gets")
+	session := &url.URL{Scheme: "https", Host: signinHost, Path: "/"}
+	var atApp []*http.Cookie
+	for _, c := range reader.jar.Cookies(session) {
+		if slices.Contains(answer.Cookies, c.Name) {
+			atApp = append(atApp, c)
+		}
+	}
+	Expect(atApp).To(HaveLen(2))
+	fromApp := newBrowser(ca, ports)
+	fromApp.jar.SetCookies(session, atApp)
+	Expect(isSignInPage(last(fromApp.follow(appURL)))).To(BeTrue(), "The cookies that the App gets gave a session.")
+
 	By("sending a valid token with no session")
 	direct := newBrowser(ca, ports).get(appURL, claimToken("e2e-script"))
 	Expect(direct.status).To(Equal(http.StatusFound), direct.body)
 	Expect(direct.location).To(HavePrefix("http://" + loginHost + "/authorize?"))
 
 	By("signing out, and getting the sign-in page again")
-	copied := reader.jar.Cookies(&url.URL{Scheme: "https", Host: signinHost, Path: "/"})
+	copied := reader.jar.Cookies(session)
 	out := reader.follow("https://" + signinHost + "/logout")
 	Expect(isSignInPage(last(out))).To(BeTrue(), "The sign-out did not end at the sign-in page.")
 	Expect(issuerLog()).To(ContainSubstring("end-session user=e2e-reader hint=yes"))
@@ -445,7 +460,7 @@ func expectBrowserSignIn(v *corev1beta1.AppVersion, class, proxyNS string) {
 
 	By("sending the cookies of the session after the sign-out")
 	replay := newBrowser(ca, ports)
-	replay.jar.SetCookies(&url.URL{Scheme: "https", Host: signinHost, Path: "/"}, copied)
+	replay.jar.SetCookies(session, copied)
 	// The cookies stay valid until the access token expires. docs/app-signin.md gives this limit.
 	Expect(parseAppAnswer(replay.get(appURL, "")).Caller).To(Equal("e2e-reader"))
 

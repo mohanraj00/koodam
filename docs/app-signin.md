@@ -106,8 +106,8 @@ A `SecurityPolicy` of Envoy Gateway can also target a `Gateway`, or one listener
 
 ## Limits
 
-- **A copied session.** The sign-out deletes the cookies in the browser and ends the session at the issuer. A copy of the cookies stays valid until its access token expires. The kind test shows this. Give the access token a short life at the issuer, for example 5 minutes, and keep the refresh on.
-- **The cookies at the App.** Envoy does not remove its cookies from the request. The `app` container gets the access token and the ID token in their encrypted form, in the cookies `AccessToken-<suffix>` and `IdToken-<suffix>`. The App cannot read them without the encryption key of Envoy Gateway. Do not write the `Cookie` header of a request to a log.
+- **A copied session.** The sign-out deletes the cookies in the browser and ends the session at the issuer. A copy of all the cookies of the browser stays valid until its access token expires. The kind test shows this. Give the access token a short life at the issuer, for example 5 minutes, and keep the refresh on.
+- **The cookies at the App.** Envoy removes its HMAC cookie, its expiry cookie and its refresh cookie from the request. It sends the access token and the ID token on to the `app` container in their encrypted form, in the cookies `AccessToken-<suffix>` and `IdToken-<suffix>`. The App cannot read them without the encryption key of Envoy Gateway. These two cookies do not give a session: Envoy accepts a session only with a valid HMAC cookie, and the HMAC includes the host name. The kind test shows this. Do not set `cookieDomain` of the policy, because then the HMAC includes the domain in place of the host, and the cookies of one host can then also be valid for the other hosts of that domain. Do not write the `Cookie` header of a request to a log.
 - **The code in the access log.** The access log of the Gateway proxy has the path of each request. The path of the callback has the one-time authorization code. The issuer accepts the code only one time and only with the code verifier, which is in an `HttpOnly` cookie of the browser. The kind test found each code of the test in the logs, the events and the status of the cluster that it reads.
 - **The token after the sign-out.** The check verifies a token offline. It does not know that the session ended. Thus a token stays valid until `exp`, also after the sign-out.
 - **The issuer endpoints.** The issuer must use `https`. Envoy Gateway refuses an issuer with a different scheme. Use `https` for each endpoint of a production issuer.
@@ -120,10 +120,10 @@ The spec "signs in a browser in front of the claim check, and signs it out" in `
 
 - a new browser gets the sign-in page of the issuer, and after the sign-in the App gets the caller label of the token, and no `Authorization` header;
 - each cookie of the sign-in is `Secure`, `HttpOnly` and `SameSite=Lax`;
-- the `app` container gets the encrypted cookies `AccessToken-<suffix>` and `IdToken-<suffix>`;
+- the `app` container gets only the encrypted cookies `AccessToken-<suffix>` and `IdToken-<suffix>`, and these two cookies do not give a session;
 - a request with a valid token and no session gets a redirect to the sign-in page;
 - the sign-out deletes the cookies, ends the session at the issuer, and ends at the sign-in page;
-- a copy of the session cookies still gets an answer of the App after the sign-out;
+- a copy of all the cookies of the browser still gets an answer of the App after the sign-out;
 - a session with no refresh token gets the sign-in page after its token expires, and a session with a refresh token gets a new token one time and stays signed in;
 - a pod of the cluster cannot open a connection to the App pod, to the check pod or to their Services;
 - no access token, ID token, refresh token or client secret is in a log of a pod, in an event or in the status of the objects of the sign-in;
