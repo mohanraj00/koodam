@@ -193,7 +193,17 @@ curl -s -o /dev/null -w '%{http_code}\n' https://books.example.com/
 curl -s -H "Authorization: Bearer $TOKEN" https://books.example.com/
 ```
 
-If the first call gets a page, the claim check is not on. Remove the DNS record, and then correct the values.
+If the first call gets a page, the claim check is not on. A client that knows the address of the Gateway can still connect with no DNS record. Do these steps in this sequence:
+
+1. Remove the endpoint `web` from `spec.endpoints` of the App. The controller deletes its `HTTPRoute` `kd-library.web`.
+2. Examine the Gateway address again. Use the address of [The DNS record](#the-dns-record). The call must not get the page:
+
+   ```sh
+   curl -sk -o /dev/null -w '%{http_code}\n' --resolve books.example.com:443:<address> https://books.example.com/
+   ```
+
+3. Correct the values of the claim check, and examine the condition `ClaimCheck` of each version.
+4. Add the endpoint again, and do the two calls of this section again.
 
 ## Limits
 
