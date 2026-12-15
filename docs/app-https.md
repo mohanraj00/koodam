@@ -16,7 +16,7 @@ Each person on the internet can send a request to a public address. Make sure th
 | The egress proxy | `egressProxy.enabled=true` | Each version gets a NetworkPolicy. Only the check pods of the version can open a connection to its pods. The claim check does not start without the proxy. |
 | A network plugin that enforces NetworkPolicy | The cluster | With no such plugin, a pod of the cluster can call the App with no token. |
 | The start guard | `egressProxy.startGuard.enabled=true`, the default | The containers of a pod start only after its NetworkPolicy is active ([The start guard](traced-egress.md#the-start-guard)). |
-| The limit of each tenant | `apps.claimCheck.tenantClaim` and a `TenantQuota`, or `tenants.defaultQuota` | One caller with a valid token cannot use the rate or the budget of each other caller. See [tenants.md](tenants.md). |
+| The limit of each tenant | `apps.claimCheck.tenantClaim`, `tenants.refuseUnknown: true`, and a `TenantQuota` with `spend` and `rateLimit` for each tenant | One caller with a valid token cannot use the rate or the budget of each other caller. `tenants.defaultQuota` gives only a rate limit, with no budget for each period. See [tenants.md](tenants.md). |
 | The budget of each version | `spec.budgetPerDay` | It limits the cost of the model calls of the App. |
 | The listener admits only the namespace of the App | `allowedRoutes` of the `Gateway` | See [Limits](#limits). |
 
