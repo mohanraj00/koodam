@@ -151,6 +151,24 @@ The TenantQuota controller runs with `apps.enabled`. For each `TenantQuota` it d
 - A `TenantQuota` with the reserved label `koodam-no-tenant` has no effect. The API refuses a new one. For an object that is older than this rule, the controller sets `Ready=False` with the reason `ReservedTenant`. It makes no gateway call for the object, and a delete of the object does not delete the gateway customer. See "The tenant token".
 - When you delete the last `TenantQuota` for a label in a namespace, the controller deletes the gateway customer and its budget before it removes the finalizer. While the gateway does not answer, the `TenantQuota` stays.
 
+## Tenant load test
+
+Use the `tenant-load` end-to-end spec on an isolated kind cluster that exists. The spec installs Koodam and the bundled gateway, uses the mock model, and removes its objects. It needs no provider key. Set `CLUSTER` to its kind cluster name and select its matching kube context. Set `RESULTS` to a new output directory that exists. Do not use an install with other workloads.
+
+```sh
+test "$(kubectl config current-context)" = "kind-$CLUSTER" && \
+  KOODAM_TENANT_LOAD=1 KOODAM_E2E_RESULTS="$RESULTS" KIND_CLUSTER="$CLUSTER" \
+  go test -count=1 -tags=e2e ./test/e2e/ -v -ginkgo.v -ginkgo.label-filter=tenant-load -timeout=3h
+```
+
+The spec has a small case for CI. The opt-in cases have 100, 1,000 and 2,000 tenants. Each case starts one AppVersion with two App pods and two claim check pods. It uses the default 30-second `tenants.usageInterval` and enables `tenants.refuseUnknown`. It limits the LiteLLM pod to one CPU and 2 GiB of memory, and the database pod to one CPU and 1 GiB. The controller and check pods have the limits of the chart and the controller.
+
+The workload uses 20 concurrent model-request workers. Each tenant gets one request with a signed claim and the correct answer from the mock model. Five tenants have a request quota of one. A probe of each check pod for each of these tenants starts after its model answer. The probe uses a path that makes no model call. After the controller counts each first call and the probes observe the typed refusals, a second concurrent wave must return `TenantQuotaExceeded` for those five tenants and the mock answer for each other tenant. The small CI case has eight tenants and a quota of one for two tenants. A wrong model answer, an unexpected refusal, a missed usage record or a missing read in the gateway log fails the test. The count of model calls in the gateway log must equal the count of accepted requests of both waves.
+
+The result file records the source commit, cluster capacity, image IDs, the workload, the number of ready quotas and the limits file size. It gives the time from the start of the measurement to a successful read of each tenant in the gateway log, plus the time from the first to the last such read. Compare these times with `tenants.usageInterval`. It also gives the HTTP status counts of those reads, database transaction and block counters before and after the workload, CPU counter differences, and the maximum sampled memory working set of the manager, gateway, database and each check pod. It records each attempt, including timeouts and missing answers, with fixed result categories. The delay of a refusal is measured from the model answer of the tenant to the first typed refusal at that check pod. This measures the result of the controller, kubelet, file reload and probe interval together.
+
+The test limits its gateway log read and samples kubelet resources every five seconds. The sampled maximum can miss a peak between samples. The database counters cover all calls during the measurement. An incomplete result or missing source is a failed measurement. The test does not change production settings. Until the large-count record is available, the test gives no recommended tenant count or settings for a large install. See [#644](https://github.com/mohanraj00/koodam/issues/644).
+
 ## Upgrade from v0.6.0
 
 The controller creates customers with the new namespace IDs and leaves the old records in the gateway. New customers start the current period with zero spend and zero requests.
