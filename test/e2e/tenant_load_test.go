@@ -24,6 +24,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"os/exec"
@@ -119,17 +120,44 @@ func loadAttempt(start time.Time, stage string, tenant, pod int, token, path, wa
 	defer func() { _ = r.Body.Close() }()
 	b, err := io.ReadAll(io.LimitReader(r.Body, 4096))
 	a.Status = r.StatusCode
-	switch {
-	case err != nil:
+	if err != nil {
 		a.Result = "read-error"
-	case r.StatusCode == http.StatusOK && string(b) == want:
-		a.Result = "answer"
-	case r.StatusCode == http.StatusTooManyRequests && r.Header.Get(appclaim.ReasonHeader) == corev1beta1.ReasonTenantQuotaExceeded && string(b) == corev1beta1.ReasonTenantQuotaExceeded:
-		a.Result = "quota-refusal"
-	default:
-		a.Result = "wrong-answer"
+		return a
 	}
+	a.Result = loadResponse(r.StatusCode, r.Header.Get(appclaim.ReasonHeader), string(b), want)
 	return a
+}
+
+func loadResponse(status int, reason, body, want string) string {
+	if status == http.StatusOK && body == want {
+		return "answer"
+	}
+	quotaReason := corev1beta1.ReasonTenantQuotaExceeded
+	if status == http.StatusTooManyRequests && reason == quotaReason && body == quotaReason+"\n" {
+		return "quota-refusal"
+	}
+	return "wrong-answer"
+}
+
+func TestTenantLoadResponse(t *testing.T) {
+	r := httptest.NewRecorder()
+	r.Header().Set(appclaim.ReasonHeader, corev1beta1.ReasonTenantQuotaExceeded)
+	http.Error(r, corev1beta1.ReasonTenantQuotaExceeded, http.StatusTooManyRequests)
+	body := r.Body.String()
+	if got := loadResponse(r.Code, r.Header().Get(appclaim.ReasonHeader), body, "mock answer"); got != "quota-refusal" {
+		t.Fatalf("typed refusal got %s", got)
+	}
+	for _, mismatch := range []string{"", "another-reason"} {
+		if got := loadResponse(r.Code, mismatch, body, "mock answer"); got != "wrong-answer" {
+			t.Fatalf("unmatched reason got %s", got)
+		}
+	}
+	if got := loadResponse(r.Code, r.Header().Get(appclaim.ReasonHeader), strings.TrimSuffix(body, "\n"), "mock answer"); got != "wrong-answer" {
+		t.Fatalf("wrong body got %s", got)
+	}
+	if got := loadResponse(http.StatusOK, "", "mock answer", "mock answer"); got != "answer" {
+		t.Fatalf("mock answer got %s", got)
+	}
 }
 
 // loadWave gives one request to each tenant and divides the requests between the two check pods.
