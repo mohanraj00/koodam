@@ -376,7 +376,24 @@ var _ = Describe("Tenant quota load", Label("tenant-load"), func() {
 			summary, _ := json.Marshal(result)
 			_, _ = fmt.Fprintf(GinkgoWriter, "Tenant quota result: %s\n", summary)
 		})
-		DeferCleanup(func() { installChart() })
+		DeferCleanup(func() {
+			installChart()
+			// The resource limits in this case replace the gateway pod. The suite's
+			// previous port-forward still targets that pod, even after the chart is restored.
+			if portForward != nil && portForward.Process != nil {
+				_ = portForward.Process.Kill()
+				_ = portForward.Wait()
+			}
+			portForward = forward(release+"-litellm", gatewayPort+":4000")
+			Eventually(func() int {
+				resp, err := httpClient.Get(gatewayURL + "/health/readiness")
+				if err != nil {
+					return 0
+				}
+				_ = resp.Body.Close()
+				return resp.StatusCode
+			}, 2*time.Minute, time.Second).Should(Equal(http.StatusOK), "The suite gateway must answer after the load test.")
+		})
 		Expect(k8s.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}})).To(Succeed())
 		DeferCleanup(func() {
 			Expect(k8s.DeleteAllOf(ctx, &corev1beta1.AppVersion{}, client.InNamespace(ns))).To(Succeed())
