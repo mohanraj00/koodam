@@ -114,7 +114,8 @@ func TestMetricsDoc(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	matches := docName.FindAllStringSubmatch(string(doc), -1)
+	controllerDoc, _, _ := strings.Cut(string(doc), "## App ingress metrics")
+	matches := docName.FindAllStringSubmatch(controllerDoc, -1)
 	listed := make([]string, 0, len(matches))
 	for _, m := range matches {
 		listed = append(listed, m[1])

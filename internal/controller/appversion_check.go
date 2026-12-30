@@ -170,7 +170,8 @@ func (c AppClaimCheck) deployment(av *corev1beta1.AppVersion, app *corev1.PodSpe
 	m := c.objectMeta(av)
 	args := []string{"--issuer", c.Issuer, "--audience", c.Audience, "--caller-claim", c.CallerClaim,
 		"--tenant-claim", c.TenantClaim, "--jwks-file", claimDir + "/jwks.json",
-		"--app", av.Spec.AppRef.Name, "--version", av.Name,
+		"--app", av.Spec.AppRef.Name, "--version", av.Name, "--namespace", av.Namespace,
+		"--metrics-port", "15079",
 		"--upstream-host", fmt.Sprintf("%s.%s.svc.%s.", appVersionName(av), av.Namespace, domain)}
 	args = append(args, c.zoneArgs()...)
 	if c.Headers != "" {
