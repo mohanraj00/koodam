@@ -141,8 +141,9 @@ func main() {
 	for _, p := range pairs {
 		srv := &http.Server{
 			Addr: ":" + strconv.Itoa(p[0]), ReadHeaderTimeout: 10 * time.Second, MaxHeaderBytes: 64 << 10,
-			Handler: &appclaim.Check{Config: cfg, Keys: keys, Next: appclaim.Upstream(*host, p[1]), Spans: spans, Metrics: metrics,
-				Tenants: tenants, TokenKey: tokenKey, TokenLife: *tokenLife, App: *app, Version: *version},
+			Handler: &appclaim.Check{Config: cfg, Keys: keys, Next: appclaim.Upstream(*host, p[1]),
+				Spans: spans, Metrics: metrics, Tenants: tenants, TokenKey: tokenKey, TokenLife: *tokenLife,
+				App: *app, Version: *version},
 		}
 		// Bind the ports in order before the first request. Then a bound last port shows that the
 		// check owns all its ports, and the startup probe of the container uses that port.
