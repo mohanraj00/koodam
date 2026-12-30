@@ -1,6 +1,6 @@
 # Project standard
 
-Version: 7
+Version: 8
 
 ## Documents
 
@@ -26,6 +26,83 @@ A harness loads instructions only from its checkout. Thus, the rule text must be
 
 The label `agent:claude-code` in nookku becomes `agent:claude`. Open branches keep their names until they merge.
 
+## Conformance
+
+This section applies to a project that has a normative specification or contract. A requirement is one normative rule in it. The project keeps its test tools and its case format.
+
+A project does the steps in their order, and its adoption issue records each completed step. A MUST rule applies to the project after it completes the step of the rule. Before that, a missing rule is not an exception to this standard. A SHOULD rule is a recommendation. No release waits for a step. `docs/conformance.md` of `mohanraj00/.github` gives the work and the cost for each project.
+
+### Step 1: the checks run
+
+1. A change of only a normative file MUST start the conformance jobs. Put each normative file in `code` of `.github/gates.json`, if `level1` or a security list does not have it. The list `code` does not change the approval level.
+2. A project test MUST examine each normative file alone, and fail if no list matches it. A second file in the same change can hide the error.
+3. The check of a generated set MUST fail for an added, a removed and a changed file. This includes a file that Git does not track or ignores. `git diff --exit-code` does not find such a file. In a clean checkout, run the generator, then these lines. Name only the generated folders, and write no cache there. For example, use `python3 -B`.
+
+   ```sh
+   changes=$(git status --porcelain --untracked-files=all --ignored -- <folders>) || exit 1
+   [ -z "$changes" ] || { printf '%s\n' "$changes"; exit 1; }
+   ```
+
+   The generator deletes its old output first. If it does not, a case that it no longer makes stays in the set.
+4. An expected result MUST come from the specification, a separate calculation or a known fixture. Do not copy it from a run of an implementation.
+5. A PR that adds or changes a requirement MUST name the test that observes it in `Testing`.
+6. A release or a conformance claim MUST use the full applicable set.
+
+### Step 2: the requirement map
+
+1. Each requirement MUST have a stable ID. A project without IDs starts with the file and the section number, for example `SPEC.md#4.11`. Its report then counts sections, because a test can observe only a part of a section.
+2. The file `tests/requirements.json` MUST have an entry for each of these requirements:
+   - a requirement that no case of the set cites;
+   - a requirement that its cases cannot show in full. Examples are a rule about two calls, their order, the time, the environment or a duty of the host.
+3. An entry has one of two forms. It replaces the citations of the cases for that requirement.
+   - `tests` and `fault`: each test has a `tier` and a `test`, which is the ID of a test or a case. `fault` names one wrong behavior and the assertion that then fails.
+   - `reason` and `issue`: an exception. Two or more exceptions can use one issue.
+4. The project check MUST read the IDs from the specification, not from the map. It MUST fail for:
+   - a requirement with no citation and no entry;
+   - an ID that the specification does not define;
+   - an entry with a missing member;
+   - a test that does not exist.
+5. The check MUST print the number of requirements, of those that only a case cites, of those with a test entry, and of exceptions.
+6. Tests MUST show that the check fails for each fault of rule 4, and that a wrong expected result fails its case. If the set has digests, a test also changes an input file.
+7. `make check-conformance` MUST run this check and the local conformance tests. `make check` MUST include it one time. A project without a Makefile documents one command.
+
+The check proves that each requirement has a test or an exception, and that the test exists. It does not prove that the test observes the requirement. A citation does not prove this either.
+
+A reader uses `fault` for that. Read the fault, then find the assertion in the test. If the assertion cannot fail for the fault, the entry is wrong. If this is not clear, put the fault in the code and run the test. It must fail. The code reviewer MUST do this comparison for each new or changed entry.
+
+### Step 3: better tests
+
+- The project SHOULD run representative faults for its refusals, its security boundaries and the integrity of its records. Report the faults that no test finds, with a reason or an issue.
+- The author of an entry SHOULD run its fault one time, and give the result in `Testing`.
+- The project SHOULD examine first the requirements that only one case cites.
+- A refusal case SHOULD name a valid counterpart, if one exists.
+- The project SHOULD report the number of cases and the time of each test tier. A speed target is a decision of the project.
+- Before you remove a case, compare its inputs, expected result, context and purpose with the cases that stay. Keep a case ID that a consumer uses.
+
+### Example
+
+A library desk has four requirements. The vectors `expired-card` and `current-card` cite CARD-1 (refuse an expired card) and CARD-2 (accept a current card). These two need no entry.
+
+CARD-3 says that the desk keeps no data between two requests. The runner starts a new process for each vector, so no vector can show this. CARD-4 says that the desk keeps its records after a power failure.
+
+```json
+{
+  "version": 1,
+  "requirements": {
+    "CARD-3": {
+      "tests": [{"tier": "unit", "test": "tests/test_desk.py::test_two_requests"}],
+      "fault": "The desk gives the answer of the last request again. The comparison of answer B with the answer of a new process fails."
+    },
+    "CARD-4": {
+      "reason": "No test tier can stop the power of the desk.",
+      "issue": "#42"
+    }
+  }
+}
+```
+
+The test sends request A, request B and request A again in one process. The report is: 4 requirements, 2 cited, 1 with a test entry, 1 exception.
+
 ## Threat model
 
 The gates protect against these actors:
@@ -46,7 +123,7 @@ The gates do not protect against an actor with write access. That actor uses the
 
 - If the code reviewer is not available, agy does the review. If agy built the change or is not available, the owner does a manual review.
 - The local agy review is `gates/cross_review.py` of `mohanraj00/.github` at the gate pin of the project. A project does not keep its own copy. Before the review, the tool sends one short prompt to agy with a time limit. If that call fails, times out or asks for a sign-in, the tool stops and sends no diff.
-- Ask one time for each head commit, and at most 3 times for each PR. The `gate` job of the Claude workflow stops a second Claude review of one kind for a head, and a Claude review after 3 of one kind.
+- Ask one time for each head commit, and at most 3 times for each PR. If the `security-review` check says that a Codex security review did not complete, ask for that review one more time for the same head. The `gate` job of the Claude workflow stops a second Claude review of one kind for a head, and a Claude review after 3 of one kind.
 - The `cross-review` check fails if a PR has more than 3 `@codex review` requests from the owner login. The text is "Codex review cap reached. Examine the approach and report to the owner."
 - At the cap, stop the requests. Examine the approach, then report to the owner. The owner decides if more reviews are necessary. To permit more requests, the owner adds the `review-cap-lifted` label. The label lifts the cap of `@codex review` requests and the cap of 3 Claude reviews of each kind. The gate records the label for the current head and base, as for the other owner labels. The rule of one request for each head commit still applies.
 - When a finding shows a class of problem, fix all instances of the class in the same commit.
@@ -171,8 +248,6 @@ Each repository has the same 4 required checks:
 | `security-review` | Requires a security review if the trigger applies | Shared gate |
 | `acceptance` | Controls outside PRs, a reviewer disagreement and the `owner-needed` label | Shared gate |
 
-groundgate has a temporary exception: `outside-pr-paths` is a fifth required check. The check adds a control and removes none. The exception ends when groundgate pins the gates release that makes the agent config variants level 1 (mohanraj00/.github#23). Then groundgate adds `CHANGELOG.md` to `level1`, and removes the check, the required check setting and the `maintainer-approved` label. The `accepted` label of the PR and the owner approval of stage 2 do the work of that label. The next release of this standard removes this exception.
-
 - The gates run from the base branch, so a PR cannot change its own gate.
 - Package the gates as a composite action, so that the tools and the workflow cannot differ.
 - Parse each workflow in CI. In a test, an invalid workflow passed the project check and both Codex reviews.
@@ -192,6 +267,7 @@ The gates read a Codex result with these rules:
 - Read `commit_sha` and `status` from the `codex-review-state:v1` data in the summary comment.
 - Do not use `has_unresolved_findings` alone. The value stayed `true` in a test after the threads were resolved.
 - For a security review, read the receipt text. The value of `has_any_findings` was `null` after a completed security review.
+- A clean receipt is not sufficient alone. If the summary comment has a security status for the same commit or for the current head, the status must be `completed` with no finding.
 - If the receipt format changes, fail closed and use the fallback, because Codex calls its security review experimental.
 
 ## Fork PRs

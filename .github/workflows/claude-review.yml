@@ -47,7 +47,7 @@ jobs:
       merge_base: ${{ steps.gate.outputs.merge_base }}
     steps:
       - id: gate
-        uses: mohanraj00/.github/gates@05c2fba15c81b4d3a35ebad71cb5b14dbda050d3
+        uses: mohanraj00/.github/gates@c45435adf7e54b2116260c8bc490626a097c1bcd
         with:
           check: claude-review
   review:
@@ -97,7 +97,9 @@ jobs:
       - name: Write the fixed prompt
         env:
           KIND: ${{ needs.gate.outputs.kind }}
-        run: python3 -B tools/claude_review.py prompt "$KIND" --diff "$RUNNER_TEMP/input/pr.diff" > "$RUNNER_TEMP/prompt.txt"
+        run: |
+          python3 -B tools/claude_review.py prompt "$KIND" --diff "$RUNNER_TEMP/input/pr.diff" > "$RUNNER_TEMP/prompt.txt"
+          python3 -B tools/claude_review.py schema > "$RUNNER_TEMP/schema.json"
       # This is the npm package of the Linux x64 binary. The SHA-512 value is the registry integrity value of this version, in hex.
       - name: Install the Claude Code CLI
         env:
@@ -111,13 +113,14 @@ jobs:
           tar --extract --gzip --file "$RUNNER_TEMP/cli/cli.tgz" --directory "$RUNNER_TEMP/cli"
           test "$("$RUNNER_TEMP/cli/package/claude" --version)" = "$CLI_VERSION (Claude Code)"
           echo "$RUNNER_TEMP/cli/package" >> "$GITHUB_PATH"
-      # Only this step gets the secret. The prompt goes through stdin, because --add-dir and --tools take many values.
+      # Only this step gets the secret, and it runs no repository code. The prompt goes through stdin, because --add-dir and
+      # --tools take many values. The step before it writes the schema.
       - name: Run the review
         env:
           CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           DISABLE_AUTOUPDATER: '1'
         run: |
-          claude -p --restricted --tools "Read,Grep,Glob" --disallowed-tools "Read(//proc/**),Grep(//proc/**),Glob(//proc/**)" --add-dir "$RUNNER_TEMP/input" --strict-mcp-config --disable-slash-commands --no-session-persistence --max-turns 40 --output-format json < "$RUNNER_TEMP/prompt.txt" > "$RUNNER_TEMP/result.json"
+          claude -p --restricted --tools "Read,Grep,Glob" --disallowed-tools "Read(//proc/**),Grep(//proc/**),Glob(//proc/**)" --add-dir "$RUNNER_TEMP/input" --strict-mcp-config --disable-slash-commands --no-session-persistence --max-turns 40 --output-format json --json-schema "$(cat "$RUNNER_TEMP/schema.json")" < "$RUNNER_TEMP/prompt.txt" > "$RUNNER_TEMP/result.json"
       - name: Check the result
         run: python3 -B tools/claude_review.py check "$RUNNER_TEMP/result.json" "$RUNNER_TEMP/output/review.txt"
       - name: Keep the review text, the head and the base
