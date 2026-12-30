@@ -80,7 +80,8 @@ class H(http.server.BaseHTTPRequestHandler):
             body = self.model().encode()
         if self.path.startswith("/claims"):
             body = json.dumps({k: v for k, v in self.headers.items() if "claim" in k.lower()}).encode()
-        self.send_response(200)
+        status = {"/missing": 404, "/failed": 500}.get(self.path, 200)
+        self.send_response(status)
         self.send_header("Koodam-Test-Version", os.environ["KOODAM_APP_VERSION"])
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
@@ -368,6 +369,72 @@ var _ = Describe("Thin App", Ordered, Label("app"), func() {
 		Expect(k8s.Update(ctx, app)).To(Succeed())
 		Eventually(func() map[string]int { return call(10, static) }, time.Minute, time.Second).
 			Should(Equal(map[string]int{static: 10}), "The version with no model serves with no gateway key.")
+	})
+
+	It("counts the HTTP answers and the claim decisions of a version", func() {
+		checks, _ := expectClaimCheck(systemNS, appNS, v1)
+		pods := &corev1.PodList{}
+		Expect(k8s.List(ctx, pods, client.InNamespace(checks), client.MatchingLabels{"koodam.dev/claim-app-version": v1})).To(Succeed())
+		Expect(pods.Items).To(HaveLen(1), "This fixture has one check replica for the version.")
+		forward := exec.Command("kubectl", "-n", checks, "port-forward", "pod/"+pods.Items[0].Name, "15079:15079")
+		forward.Stdout, forward.Stderr = GinkgoWriter, GinkgoWriter
+		Expect(forward.Start()).To(Succeed())
+		DeferCleanup(func() { _ = forward.Process.Kill(); _ = forward.Wait() })
+		read := func(g Gomega) map[string]float64 {
+			resp, err := httpClient.Get("http://127.0.0.1:15079/metrics")
+			g.Expect(err).NotTo(HaveOccurred())
+			defer func() { _ = resp.Body.Close() }()
+			g.Expect(resp.StatusCode).To(Equal(200))
+			body, err := io.ReadAll(resp.Body)
+			g.Expect(err).NotTo(HaveOccurred())
+			values := map[string]float64{}
+			for line := range strings.Lines(string(body)) {
+				key, value, ok := strings.Cut(strings.TrimSpace(line), " ")
+				if ok && strings.HasPrefix(key, "koodam_app_") && !strings.Contains(key, "_bucket{") {
+					values[key], err = strconv.ParseFloat(value, 64)
+					g.Expect(err).NotTo(HaveOccurred())
+				}
+			}
+			return values
+		}
+		var before map[string]float64
+		Eventually(func(g Gomega) { before = read(g) }, time.Minute, time.Second).Should(Succeed())
+		for _, sample := range []struct {
+			path   string
+			status int
+			valid  bool
+		}{
+			{"", 200, true}, {"missing", 404, true}, {"failed", 500, true}, {"", 401, false},
+		} {
+			req, err := http.NewRequest(http.MethodGet, localURL+sample.path, nil)
+			Expect(err).NotTo(HaveOccurred())
+			req.Header.Set(corev1beta1.AppVersionHeader, v1)
+			if sample.valid {
+				req.Header.Set("Authorization", "Bearer "+token)
+			}
+			resp, err := httpClient.Do(req)
+			Expect(err).NotTo(HaveOccurred())
+			_, err = io.Copy(io.Discard, resp.Body)
+			_ = resp.Body.Close()
+			Expect(err).NotTo(HaveOccurred())
+			Expect(resp.StatusCode).To(Equal(sample.status))
+		}
+		Eventually(func(g Gomega) {
+			after := read(g)
+			for class, count := range map[string]float64{"2xx": 1, "4xx": 2, "5xx": 1} {
+				labels := fmt.Sprintf(`{app="%s",namespace="%s",status_class="%s",version="%s"}`, appName, appNS, class, v1)
+				for _, metric := range []string{"koodam_app_requests_total", "koodam_app_request_duration_seconds_count"} {
+					key := metric + labels
+					g.Expect(after).To(HaveKey(key))
+					g.Expect(after[key]-before[key]).To(Equal(count), key)
+				}
+			}
+			for reason, count := range map[string]float64{"ok": 3, "syntax": 1} {
+				key := fmt.Sprintf(`koodam_app_claim_decisions_total{app="%s",namespace="%s",reason="%s",version="%s"}`, appName, appNS, reason, v1)
+				g.Expect(after).To(HaveKey(key))
+				g.Expect(after[key]-before[key]).To(Equal(count), key)
+			}
+		}, 10*time.Second, time.Second).Should(Succeed())
 	})
 
 	// The release workflow sets utils.SamplesEnv. The sample is the spans of the requests above,

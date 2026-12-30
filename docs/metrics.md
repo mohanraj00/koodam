@@ -81,3 +81,64 @@ rules:
   verbs: ["get"]
 ```
 
+
+## App ingress metrics
+
+Each claim-check pod serves its own metrics on `127.0.0.1:15079/metrics`. The endpoint has no Service,
+route or network ingress rule. To read it, use the Kubernetes API with authentication and authorization.
+For example, select a check pod with the labels of the App and version, then open a local port forward.
+The operator of the check namespace manages this access. Do not give App authors access to that namespace.
+
+```sh
+kubectl -n koodam-system-checks get pods -l koodam.dev/claim-app=catalogue
+kubectl -n koodam-system-checks port-forward pod/<check-pod> 15079:15079
+# From a different terminal on the same trusted host:
+curl --fail http://127.0.0.1:15079/metrics
+```
+
+For monitoring, give each check replica its own local port and scrape target. The monitor must track pod
+replacement and reconnect to new pods. Use an operator-managed identity with `get` and `list` on pods and
+`create` on `pods/portforward` in the check namespace. Port-forward permission gives access to other ports
+of those pods. Use it only for a trusted operator. Keep the monitor and its local ports private. For the
+controller metrics, use the HTTPS configuration above.
+
+| Metric | Type | Labels | Meaning |
+|---|---|---|---|
+| `koodam_app_requests_total` | Counter | `namespace`, `app`, `version`, `status_class` | One request that ends at the check |
+| `koodam_app_request_duration_seconds` | Histogram | `namespace`, `app`, `version`, `status_class` | Time in the check, including the App answer |
+| `koodam_app_claim_decisions_total` | Counter | `namespace`, `app`, `version`, `reason` | One decision of the check |
+
+The names come from the AppVersion, and each process serves one version only. The status class is `1xx`,
+`2xx`, `3xx`, `4xx`, `5xx` or `unknown` (for example, an aborted answer). The decision reasons are `ok`,
+`syntax`, `algorithm`, `key`, `signature`, `issuer`, `audience`, `time`, `caller`, `tenant`, `claim-missing`,
+`claim-value`, `ZoneMismatch`, `UnknownTenant`, `ReservedTenant`, `TenantQuotaExceeded`,
+`TenantRateLimited` and `unknown`. The histogram uses the Prometheus default buckets. These fixed sets and
+one pod's AppVersion names are the only sources of metric labels. The check uses no caller, tenant,
+request path, method, header, body, address or token as a metric label. All series start at zero and reset
+on a check process restart. Use `increase` or `rate` on each replica before a sum across replicas.
+
+The check can accept a claim (`reason="ok"`) and send an HTTP 500 from the App (`status_class="5xx"`).
+An HTTP 200 does not show that the operation in the App gave the correct result. An external probe that
+checks a synthetic result is necessary for that. The metrics cover requests that reach a check handler.
+For example, a Gateway failure before a check gets a request has no sample in these metrics. When the
+claim check is off, Koodam has no source for these request metrics.
+
+### Example App alerts
+
+[The example rules](../examples/app-alerts/rules.yml) are off by default. Install them in the Prometheus
+of the operator. The first rule also needs kube-state-metrics with the Deployment label allowlist
+`deployments=[koodam.dev/app]`. The Deployment status gives the count of Ready App pods. This example
+counts the pods of all versions of an App, including versions with weight zero. Check the live route and
+its weights if a Ready pod exists but the App does not answer. Missing Deployment samples, missing check
+scrapes, and a window with no requests are unknown and require a separate monitor check.
+
+The second rule is an example policy for a share of HTTP 5xx answers. Select the threshold and time window
+for your App. The alert uses the HTTP answer, not the decision of the claim check. Verify the example with
+`promtool test rules examples/app-alerts/rules.test.yml` from the repository root.
+
+For `AppNoReadyPod`, start with `kubectl -n <namespace> get pods -l koodam.dev/app=<app>`. Read the pod events
+and the Deployment status. For `AppHigh5xxShare`, start with `kubectl -n <namespace> get app <app> -o yaml`.
+Read the endpoint weights and compare the per-version HTTP metrics and App health. For either alert, when
+an earlier version still serves, use `kubectl -n <namespace> edit app <app>` and change the endpoint's
+`spec.endpoints[].versions` weights to send the traffic to the earlier version. Read `status.endpoints`
+to check the weights in effect. Check the operation again from a client before you close the incident.

@@ -1,0 +1,41 @@
+rule_files:
+- rules.yml
+evaluation_interval: 1m
+tests:
+- interval: 1m
+  input_series:
+  - series: 'kube_deployment_status_replicas_ready{namespace="library",deployment="kd-catalogue-v1"}'
+    values: '0 0 0 0 0 0 0 0'
+  - series: 'kube_deployment_labels{namespace="library",deployment="kd-catalogue-v1",label_koodam_dev_app="catalogue"}'
+    values: '1 1 1 1 1 1 1 1'
+  - series: 'kube_deployment_status_replicas_ready{namespace="library",deployment="kd-index-v1"}'
+    values: '1 1 1 1 1 1 1 1'
+  - series: 'kube_deployment_labels{namespace="library",deployment="kd-index-v1",label_koodam_dev_app="index"}'
+    values: '1 1 1 1 1 1 1 1'
+  - series: 'koodam_app_requests_total{namespace="library",app="catalogue",version="v1",status_class="2xx"}'
+    values: '0+9x7'
+  - series: 'koodam_app_requests_total{namespace="library",app="catalogue",version="v1",status_class="5xx"}'
+    values: '0+1x7'
+  - series: 'koodam_app_requests_total{namespace="library",app="index",version="v1",status_class="2xx"}'
+    values: '0+20x7'
+  - series: 'koodam_app_requests_total{namespace="library",app="index",version="v1",status_class="5xx"}'
+    values: '0+0x7'
+  - series: 'koodam_app_requests_total{namespace="library",app="idle",version="v1",status_class="2xx"}'
+    values: '0+0x7'
+  - series: 'koodam_app_requests_total{namespace="library",app="idle",version="v1",status_class="5xx"}'
+    values: '0+0x7'
+  alert_rule_test:
+  - eval_time: 1m
+    alertname: AppNoReadyPod
+    exp_alerts: []
+  - eval_time: 7m
+    alertname: AppNoReadyPod
+    exp_alerts:
+    - exp_labels: {namespace: library, app: catalogue}
+  - eval_time: 1m
+    alertname: AppHigh5xxShare
+    exp_alerts: []
+  - eval_time: 7m
+    alertname: AppHigh5xxShare
+    exp_alerts:
+    - exp_labels: {namespace: library, app: catalogue}

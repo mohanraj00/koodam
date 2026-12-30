@@ -317,7 +317,8 @@ func TestClaimCheckDeployment(t *testing.T) {
 	}
 	args := strings.Join(check.Args, " ")
 	for _, want := range []string{"--route 15080=8080", "--route 15081=15080",
-		"--upstream-host kd-shop-v2.team-a.svc.cluster.local.", "--app shop --version shop-v2"} {
+		"--upstream-host kd-shop-v2.team-a.svc.cluster.local.", "--app shop --version shop-v2",
+		"--namespace team-a --metrics-port 15079"} {
 		if !strings.Contains(args, want) {
 			t.Errorf("The arguments %q must have %q.", args, want)
 		}

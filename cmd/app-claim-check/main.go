@@ -75,6 +75,8 @@ func main() {
 		"The file with the seed of the tenant token key. Empty: the app gets no tenant token.")
 	tokenLife := flag.Duration("tenant-token-life", 10*time.Minute,
 		"The time from the start of a request to the end time of its tenant token.")
+	namespace := flag.String("namespace", "", "The namespace of the App in each metric.")
+	metricsPort := flag.Int("metrics-port", 0, "The loopback metrics port. Zero disables metrics.")
 	app := flag.String("app", "", "The App name in each span.")
 	version := flag.String("version", "", "The AppVersion name in each span.")
 	host := flag.String("upstream-host", "127.0.0.1", "The IP address or the host name of the app, with no port.")
@@ -83,7 +85,7 @@ func main() {
 
 	keys := &appclaim.Keys{}
 	err := errors.Join(cfg.Valid(), appclaim.ValidUpstreamHost(*host), keys.Load(*jwks))
-	if err != nil || len(pairs) == 0 {
+	if err != nil || len(pairs) == 0 || *metricsPort < 0 || *metricsPort > 65535 {
 		fmt.Fprintln(os.Stderr, "The configuration is not valid:", err)
 		os.Exit(2)
 	}
@@ -120,13 +122,26 @@ func main() {
 	}
 
 	spans := appclaim.NewSpanWriter(os.Stdout)
-	failed := make(chan error, len(pairs))
-	servers := make([]*http.Server, 0, len(pairs))
-	listeners := make([]net.Listener, 0, len(pairs))
+	failed := make(chan error, len(pairs)+1)
+	servers := make([]*http.Server, 0, len(pairs)+1)
+	listeners := make([]net.Listener, 0, len(pairs)+1)
+	var metrics *appclaim.Metrics
+	if *metricsPort != 0 {
+		metrics = appclaim.NewMetrics(*namespace, *app, *version)
+		srv := &http.Server{Addr: net.JoinHostPort("127.0.0.1", strconv.Itoa(*metricsPort)),
+			ReadHeaderTimeout: 5 * time.Second, Handler: metrics.Handler()}
+		ln, err := (&net.ListenConfig{}).Listen(ctx, "tcp", srv.Addr)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "The metrics listener did not start:", err)
+			os.Exit(1)
+		}
+		servers = append(servers, srv)
+		listeners = append(listeners, ln)
+	}
 	for _, p := range pairs {
 		srv := &http.Server{
 			Addr: ":" + strconv.Itoa(p[0]), ReadHeaderTimeout: 10 * time.Second, MaxHeaderBytes: 64 << 10,
-			Handler: &appclaim.Check{Config: cfg, Keys: keys, Next: appclaim.Upstream(*host, p[1]), Spans: spans,
+			Handler: &appclaim.Check{Config: cfg, Keys: keys, Next: appclaim.Upstream(*host, p[1]), Spans: spans, Metrics: metrics,
 				Tenants: tenants, TokenKey: tokenKey, TokenLife: *tokenLife, App: *app, Version: *version},
 		}
 		// Bind the ports in order before the first request. Then a bound last port shows that the
