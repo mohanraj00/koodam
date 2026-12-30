@@ -49,9 +49,10 @@ jobs:
           deadline=$((SECONDS + 420))
           for pr in $prs; do
             head=$(gh api "repos/$REPO/pulls/$pr" --jq .head.sha)
-            latest=$(gh api "repos/$REPO/actions/workflows/gates.yml/runs?head_sha=$head&event=pull_request_target&per_page=1" --jq '.workflow_runs[0] | select(.) | "\(.id) \(.status)"')
+            # Skip a canceled run. A newer run replaced it, and the two can have the same creation time (#79).
+            latest=$(gh api "repos/$REPO/actions/workflows/gates.yml/runs?head_sha=$head&event=pull_request_target&per_page=100" --jq '[.workflow_runs[] | select(.conclusion != "cancelled")] | max_by([.created_at, .id]) | select(.) | "\(.id) \(.status)"')
             read -r run status <<< "$latest"
-            if [ -z "$run" ]; then echo "No gate run for PR $pr at head $head."; continue; fi
+            if [ -z "$run" ]; then echo "No gate run for PR $pr at head $head. A canceled run does not count. To start a run, edit the PR text."; continue; fi
             # A run that has not started reads the comments when it starts. Do not hold a runner while it waits for one.
             if [ "$status" != in_progress ] && [ "$status" != completed ]; then echo "Gate run $run of PR $pr is $status. It reads the new result when it starts."; continue; fi
             # A run in progress can read the comments before the reviewer posts, so wait a short time for it to complete.
