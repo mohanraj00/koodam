@@ -115,10 +115,13 @@ apiVersion: batch/v1
 kind: CronJob
 metadata:
   name: index-rebuild
-  namespace: library-ops
+  namespace: library-jobs
 spec:
   schedule: "0 2 * * *"
+  timeZone: Etc/UTC
   concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 8
+  failedJobsHistoryLimit: 8
   jobTemplate:
     spec:
       template:
@@ -128,7 +131,21 @@ spec:
           containers:
           - name: start
             image: registry.example.com/kubectl:v1
-            command: ["kubectl", "create", "-f", "/run/agent.yaml"]
+            env:
+            - name: JOB_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.labels['batch.kubernetes.io/job-name']
+            command:
+            - sh
+            - -ec
+            - |
+              at=$(kubectl -n library-jobs get job "$JOB_NAME" -o 'jsonpath={.metadata.annotations.batch\.kubernetes\.io/cronjob-scheduled-timestamp}')
+              test -n "$at"
+              slot=$(date -u -d "$at" +%s)
+              kubectl label --local -f /run/agent.yaml \
+                batch.koodam.dev/schedule=index-rebuild batch.koodam.dev/slot="$slot" -o yaml |
+                kubectl create -f -
             volumeMounts:
             - name: run
               mountPath: /run
@@ -139,14 +156,66 @@ spec:
 ```
 
 - The ConfigMap `index-rebuild-agent` has the Agent of "The run" as `agent.yaml`. Use `kubectl create`, not `kubectl apply`, because `apply` does not accept `generateName`.
-- The starter pod is not an Agent pod, so it does not get the egress proxy or the budget. You can put it in a different namespace, for example `library-ops`.
-- The ServiceAccount `index-starter` needs only `create` on `agents` in `library-jobs`.
+- The starter image needs `kubectl` and GNU `date`. Kubernetes v1.32 or later gives each CronJob Job its scheduled timestamp in an annotation. Use the scheduled time, also if the Job starts late.
+- The starter pod is not an Agent pod, so it does not get the egress proxy or the budget.
+- Give the ServiceAccount `index-starter` these Role verbs in `library-jobs`: `get` on `batch/jobs` to read the timestamp, and `create` on `core.koodam.dev/agents` to start the run.
 
-The starter reads the result from the Agent:
+An operator reads the result from the Agent:
 
 ```sh
 kubectl -n library-jobs get agent NAME -o jsonpath='{.status.phase} {.status.output.sha256}{"\n"}'
 ```
+
+## Alerts for expected starts
+
+The example exporter [collect.py](../examples/batch-alerts/collect.py) reads the CronJob, its starter Jobs and the Agents from the API. It reads an independent schedule declaration, also when the CronJob is suspended or absent. A CronJob's last successful time is evidence of the starter Job only. It does not show that an Agent succeeded.
+
+Set the first expected slot to the UTC epoch time of the first date that you want to monitor. This example uses 02:00 UTC each day. The start limit is 300 seconds after each expected time. Keep the starter Jobs and Agents for the last 8 expected times, also if they fail. Use trusted starters with access to create the Agents. A retry uses the same schedule and slot labels as the first attempt, with a new Agent name. Do not set a retry's slot to the current time.
+
+Run the exporter from a separate monitor host with Python 3.11 or later and `kubectl`. Give its account only `list` on `batch/cronjobs`, `batch/jobs` and `core.koodam.dev/agents` in the example namespace. Use a dedicated kubeconfig for that account. Configure node_exporter with its textfile collector in a private directory. Scrape the exporter through an authenticated, private endpoint. Each minute, update the file atomically. Set `FIRST_SLOT` and use the textfile directory of your install.
+
+```sh
+file="$TEXTFILE_DIR/koodam-batch.prom"
+if python3 examples/batch-alerts/collect.py --namespace library-jobs \
+    --cronjob index-rebuild --first-slot "$FIRST_SLOT" > "$file.tmp"
+then
+    mv "$file.tmp" "$file"
+else
+    rm -f "$file.tmp"
+fi
+```
+
+The period defaults to 86400 seconds, and the exporter keeps at most 8 slots per invocation. Use one exporter invocation and file per declared schedule. For a weekly schedule, set the period to 604800 seconds. The period and the first time must match the declared schedule in UTC. This example does not parse arbitrary cron expressions. It assumes a fixed period.
+
+Load [rules.yml](../examples/batch-alerts/rules.yml) into the Prometheus of the monitor. These rules are optional. The following gauges use only `namespace`, `cronjob` and, where specified, the expected epoch `slot`. The missed gauge also has a bounded `reason` label. No Agent name is a metric label.
+
+| Metric (prefix `koodam_example_batch_`) | Evidence |
+|---|---|
+| `slot_missed{slot,reason}` | After the start limit, there is no Agent and either no starter Job (`missing_job`) or a starter Job but no Agent (`missing_agent`). |
+| `slot_failed{slot}` | At least one Agent has phase `Failed` and none for the same slot has phase `Succeeded`. |
+| `snapshot_timestamp_seconds` | The start time of a complete API read. An API read error makes no new sample. |
+| `cronjob_present`, `cronjob_suspended` | The state of the CronJob in the API. |
+
+The two alerts use only a snapshot less than 120 seconds old. Check for a missing or stale snapshot separately, for example with `absent(koodam_example_batch_snapshot_timestamp_seconds{namespace="library-jobs",cronjob="index-rebuild"}) or (time() - koodam_example_batch_snapshot_timestamp_seconds{namespace="library-jobs",cronjob="index-rebuild"} >= 120)`. A failed monitor read, a clock ahead of Prometheus, or a missing or stale sample is unknown. Do not treat it as a successful run. If you delete the declared history, the exporter cannot distinguish a missing start from a deleted record. Keep the history until the monitor has recorded the result. A Job in that history with no scheduled timestamp makes the read fail.
+
+For `BatchStartMissed`, inspect the CronJob and Jobs of the source namespace:
+
+```sh
+kubectl -n library-jobs get cronjob index-rebuild
+kubectl -n library-jobs get jobs
+```
+
+For `BatchRunFailed`, set `SLOT` to the slot value in the alert and list the names of the failed Agents:
+
+```sh
+kubectl -n library-jobs get agents \
+  -l "batch.koodam.dev/schedule=index-rebuild,batch.koodam.dev/slot=$SLOT" \
+  -o 'jsonpath={range .items[?(@.status.phase=="Failed")]}{.metadata.name}{"\n"}{end}'
+```
+
+Inspect the Agent status and its Job. A success for a later slot has no effect on an earlier failed slot. When a retry of the failed slot succeeds, the alert for that slot ends. An older slot leaves the metric after the declared retention window. Keep any still-open incident in the monitor's records.
+
+`tests/test_batch_alerts.py` has expected slot fixtures. Run `promtool test rules rules.test.yml` from `examples/batch-alerts` to test the alerts with the recorded gauge samples.
 
 ## What the run gets
 
