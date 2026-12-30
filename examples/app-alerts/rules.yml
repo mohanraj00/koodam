@@ -1,0 +1,18 @@
+groups:
+- name: koodam-app-example
+  rules:
+  - alert: AppNoReadyPod
+    expr: |
+      sum by (namespace, app) (
+        label_replace(
+          kube_deployment_status_replicas_ready * on (namespace, deployment) group_left(label_koodam_dev_app)
+          kube_deployment_labels{label_koodam_dev_app!=""},
+          "app", "$1", "label_koodam_dev_app", "(.+)"
+        )
+      ) == 0
+    for: 2m
+  - alert: AppHigh5xxShare
+    expr: |
+      sum by (namespace, app) (increase(koodam_app_requests_total{status_class="5xx"}[5m]))
+      / sum by (namespace, app) (increase(koodam_app_requests_total{status_class!="unknown"}[5m])) > 0.05
+    for: 2m

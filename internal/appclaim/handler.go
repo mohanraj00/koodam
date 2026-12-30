@@ -127,6 +127,8 @@ type Check struct {
 	Next http.Handler
 	// Spans gets one span for each request.
 	Spans *SpanWriter
+	// Metrics observes the HTTP status and claim decision.
+	Metrics *Metrics
 	// App and Version are the names in each span.
 	App, Version string
 	// Now gives the time. It is time.Now if it is nil.
@@ -152,11 +154,15 @@ func (c *Check) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	// A defer writes the span, because the proxy stops an aborted answer with a panic.
 	var rec *statusWriter
+	completed := false
 	defer func() {
 		if rec != nil {
 			span.Status = rec.status
 		}
 		span.DurationMs = float64(now().Sub(start).Microseconds()) / 1000
+		if c.Metrics != nil {
+			c.Metrics.Observe(span, completed)
+		}
 		if c.Spans != nil {
 			c.Spans.Write(span)
 		}
@@ -178,6 +184,7 @@ func (c *Check) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		span.Status = http.StatusUnauthorized
 		w.Header().Set("WWW-Authenticate", "Bearer")
 		http.Error(w, "A valid signed claim is necessary.", http.StatusUnauthorized)
+		completed = true
 		return
 	}
 	// The claim is valid, so a zone refusal or a tenant refusal has the labels of the claim in
@@ -207,6 +214,7 @@ func (c *Check) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		rec = &statusWriter{ResponseWriter: w, status: http.StatusOK}
 		c.Next.ServeHTTP(rec, r)
 	}
+	completed = true
 }
 
 // refusal gives back the typed reason and the status of the refusal of a valid claim. An empty
