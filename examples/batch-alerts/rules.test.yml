@@ -1,0 +1,81 @@
+rule_files:
+- rules.yml
+evaluation_interval: 1m
+tests:
+- interval: 1m
+  input_series:
+  # Samples cover due, started within the limit, missed Job, Job with no Agent,
+  # a failed run, a later successful slot, same-slot recovery and stale data.
+  - series: 'koodam_example_batch_snapshot_timestamp_seconds{namespace="library-jobs",cronjob="check-feeds"}'
+    values: '0 60 120 180 240 300 360 420 480'
+  - series: 'koodam_example_batch_slot_missed{namespace="library-jobs",cronjob="check-feeds",slot="1000",reason="missing_job"}'
+    values: '0 0 1 0 0 0 0 0 0'
+  - series: 'koodam_example_batch_slot_missed{namespace="library-jobs",cronjob="check-feeds",slot="1000",reason="missing_agent"}'
+    values: '0 0 0 1 0 0 0 0 0'
+  - series: 'koodam_example_batch_slot_failed{namespace="library-jobs",cronjob="check-feeds",slot="1000"}'
+    values: '0 0 0 0 1 1 0 0 0'
+  - series: 'koodam_example_batch_slot_failed{namespace="library-jobs",cronjob="check-feeds",slot="2000"}'
+    values: '_ _ _ _ _ 0 0 0 0'
+  alert_rule_test:
+  - eval_time: 1m
+    alertname: BatchStartMissed
+    exp_alerts: []
+  - eval_time: 2m
+    alertname: BatchStartMissed
+    exp_alerts:
+    - exp_labels: {namespace: library-jobs, cronjob: check-feeds, slot: "1000", reason: missing_job}
+  - eval_time: 3m
+    alertname: BatchStartMissed
+    exp_alerts:
+    - exp_labels: {namespace: library-jobs, cronjob: check-feeds, slot: "1000", reason: missing_agent}
+  - eval_time: 4m
+    alertname: BatchRunFailed
+    exp_alerts:
+    - exp_labels: {namespace: library-jobs, cronjob: check-feeds, slot: "1000"}
+  - eval_time: 5m
+    alertname: BatchRunFailed
+    exp_alerts:
+    - exp_labels: {namespace: library-jobs, cronjob: check-feeds, slot: "1000"}
+  - eval_time: 6m
+    alertname: BatchRunFailed
+    exp_alerts: []
+  - eval_time: 6m
+    alertname: BatchStartMissed
+    exp_alerts: []
+- interval: 1m
+  input_series:
+  # A failed collection leaves the previous file in place.
+  - series: 'koodam_example_batch_snapshot_timestamp_seconds{namespace="library-jobs",cronjob="check-feeds"}'
+    values: '0 0 0'
+  - series: 'koodam_example_batch_slot_failed{namespace="library-jobs",cronjob="check-feeds",slot="1000"}'
+    values: '1 1 1'
+  - series: 'koodam_example_batch_slot_missed{namespace="library-jobs",cronjob="check-feeds",slot="2000",reason="missing_job"}'
+    values: '1 1 1'
+  alert_rule_test:
+  - eval_time: 1m
+    alertname: BatchRunFailed
+    exp_alerts:
+    - exp_labels: {namespace: library-jobs, cronjob: check-feeds, slot: "1000"}
+  - eval_time: 1m
+    alertname: BatchStartMissed
+    exp_alerts:
+    - exp_labels: {namespace: library-jobs, cronjob: check-feeds, slot: "2000", reason: missing_job}
+  - eval_time: 2m
+    alertname: BatchRunFailed
+    exp_alerts: []
+  - eval_time: 2m
+    alertname: BatchStartMissed
+    exp_alerts: []
+- interval: 1m
+  input_series:
+  - series: 'koodam_example_batch_slot_failed{namespace="library-jobs",cronjob="check-feeds",slot="1000"}'
+    values: '1 1'
+  - series: 'koodam_example_batch_slot_missed{namespace="library-jobs",cronjob="check-feeds",slot="1000",reason="missing_job"}'
+    values: '1 1'
+  alert_rule_test:
+  - eval_time: 1m
+    alertname: BatchRunFailed
+    exp_alerts: []
+  - eval_time: 1m
+    alertname: BatchStartMissed
+    exp_alerts: []
