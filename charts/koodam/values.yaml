@@ -449,6 +449,9 @@ tenants:
   refuseUnknown: false
   # The time between 2 reads of the use of a tenant from the gateway. It is 1s or more.
   usageInterval: 30s
+  # The maximum count of tenants that the controller reads from the gateway at one time, from 1 to
+  # 64. A larger value gives the gateway and its database more load.
+  usageWorkers: 8
 
 # The 7 core CRDs and their conversion webhook. The API server calls the webhook to convert an
 # Agent, a Workspace or a TestKey between v1alpha1 and v1beta1. The webhook is a separate

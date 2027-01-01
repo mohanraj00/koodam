@@ -264,6 +264,11 @@ func (l *LiteLLM) CustomerUsage(ctx context.Context, id string) (CustomerUsage, 
 	if err != nil {
 		return CustomerUsage{}, err
 	}
+	return l.usage(ctx, id, info)
+}
+
+// usage adds the count of the requests to the customer row.
+func (l *LiteLLM) usage(ctx context.Context, id string, info customerInfo) (CustomerUsage, error) {
 	b := info.Budget
 	if info.BudgetID == nil || *info.BudgetID != customerBudgetID(id) || b == nil || b.ResetAt == nil || b.Duration == nil {
 		return CustomerUsage{}, fmt.Errorf("%w: the customer does not have the budget of Koodam", ErrCustomerNotFound)

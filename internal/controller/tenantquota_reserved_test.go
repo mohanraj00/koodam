@@ -40,7 +40,8 @@ func reservedQuota(t *testing.T) (client.Client, *TenantQuotaReconciler, *fakeCu
 		Status: corev1beta1.TenantQuotaStatus{Requests: 12, Spend: "1", Conditions: []metav1.Condition{{
 			Type: corev1beta1.TenantQuotaExceeded, Status: metav1.ConditionTrue, Reason: "TenantQuotaExceeded"}}},
 	}
-	c := fake.NewClientBuilder().WithScheme(ingWorld(t).Scheme()).WithObjects(q).
+	c := fake.NewClientBuilder().WithScheme(ingWorld(t).Scheme()).
+		WithIndex(&corev1beta1.TenantQuota{}, tenantQuotaIndex, tenantQuotaLabel).WithObjects(q).
 		WithStatusSubresource(&corev1beta1.TenantQuota{}).Build()
 	customers := newFakeCustomers()
 	return c, &TenantQuotaReconciler{Client: c, Customers: customers}, customers,
