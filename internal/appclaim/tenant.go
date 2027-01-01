@@ -74,6 +74,8 @@ type TenantLimits struct {
 	// Default is the limit of a tenant label that Tenants does not name. With no value, such a
 	// tenant has no limit.
 	Default *TenantLimit `json:"default,omitempty"`
+	// App is the limit of an anonymous App for all its requests together.
+	App *TenantLimit `json:"app,omitempty"`
 	// Tenants has the limit of each known tenant label.
 	Tenants map[string]TenantLimit `json:"tenants,omitempty"`
 }
@@ -107,6 +109,9 @@ func ParseTenantLimits(data []byte) (*TenantLimits, error) {
 	if l.Default != nil && !valid(*l.Default) {
 		return nil, errors.New("the default tenant limit is not valid")
 	}
+	if l.App != nil && (!valid(*l.App) || l.App.Rate == 0) {
+		return nil, errors.New("the limit of the App is not valid")
+	}
 	for name, t := range l.Tenants {
 		if name == "" || len(name) > maxLabel || !valid(t) {
 			return nil, errors.New("a tenant limit is not valid")
@@ -124,6 +129,9 @@ type bucket struct {
 // Tenants has the current limits and the token bucket of each tenant. A reload changes the
 // limits with no restart, and it keeps the buckets.
 type Tenants struct {
+	// NeedApp refuses a limits file with no limit of the App.
+	NeedApp bool
+
 	limits  atomic.Pointer[TenantLimits]
 	mu      sync.Mutex
 	buckets map[string]*bucket
@@ -149,6 +157,9 @@ func (t *Tenants) Load(path string) error {
 	limits, err := ParseTenantLimits(data)
 	if err != nil {
 		return err
+	}
+	if t.NeedApp && limits.App == nil {
+		return errors.New("the tenant limits file has no limit of the App")
 	}
 	t.limits.Store(limits)
 	return nil
@@ -178,6 +189,31 @@ func (t *Tenants) Allow(tenant string, now time.Time) (reason string, wait time.
 	if limit.Rate <= 0 {
 		return "", 0
 	}
+	if ok, wait := t.take(limits, tenant, limit, now); !ok {
+		return ReasonTenantRateLimited, wait
+	}
+	return "", 0
+}
+
+// appBucket is the name of the bucket of the App. No tenant can have an empty name.
+const appBucket = ""
+
+// AllowApp examines one request of an anonymous App. With no limit of the App, it refuses each
+// request.
+func (t *Tenants) AllowApp(now time.Time) (ok bool, wait time.Duration) {
+	if t == nil {
+		return false, time.Second
+	}
+	limits := t.limits.Load()
+	if limits == nil || limits.App == nil {
+		return false, time.Second
+	}
+	return t.take(limits, appBucket, *limits.App, now)
+}
+
+// take uses one token of a bucket. If the bucket has none, it gives back the time until the next
+// token.
+func (t *Tenants) take(limits *TenantLimits, tenant string, limit TenantLimit, now time.Time) (bool, time.Duration) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	size := float64(limit.Burst)
@@ -213,10 +249,10 @@ func (t *Tenants) Allow(tenant string, now time.Time) (reason string, wait time.
 	if b.tokens < 1 {
 		// The limit keeps the wait in the range of a duration for a very small rate.
 		seconds := math.Min((1-b.tokens)/limit.Rate, maxTenantWait.Seconds())
-		return ReasonTenantRateLimited, time.Duration(seconds * float64(time.Second))
+		return false, time.Duration(seconds * float64(time.Second))
 	}
 	b.tokens--
-	return "", 0
+	return true, 0
 }
 
 // removeIdle removes each bucket that is full at this time, and each bucket of a tenant with no
@@ -225,7 +261,10 @@ func (t *Tenants) Allow(tenant string, now time.Time) (reason string, wait time.
 func (t *Tenants) removeIdle(limits *TenantLimits, now time.Time) {
 	for name, b := range t.buckets {
 		limit, known := limits.Tenants[name]
-		if !known && limits.Default != nil {
+		switch {
+		case name == appBucket && limits.App != nil:
+			limit = *limits.App
+		case !known && limits.Default != nil:
 			limit = *limits.Default
 		}
 		if limit.Rate <= 0 || b.tokens+now.Sub(b.last).Seconds()*limit.Rate >= float64(limit.Burst) {
