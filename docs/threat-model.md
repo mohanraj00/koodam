@@ -192,6 +192,14 @@ The model file server serves the files of the registry items with a `download` k
 - **Test.** `internal/modelfiles/modelfiles_test.go`: `TestValidManifest`, `TestWrongSignature`, `TestChangedFile`, `TestWrongSize`, `TestRetiredItem`, `TestManifestChecks` and `TestFileRoute`. `cmd/koodam/model_test.go`: `TestModelFetch` and `TestModelFetchRefusals`. `test/chart/model_files_test.go`: `TestModelFilesServer` and `TestModelFilesRefusals`.
 - **Residual risk.** The routes have no caller check. Each client that can connect to the Service can get each manifest and each file that is not retired, and the `namespaces` key limits only the items of a manifest. Put your own access control in front of the Service if a file is not for each caller. A person who can read the Secret can sign a manifest. A client can use a valid manifest until it expires, so a registry change that removes an item has an effect on the clients at most after `modelFiles.manifestValidity`. A key rotation needs a new public key on each client.
 
+## T16. A record keeps the text of a model call
+
+An App can send personal text of its users to a model. A log, a span or a table can keep that text, or an ID of a person.
+
+- **Control.** [records.md](records.md) lists each record on the path of an App model call and the labels that it can have. The chart sets `store_prompts_in_spend_logs` to `false` and refuses the gateway variables that can keep a body.
+- **Test.** `test/e2e/app_test.go`: "keeps no body of a model call in a record, and each label only in the records of the page". `test/utils/records_test.go`: `TestSearchRecords` shows that a planted line with a body makes the search fail. `test/chart/render_test.go`: `TestUpstreamKeysRefuseBadItems` and `TestGatewayKeepsNoBody`.
+- **Residual risk.** The text of a provider error can have a part of the request, and it goes into the gateway log and the spend record of the failed call ([The text of an error](records.md#the-text-of-an-error)). The labels are in the records that the page names, so they must be opaque IDs. The App, the Gateway API implementation and the model provider have their own logs.
+
 ## Out of scope
 
 - The security of LiteLLM, PostgreSQL, Kubernetes and the model providers.

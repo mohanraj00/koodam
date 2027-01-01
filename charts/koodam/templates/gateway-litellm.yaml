@@ -103,6 +103,8 @@ general_settings:
   master_key: os.environ/LITELLM_MASTER_KEY
   database_url: os.environ/DATABASE_URL
   proxy_batch_write_at: {{ $b.litellm.batchWriteSeconds }}
+  # A value in this file has priority over a value in the database (docs/records.md).
+  store_prompts_in_spend_logs: false
   {{- if $protected }}
   # The record of a failed call has the text of the error, so the gateway makes no such record.
   disable_error_logs: true
@@ -284,6 +286,9 @@ spec:
         {{- $envName := required (printf "%s.name is necessary." $item) $e.name }}
         {{- if has $envName (list "LITELLM_MASTER_KEY" "POSTGRES_PASSWORD" "DATABASE_URL" "KOODAM_ZONE" "KOODAM_OUT_OF_ZONE_MODELS" "KOODAM_GUARD_POLICY" "KOODAM_PROTECTED_APPS") }}
         {{- fail (printf "%s.name must not be %s. The chart sets this variable." $item $envName) }}
+        {{- end }}
+        {{- if has $envName (list "STORE_PROMPTS_IN_SPEND_LOGS" "LITELLM_LOG" "DEBUG" "DETAILED_DEBUG" "LITELLM_PRINT_STANDARD_LOGGING_PAYLOAD") }}
+        {{- fail (printf "%s.name must not be %s. With this variable, the gateway can keep the body of a model call." $item $envName) }}
         {{- end }}
         - name: {{ $envName | quote }}
           valueFrom:

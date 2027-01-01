@@ -115,7 +115,7 @@ A real model needs an upstream key, for example `ANTHROPIC_API_KEY` or `OPENAI_A
 
 Do not put a key value in `modelList`. Helm writes `modelList` into a ConfigMap and the release values. Use `os.environ/<NAME>` for each `api_key`.
 
-Each item of `extraEnvFromSecrets` needs `name`, `secretName` and `secretKey`. The chart has no field for a literal value. The `name` must not be `LITELLM_MASTER_KEY`, `POSTGRES_PASSWORD` or `DATABASE_URL`, because the chart sets these variables. If you change a key in the Secret, restart LiteLLM with `kubectl rollout restart deployment/<fullname>-litellm`.
+Each item of `extraEnvFromSecrets` needs `name`, `secretName` and `secretKey`. The chart has no field for a literal value. The `name` must not be `LITELLM_MASTER_KEY`, `POSTGRES_PASSWORD` or `DATABASE_URL`, because the chart sets these variables. It must also not be a variable with which the gateway can keep the body of a model call ([docs/records.md](../../docs/records.md#the-settings-that-can-store-a-body)). If you change a key in the Secret, restart LiteLLM with `kubectl rollout restart deployment/<fullname>-litellm`.
 
 ### Other bundled settings
 

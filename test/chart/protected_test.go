@@ -68,6 +68,11 @@ func TestProtectedRecords(t *testing.T) {
 		!slices.Contains(manager[0].Spec.Template.Spec.Containers[0].Args, flag) {
 		t.Error("the manager does not get the list")
 	}
+	// The manager writes tenant names to its log also with no egress proxy.
+	if noProxy := render(t, "", setApps, list); !slices.Contains(
+		container(t, noProxy, "koodam-controller-manager").Args, flag) {
+		t.Error("with no egress proxy, the manager does not get the list")
+	}
 	if !slices.Contains(container(t, on, proxyName).Args, flag) {
 		t.Error("the egress proxy does not get the list")
 	}
