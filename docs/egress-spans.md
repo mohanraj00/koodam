@@ -133,6 +133,10 @@ The proxy accepts an App identity only if the pod has the 2 labels with values, 
 
 This is only the span part of #183. The full App wiring in production, default-deny ingress and egress for the App pods, the proxy steering of the App pods, and the Nookku correlation are still necessary before the App integration is complete. Koodam has no App controller and no App NetworkPolicy yet.
 
+### Apps with protected records
+
+The operator can select Apps whose egress records have no address, host, pod or user. Such a record has `v` 3 and its own fields ([protected-records.md](protected-records.md#the-egress-span)). `koodam trace` skips it. If the operator selects an App, a call with no identity also gets this record.
+
 ## Version rules
 
 - An added field keeps `v` the same. A reader must ignore a field that it does not know.
