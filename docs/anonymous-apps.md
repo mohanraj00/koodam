@@ -33,7 +33,9 @@ The chart refuses the list with no issuer, and an item with no `app`, no `maxBod
 
 Only the operator can change the list. An App has no field for it, and an AppVersion or a pod template has no effect on it. If an author makes an App with a name that is not in the list, the App has the claim check. A person who can delete and make Apps in the namespace `dev` can make a different App with the name `counts`. Thus put only a namespace in the list whose authors you trust with an open endpoint.
 
-If you add an App, remove it or change its `maxBodyBytes`, the check pods of that App are replaced. During the replacement, the old pods and the new pods serve at the same time. The pods of the App and the other Apps stay.
+If you add an App, remove it or change its `maxBodyBytes`, the check pods of that App are replaced. If you add an App or change its `maxBodyBytes`, the old pods and the new pods serve at the same time during the replacement. The pods of the App and the other Apps stay.
+
+If you remove an App from the list, each old check pod stops before a new check pod starts. Thus the App gets no requests for a short time, and after this time each request needs a claim. If the new pods cannot start, the App stays closed. While an old pod stays, the condition `ClaimCheck` is `False` with the reason `AnonymousPods`.
 
 ## What a request gets
 

@@ -183,7 +183,7 @@ func (c AppClaimCheck) deployment(av *corev1beta1.AppVersion, app *corev1.PodSpe
 	}
 	anonymous, isAnonymous := c.anonymous(av)
 	if isAnonymous {
-		args = append(args, "--anonymous", "--max-body-bytes", strconv.FormatInt(anonymous.MaxBodyBytes, 10))
+		args = append(args, anonymousFlag, "--max-body-bytes", strconv.FormatInt(anonymous.MaxBodyBytes, 10))
 	}
 	for i, p := range ports {
 		args = append(args, "--route", fmt.Sprintf("%d=%d", listen[i].ContainerPort, p.ContainerPort))
@@ -361,6 +361,13 @@ func (r *AppVersionReconciler) prepareCheck(ctx context.Context, av *corev1beta1
 		}
 	case have.Annotations[templateHashAnnotation] != check.Annotations[templateHashAnnotation] ||
 		have.Spec.Replicas == nil || *have.Spec.Replicas != *check.Spec.Replicas:
+		strategy, err := r.checkStrategy(ctx, av, have)
+		if err != nil {
+			return "", err
+		}
+		if have.Spec.Strategy.Type != strategy {
+			have.Spec.Strategy = appsv1.DeploymentStrategy{Type: strategy}
+		}
 		have.Spec.Template, have.Spec.Replicas = check.Spec.Template, check.Spec.Replicas
 		metav1.SetMetaDataAnnotation(&have.ObjectMeta, templateHashAnnotation, check.Annotations[templateHashAnnotation])
 		if err := r.Update(ctx, have); err != nil {
@@ -371,6 +378,45 @@ func (r *AppVersionReconciler) prepareCheck(ctx context.Context, av *corev1beta1
 		return reasonClaimCheckNotReady, nil
 	}
 	return "", nil
+}
+
+// permitsAnonymous tells if a check pod permits requests with no claim.
+func permitsAnonymous(pod *corev1.PodSpec) bool {
+	return slices.ContainsFunc(pod.Containers, func(c corev1.Container) bool { return slices.Contains(c.Args, anonymousFlag) })
+}
+
+// anonymousPods tells if a check pod of the version that permits requests with no claim stays.
+func (r *AppVersionReconciler) anonymousPods(ctx context.Context, av *corev1beta1.AppVersion) (bool, error) {
+	pods := &corev1.PodList{}
+	if err := r.APIReader.List(ctx, pods, client.InNamespace(r.Claim.Namespace),
+		client.MatchingLabels{claimUIDLabel: string(av.UID)}); err != nil {
+		return false, err
+	}
+	return slices.ContainsFunc(pods.Items, func(p corev1.Pod) bool {
+		return permitsAnonymous(&p.Spec) && p.Status.Phase != corev1.PodFailed && p.Status.Phase != corev1.PodSucceeded
+	}), nil
+}
+
+// checkStrategy gives back how the Deployment have of the check changes its pods. If the App is not
+// anonymous now, each anonymous check pod must stop before a new check pod starts. With a rolling
+// update, the old pods would send requests with no claim to the App until the new pods are ready.
+func (r *AppVersionReconciler) checkStrategy(ctx context.Context, av *corev1beta1.AppVersion,
+	have *appsv1.Deployment) (appsv1.DeploymentStrategyType, error) {
+	if _, anonymous := r.Claim.anonymous(av); anonymous {
+		return appsv1.RollingUpdateDeploymentStrategyType, nil
+	}
+	// The Deployment can have the flag with no pod yet.
+	open := permitsAnonymous(&have.Spec.Template.Spec)
+	if !open {
+		var err error
+		if open, err = r.anonymousPods(ctx, av); err != nil {
+			return "", err
+		}
+	}
+	if open {
+		return appsv1.RecreateDeploymentStrategyType, nil
+	}
+	return appsv1.RollingUpdateDeploymentStrategyType, nil
 }
 
 // publishTokenKey writes the public key of the tenant token to the status.
@@ -452,7 +498,8 @@ func claimOldPath(av *corev1beta1.AppVersion) bool {
 }
 
 // claimCondition writes the condition ClaimCheck of a version, or removes it if the check is off.
-// oldPods is true while a pod with the check container of an earlier release stays.
+// oldPods is true while a pod with the check container of an earlier release stays, or an anonymous
+// check pod of an App that is not anonymous now.
 func (r *AppVersionReconciler) claimCondition(ctx context.Context, av *corev1beta1.AppVersion,
 	policy metav1.ConditionStatus, applied bool) (oldPods bool, err error) {
 	if !r.Claim.enabled() {
@@ -467,6 +514,17 @@ func (r *AppVersionReconciler) claimCondition(ctx context.Context, av *corev1bet
 	if cond.Reason == reasonClaimNotApplied && oldPods && claimOldPath(av) {
 		cond.Reason = reasonClaimOldPath
 		cond.Message = "The version serves with the check container of an earlier release until its check pods can serve."
+	}
+	if !anonymous {
+		open, err := r.anonymousPods(ctx, av)
+		if err != nil {
+			return false, err
+		}
+		if open && cond.Status == metav1.ConditionTrue {
+			cond.Status, cond.Reason = metav1.ConditionFalse, reasonClaimAnonymousPods
+			cond.Message = "A check pod that permits requests with no claim stays. The new check pods start after it stops."
+		}
+		oldPods = oldPods || open
 	}
 	meta.SetStatusCondition(&av.Status.Conditions, cond)
 	return oldPods, nil

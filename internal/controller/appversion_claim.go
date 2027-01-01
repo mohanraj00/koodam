@@ -46,6 +46,11 @@ const (
 	// reasonClaimOldPods is the reason of ClaimCheck=False until the last pod with the check
 	// container of an earlier release stops.
 	reasonClaimOldPods = "OldPods"
+	// reasonClaimAnonymousPods is the reason of ClaimCheck=False for an App that is not anonymous
+	// now, until its last anonymous check pod stops.
+	reasonClaimAnonymousPods = "AnonymousPods"
+	// anonymousFlag is the flag of a check pod that permits requests with no claim.
+	anonymousFlag = "--anonymous"
 	// reasonClaimOldPath is the reason of ClaimCheck=False while a version from an earlier release
 	// serves with the check container in its pods.
 	reasonClaimOldPath = "OldPath"
