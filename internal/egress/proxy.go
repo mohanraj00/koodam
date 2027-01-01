@@ -147,6 +147,10 @@ type Span struct {
 	// App and AppVersion are the pod label values of an App pod. They are not a session.
 	App        string `json:"app,omitempty"`
 	AppVersion string `json:"appVersion,omitempty"`
+	// KeySource is caller for a model call with the provider key of a caller. The name of the
+	// provider is the only data about the key.
+	KeySource   string `json:"keySource,omitempty"`
+	KeyProvider string `json:"keyProvider,omitempty"`
 	// Claimed is true if the pod sent a claim header. The span does not hold the value.
 	Claimed bool `json:"claimed,omitempty"`
 	// Zone is the zone of the install. It is not the zone of the host.
@@ -235,6 +239,9 @@ type Proxy struct {
 	// nil, the proxy refuses a model call with the key of an AppVersion from a pod that is not a
 	// pod of that AppVersion. The hash must come from the same source as the key of TenantKey.
 	AppKeyOwner func(keyHash string) (namespace, appVersion string, ok bool)
+	// SealKey seals the provider key of a caller for the relay after the gateway. If it is nil, the
+	// proxy refuses a model call with such a key.
+	SealKey func(ctx context.Context, provider, key string) (string, error)
 	// Zone is the zone of the install. HostZones has the declared zone of egress hosts. The
 	// proxy refuses a host with a declared zone that is not Zone. With no Zone, there is no check.
 	Zone      string
@@ -500,6 +507,10 @@ func (p *Proxy) llm(w http.ResponseWriter, r *http.Request, sp *Span) {
 	if !ok {
 		return
 	}
+	sealed, provider, ok := p.callerKey(w, r, sp)
+	if !ok {
+		return
+	}
 	// The gateway key header passes through. The span has no header.
 	p.reverse(w, r, sp, p.toGateway, func(pr *httputil.ProxyRequest) {
 		root := strings.TrimSuffix(LLMPrefix, "/")
@@ -508,6 +519,7 @@ func (p *Proxy) llm(w http.ResponseWriter, r *http.Request, sp *Span) {
 		pr.SetURL(p.Gateway)
 		// The gateway never gets the token.
 		pr.Out.Header.Del(tenanttoken.Header)
+		setCallerKey(pr.Out.Header, sealed, provider)
 		// A Connection header of the pod can name the customer header, and ReverseProxy removes
 		// such a header before this function. Thus the header of the proxy is set here, after
 		// that removal, and the pod cannot remove it.
