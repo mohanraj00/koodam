@@ -62,6 +62,7 @@ import (
 	"github.com/mohanraj00/koodam/internal/controller"
 	"github.com/mohanraj00/koodam/internal/gateway"
 	runmetrics "github.com/mohanraj00/koodam/internal/metrics"
+	"github.com/mohanraj00/koodam/internal/protect"
 	// +kubebuilder:scaffold:imports
 )
 
@@ -148,6 +149,17 @@ func installScope(zone, namespaces string) ([]string, error) {
 	return splitNamespaces(namespaces)
 }
 
+// protectedAppsOrExit reads the list of --protected-apps. A list that is not valid stops the
+// manager, so a wrong list never gives an App the default records.
+func protectedAppsOrExit(list string) protect.Apps {
+	apps, err := protect.Parse(list)
+	if err != nil {
+		setupLog.Error(err, "The list of --protected-apps is not valid")
+		os.Exit(1)
+	}
+	return apps
+}
+
 // nolint:gocyclo
 // loadModelPolicyOrExit reads the model registry file. With no file, it gives nil, which permits
 // each model. If the file is not readable or not valid, the manager stops.
@@ -228,12 +240,18 @@ func loadTenantDefaults(c controller.AppClaimCheck, rate string, burst int, refu
 // maxTenantRate is the largest default rate and the largest default burst of a tenant.
 const maxTenantRate = 1_000_000
 
+// maxTenantUsageWorkers is the largest count of tenants that the manager reads at one time.
+const maxTenantUsageWorkers = 64
+
 // setupApps adds the App controllers to the manager. It refuses a read interval of the tenant
-// use below 1 second.
+// use below 1 second, and a count of workers out of range.
 func setupApps(mgr ctrl.Manager, versions *controller.AppVersionReconciler,
 	quotas *controller.TenantQuotaReconciler) error {
 	if quotas.Interval < time.Second {
 		return errors.New("the flag --tenant-usage-interval must be 1s or more")
+	}
+	if quotas.Workers < 1 || quotas.Workers > maxTenantUsageWorkers {
+		return fmt.Errorf("the flag --tenant-usage-workers must be from 1 to %d", maxTenantUsageWorkers)
 	}
 	if err := versions.SetupWithManager(mgr); err != nil {
 		return fmt.Errorf("appversion: %w", err)
@@ -481,13 +499,13 @@ func main() {
 	var testKeyRevokeWait time.Duration
 	var keyGrace, tenantUsageInterval time.Duration
 	var egress controller.EgressProxy
-	var egressPodLabels, appIngressNamespaces, appAPIServerEgress, claimJWKSFile, modelRegistryFile string
+	var egressPodLabels, appIngressNamespaces, appAPIServerEgress, claimJWKSFile, modelRegistryFile, protectedList string
 	var egressTotalsPort int
 	var startGuard bool
 	var startGuardNamespaces string
 	var egressTokenFile string
 	var claim controller.AppClaimCheck
-	var jobTTLSeconds, tenantDefaultBurst int
+	var jobTTLSeconds, tenantDefaultBurst, tenantUsageWorkers int
 	var tenantDefaultRate, zone, watchNamespaces string
 	var tenantRefuseUnknown bool
 	var agentIngressEnabled, appsEnabled bool
@@ -556,6 +574,8 @@ func main() {
 			"Each header starts with "+appclaim.ClaimHeaderPrefix+".")
 	flag.StringVar(&claim.Namespace, "app-claim-namespace", "",
 		"The namespace of the check pods of the Apps. Only the operator must have access to it.")
+	flag.StringVar(&protectedList, "protected-apps", "",
+		"The Apps with protected records, as namespace/name, separated by commas. Empty: none.")
 	flag.StringVar(&claimJWKSFile, "app-claim-jwks-file", "",
 		"The file with the JWKS of the issuer. The manager reads it at its start.")
 	flag.StringVar(&modelRegistryFile, "model-registry-file", "",
@@ -599,6 +619,8 @@ func main() {
 		"If set, the claim check refuses a tenant label with no TenantQuota.")
 	flag.DurationVar(&tenantUsageInterval, "tenant-usage-interval", controller.DefaultTenantUsageInterval,
 		"The time between 2 reads of the use of a tenant from the gateway. It is 1s or more.")
+	flag.IntVar(&tenantUsageWorkers, "tenant-usage-workers", controller.DefaultTenantUsageWorkers,
+		"The maximum count of tenants that the manager reads from the gateway at one time. It is from 1 to 64.")
 	flag.BoolVar(&agentIngressEnabled, "agent-ingress-enabled", false,
 		"If set, the controller provisions a new Agent that sets spec.ingressPort. Do not set it before the "+
 			"protected install of the Agent ingress is complete. An Agent with a stored status.keyHash can "+
@@ -607,6 +629,8 @@ func main() {
 	flag.Parse()
 
 	ctrl.SetLogger(zap.New(zap.UseFlagOptions(&opts)))
+
+	protected := protectedAppsOrExit(protectedList)
 
 	// if the enable-http2 flag is false (the default), http/2 should be disabled
 	// due to its vulnerabilities. More specifically, disabling http/2 will
@@ -743,6 +767,7 @@ func main() {
 	}
 	claim.Image = installerImage
 	claim.Zone = zone
+	claim.Protected = protected
 	if claim, err = loadClaim(claim, claimJWKSFile); err == nil {
 		claim, err = loadTenantDefaults(claim, tenantDefaultRate, tenantDefaultBurst, tenantRefuseUnknown)
 	}
@@ -839,7 +864,9 @@ func main() {
 			Claim:             claim,
 			Recorder:          recorder,
 			Namespaces:        watched,
-		}, &controller.TenantQuotaReconciler{Client: mgr.GetClient(), Customers: gw, Interval: tenantUsageInterval})
+		}, &controller.TenantQuotaReconciler{Client: mgr.GetClient(), Customers: &gateway.SharedCustomers{
+			LiteLLM: gw, MaxAge: min(10*time.Second, tenantUsageInterval/3)},
+			Interval: tenantUsageInterval, Workers: tenantUsageWorkers, Protected: protected})
 		if err != nil {
 			setupLog.Error(err, "Failed to create the App controllers")
 			os.Exit(1)

@@ -110,11 +110,13 @@ tenants:
       burst: 10
   refuseUnknown: false
   usageInterval: 30s
+  usageWorkers: 8
 ```
 
 - `tenants.defaultQuota.rateLimit` gives such a tenant a rate limit. Each tenant label has its own token bucket. The gateway has no customer for such a tenant, so it has no quota for each period.
 - `tenants.refuseUnknown: true` refuses such a tenant with the status 403 and the reason `UnknownTenant`. Then `defaultQuota` has no effect.
 - `tenants.usageInterval` is the time between 2 reads of the use from the gateway.
+- `tenants.usageWorkers` is the maximum count of tenants that the controller reads at one time, from 1 to 64. It is the bound of the load that these reads give to the gateway and its database. A larger value does not help if the gateway has no free CPU.
 - `defaultQuota` and `refuseUnknown` need `apps.claimCheck.issuer` and `apps.claimCheck.tenantClaim`. The chart refuses them without these values.
 
 ## The gateway customer
@@ -133,6 +135,7 @@ The quota for each period is in the gateway. The gateway uses the customer ID `<
 - The spend is the count of the gateway for the current period. The request count comes from the successful model calls for the customer ID in the spend log since the start of the period.
 - The gateway stops the count of the spend log at a maximum (`SPEND_LOGS_PAGINATION_COUNT_CAP` in LiteLLM), and then it sets the flag `total_is_capped`. The client gives this flag with the count. A count with the flag is a minimum, not an exact count.
 - Each customer has one managed budget. Its ID starts with `kd-tenant-` and ends with a hash of the customer ID. A customer that already exists keeps its spend when it gets this budget.
+- The controller reads the spend of all customers in one call, `/customer/list`, which is at most 10 seconds old. It counts the requests with one call for each customer. After a write to a customer, or if the list fails, it reads that customer alone.
 - The customer ID is in the URL of 2 read calls to the gateway, so it can appear in the gateway access log. Use an opaque ID for the label and for the namespace ([records.md](records.md#use-opaque-ids)).
 
 ## The controller
@@ -141,11 +144,11 @@ The TenantQuota controller runs with `apps.enabled`. For each `TenantQuota` it d
 
 1. It adds the finalizer `core.koodam.dev/tenantquota-customer`.
 2. It makes the gateway customer for the namespace and tenant label with the limits of the spec. After a change of the spec, it sets the limits again.
-3. Each 30 seconds, it reads the spend and the requests of the current period from the gateway and writes them to the status. The manager flag `--tenant-usage-interval` changes this time. The controller writes the status only if a value changed.
+3. Each 30 seconds, it reads the spend and the requests of the current period from the gateway and writes them to the status. The manager flag `--tenant-usage-interval` changes this time. It reads at most `tenants.usageWorkers` tenants at one time (`--tenant-usage-workers`). The controller writes the status only if a value changed.
 4. It sets the condition `QuotaExceeded`. The status is `True` with the reason `TenantQuotaExceeded` when the requests or the spend are at the limit of the spec or above it. A new period of the gateway sets it back to `False` with the reason `WithinQuota`.
 5. If the gateway stopped the count of the requests at its maximum, and this count is below `spec.requests`, the status is `Unknown` with the reason `RequestCountCapped`. The `requests` of the status are then a minimum. A spend at its limit still gives `True`.
 
-- Each change of `QuotaExceeded` goes to the log of the manager, with the typed reason, the tenant label, the requests and the spend.
+- Each change of `QuotaExceeded` goes to the log of the manager, with the typed reason, the tenant label, the requests and the spend. In the namespace of an App with [protected records](protected-records.md#the-manager-log), the line has no tenant label.
 - The condition `Ready` is `False` with the reason `GatewayError` while a gateway call fails. The message is fixed text. `QuotaExceeded` then keeps its last value.
 - If 2 or more `TenantQuota` objects in one namespace use the same label, only the oldest one has an effect. Each other one has `Ready=False` with the reason `DuplicateTenant` and no use in its status. When the oldest one goes, the next one in the namespace gets the label, and the customer keeps its spend.
 - A `TenantQuota` with the reserved label `koodam-no-tenant` has no effect. The API refuses a new one. For an object that is older than this rule, the controller sets `Ready=False` with the reason `ReservedTenant`. It makes no gateway call for the object, and a delete of the object does not delete the gateway customer. See "The tenant token".
@@ -268,7 +271,7 @@ The record has the customer ID of the tenant, the caller label, the end of the p
 - The gateway examines the limit before a call and adds the cost after it. Calls that run at the same time can thus go above the limit by the cost of these calls.
 - The claim check gets the mark at the same speed as the mark of a tenant. Until then, a request of a caller at its limit gets to the App, and its model calls get the refusal from the gateway.
 - An App can use the token of one caller for a model call of a different caller until the token expires. It cannot use the label of a caller that sent no request in that time.
-- Koodam does not delete a caller label from a database backup, from the audit log or the etcd history of Kubernetes, or from the App ingress spans, which have the caller label of each request. Set the retention of these places to agree with your own rule.
+- Koodam does not delete a caller label from a database backup, from the audit log or the etcd history of Kubernetes, or from the App ingress spans, which have the caller label of each request. Set the retention of these places to agree with your own rule. In the audit policy of Kubernetes, record `TenantQuota` and the ConfigMaps of the check namespace at the level `Metadata`. Then the audit log has no status and no limits file, and thus no caller label.
 
 ## How exact the limits are
 

@@ -39,6 +39,8 @@ The egress proxy writes 1 JSON line to its stdout for each call from an Agent po
 | `user` | string | no | The value of the pod label `koodam.dev/user`, or `unknown`. |
 | `app` | string | no | The value of the pod label `koodam.dev/app`. Only for an App pod. |
 | `appVersion` | string | no | The value of the pod label `koodam.dev/app-version`. Only for an App pod. |
+| `keySource` | string | no | `caller` for a model call with the provider key of a caller ([gateway.md](gateway.md#a-provider-key-of-the-caller)). |
+| `keyProvider` | string | no | The name of the provider of this key. The span has no data of the key. |
 | `claimed` | boolean | no | `true` if the pod sent an `X-Koodam-Run` or `X-Koodam-User` header. The span does not hold the value. |
 | `zone` | string | no | The zone of the install (`zone.name`). It is not the zone of the host. An install with no zone has no such field. |
 | `by` | string | no | Only for `control`. The user that started or released the quarantine: `spec.user` or `spec.release.user` of the Hold. |
@@ -130,6 +132,10 @@ The fields `app` and `appVersion` are the names in the reserved pod labels `kood
 The proxy accepts an App identity only if the pod has the 2 labels with values, and has no `koodam.dev/agent`, `koodam.dev/workspace` or `koodam.dev/run` label. If the pod has only 1 App label, an empty App label, or an App label and an Agent, Workspace or run label, the proxy refuses the call with the reason `identity`. A header cannot give or change an App identity or the user. The proxy watches the App pods only in the named namespaces of `--namespaces`, with 1 watch of all the pods of each namespace. If the list is empty or has only the empty name of all namespaces, the proxy refuses the calls of all App pods. The watches of all namespaces for the Agent and Workspace pods do not give an App identity.
 
 This is only the span part of #183. The full App wiring in production, default-deny ingress and egress for the App pods, the proxy steering of the App pods, and the Nookku correlation are still necessary before the App integration is complete. Koodam has no App controller and no App NetworkPolicy yet.
+
+### Apps with protected records
+
+The operator can select Apps whose egress records have no address, host, pod or user. Such a record has `v` 3 and its own fields ([protected-records.md](protected-records.md#the-egress-span)). `koodam trace` skips it. If the operator selects an App, a call with no identity also gets this record.
 
 ## Version rules
 

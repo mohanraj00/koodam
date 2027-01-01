@@ -233,6 +233,10 @@ func loadReadCoverage(out, namespace string, start time.Time) map[string]any {
 		if err != nil {
 			continue
 		}
+		if u.Path == "/customer/list" {
+			counts[u.Path+" "+strconv.Itoa(status)]++
+			continue
+		}
 		id := u.Query().Get("end_user")
 		if u.Path == "/customer/info" {
 			id = u.Query().Get("end_user_id")
@@ -269,14 +273,14 @@ func TestTenantLoadReadCoverage(t *testing.T) {
 	customer := func(tenant string) string { return "/customer/info?end_user_id=load%2F" + tenant }
 	usage := func(tenant string) string { return "/spend/logs/v2?page=1&end_user=load%2F" + tenant }
 	logs := line(0, customer("branch-0001"), 200) + line(1, usage("branch-0001"), 200) + line(2, usage("branch-0001"), 200) + line(3, customer("branch-0002"), 200) + line(4, usage("branch-0002"), 500)
-	logs += line(6, usage("branch-0002"), 200) + line(7, "/spend/logs/v2?end_user=other%2Fbranch-0003", 200)
+	logs += line(5, "/customer/list", 200) + line(6, usage("branch-0002"), 200) + line(7, "/spend/logs/v2?end_user=other%2Fbranch-0003", 200)
 	logs += strings.Replace(line(8, "/v1/chat/completions", 502), "GET", "POST", 1)
 	got := loadReadCoverage(logs, "load", start)
 	if got["distinct_usage_reads"] != 2 || got["distinct_customer_reads"] != 2 || got["first_to_last_ms"] != int64(5000) || got["start_to_last_ms"] != int64(6000) {
 		t.Fatalf("wrong read coverage: %v", got)
 	}
 	counts := got["http_counts"].(map[string]int)
-	if counts["/spend/logs/v2 500"] != 1 || counts["/spend/logs/v2 200"] != 3 || counts["model 502"] != 1 {
+	if counts["/spend/logs/v2 500"] != 1 || counts["/spend/logs/v2 200"] != 3 || counts["/customer/list 200"] != 1 || counts["model 502"] != 1 {
 		t.Fatalf("wrong HTTP counts: %v", counts)
 	}
 	missing := loadReadCoverage(line(0, customer("branch-0001"), 200)+line(1, usage("branch-0001"), 500), "load", start)
@@ -574,8 +578,9 @@ var _ = Describe("Tenant quota load", Label("tenant-load"), func() {
 			result["gateway"] = coverage
 			if !CurrentSpecReport().Failed() {
 				Expect(coverage["distinct_usage_reads"]).To(Equal(count), "The record must show a usage read of each tenant.")
-				Expect(coverage["distinct_customer_reads"]).To(Equal(count))
 				counts := coverage["http_counts"].(map[string]int)
+				// The controller reads the spend of all tenants in one list. The status check has each tenant.
+				Expect(counts["/customer/list 200"]).To(BeNumerically(">", 0))
 				Expect(counts["model 200"]).To(Equal(2*count-limited), "The gateway must receive the model calls of the accepted requests only.")
 				Expect(coverage["log_lines"]).To(BeNumerically("<", loadLogLimit), "The log reached its retention limit.")
 				Expect(roles).To(HaveLen(loadPods + 3))

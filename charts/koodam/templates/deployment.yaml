@@ -146,6 +146,7 @@ spec:
         - {{ printf "--app-api-server-egress=%s" (mustToJson .) | quote }}
         {{- end }}
         - {{ printf "--tenant-usage-interval=%s" .Values.tenants.usageInterval | quote }}
+        - {{ printf "--tenant-usage-workers=%d" (int .Values.tenants.usageWorkers) | quote }}
         {{- $rate := .Values.tenants.defaultQuota.rateLimit }}
         {{- if or .Values.tenants.refuseUnknown $rate.requestsPerSecond $rate.burst }}
         {{- if not (and $claim .Values.apps.claimCheck.tenantClaim) }}
@@ -165,6 +166,10 @@ spec:
         {{- with .Values.apps.ingressNamespaces }}
         - "--app-ingress-namespaces={{ join "," . }}"
         {{- end }}
+        {{- end }}
+        {{- with include "koodam.protectedApps" . }}
+        # The manager writes tenant names to its log also with no egress proxy.
+        - {{ printf "--protected-apps=%s" . | quote }}
         {{- end }}
         {{- if $claim }}
         {{- with .Values.apps.claimCheck }}

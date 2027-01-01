@@ -35,6 +35,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/mohanraj00/koodam/internal/protect"
 	"github.com/mohanraj00/koodam/internal/tenanttoken"
 )
 
@@ -72,6 +73,8 @@ type Span struct {
 	Tenant     string    `json:"tenant,omitempty"`
 	Zone       string    `json:"zone,omitempty"`
 	DurationMs float64   `json:"durationMs"`
+	// Profile is protect.Profile if the check never puts the caller and the tenant in the span.
+	Profile string `json:"profile,omitempty"`
 }
 
 // SpanWriter writes each span as one JSON line.
@@ -123,12 +126,24 @@ type Check struct {
 	TokenKey ed25519.PrivateKey
 	// TokenLife is the time from the start of a request to the end time of its tenant token.
 	TokenLife time.Duration
+	// Anonymous permits requests with no claim (docs/anonymous-apps.md). The check then reads no
+	// token, and it uses the limit of the App in Tenants and MaxBody.
+	Anonymous bool
+	// MaxBody is the largest request body of an anonymous App in bytes.
+	MaxBody int64
+	// active is the number of open requests to the anonymous App. maxTime and maxActive replace
+	// anonymousTime and anonymousActive in a test.
+	active    atomic.Int64
+	maxTime   time.Duration
+	maxActive int64
 	// Next gets the request after the check. The request has no Authorization header.
 	Next http.Handler
 	// Spans gets one span for each request.
 	Spans *SpanWriter
 	// Metrics observes the HTTP status and claim decision.
 	Metrics *Metrics
+	// Protected keeps the labels of the claim out of each span (docs/protected-records.md).
+	Protected bool
 	// App and Version are the names in each span.
 	App, Version string
 	// Now gives the time. It is time.Now if it is nil.
@@ -152,6 +167,9 @@ func (c *Check) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if methods[r.Method] {
 		span.Method = r.Method
 	}
+	if c.Protected {
+		span.Profile = protect.Profile
+	}
 	// A defer writes the span, because the proxy stops an aborted answer with a panic.
 	var rec *statusWriter
 	completed := false
@@ -167,6 +185,12 @@ func (c *Check) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			c.Spans.Write(span)
 		}
 	}()
+	if c.Anonymous {
+		rec = &statusWriter{ResponseWriter: w, status: http.StatusOK}
+		c.serveAnonymous(rec, r, &span, start)
+		completed = true
+		return
+	}
 	id, err := c.Config.Verify(c.Keys.set.Load(), bearer(r), start)
 	// The app gets the labels and the selected values of the claim only. A caller cannot set
 	// them, and the app does not get the token.
@@ -189,7 +213,9 @@ func (c *Check) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	// The claim is valid, so a zone refusal or a tenant refusal has the labels of the claim in
 	// its span.
-	span.Caller, span.Tenant = id.Caller, id.Tenant
+	if !c.Protected {
+		span.Caller, span.Tenant = id.Caller, id.Tenant
+	}
 	if reason, status, wait := c.refusal(id, start); reason != "" {
 		span.Outcome, span.Status = reason, status
 		if wait > 0 {
@@ -266,8 +292,9 @@ func ValidUpstreamHost(host string) error {
 // Upstream gives back a handler that sends each request to a port of host. In the pod of the
 // app, host is the loopback address. In a separate check pod, it is the Service of the app. The
 // app container gets the host name of the request and the address of the client. The handler
-// writes no proxy error to a log, because an error can have a header value of the request.
-func Upstream(host string, port int) http.Handler {
+// writes no proxy error to a log, because an error can have a header value of the request. With
+// anonymous, the app does not get the address of the client.
+func Upstream(host string, port int, anonymous bool) http.Handler {
 	target := &url.URL{Scheme: "http", Host: net.JoinHostPort(host, strconv.Itoa(port))}
 	// The transport has no proxy: a proxy variable of the environment must not get a request.
 	transport := &http.Transport{
@@ -282,6 +309,9 @@ func Upstream(host string, port int) http.Handler {
 			pr.Out.Host = pr.In.Host
 			pr.Out.Header["X-Forwarded-For"] = pr.In.Header["X-Forwarded-For"]
 			pr.SetXForwarded()
+			if anonymous {
+				pr.Out.Header.Del("X-Forwarded-For")
+			}
 			// A Connection header of the caller can name a header of the check, and the proxy then
 			// removes it. Set these headers again from the request that Check made.
 			for name, values := range pr.In.Header {

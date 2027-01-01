@@ -87,7 +87,8 @@ func TestTenantQuotaNamespace(t *testing.T) {
 		return &q
 	}
 	a, b := quota("team-a", "2"), quota("team-b", "8")
-	c := fake.NewClientBuilder().WithScheme(ingWorld(t).Scheme()).WithObjects(a, b).
+	c := fake.NewClientBuilder().WithScheme(ingWorld(t).Scheme()).
+		WithIndex(&corev1beta1.TenantQuota{}, tenantQuotaIndex, tenantQuotaLabel).WithObjects(a, b).
 		WithStatusSubresource(a).Build()
 	gw := newFakeCustomers()
 	periodEnd := time.Date(2026, 11, 26, 0, 0, 0, 0, time.UTC)
@@ -164,7 +165,7 @@ var _ = Describe("TenantQuota Controller", func() {
 
 	BeforeEach(func() {
 		gw = newFakeCustomers()
-		r = &TenantQuotaReconciler{Client: k8sClient, Customers: gw, Interval: time.Minute}
+		r = &TenantQuotaReconciler{Client: indexedClient{k8sClient}, Customers: gw, Interval: time.Minute}
 		n := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "tq-"}}
 		Expect(k8sClient.Create(ctx, n)).To(Succeed())
 		ns = n.Name
