@@ -1,0 +1,29 @@
+{
+  "version": 1,
+  "app": "catalogue",
+  "period_seconds": 30,
+  "confirm": 2,
+  "probe": {
+    "url": "https://catalogue.example.com/synthetic/lookup",
+    "token_file": "/etc/app-monitor/probe-token",
+    "timeout_seconds": 10,
+    "expected": {"id": "synthetic-1", "title": "Synthetic book"},
+    "dependency_status": 503,
+    "stale_seconds": 90
+  },
+  "metrics": {
+    "namespace": "koodam-system-checks",
+    "app_namespace": "dev",
+    "app": "catalogue",
+    "error_share": 0.05,
+    "window_seconds": 120,
+    "stale_seconds": 90
+  },
+  "batch": {"file": "/var/lib/app-monitor/batch.prom", "stale_seconds": 180},
+  "acknowledge_seconds": 60,
+  "max_attempts": 6,
+  "routes": [
+    {"url": "https://alerts.example.net", "token_file": "/etc/app-monitor/primary-token"},
+    {"url": "https://alerts.example.org", "token_file": "/etc/app-monitor/alternate-token"}
+  ]
+}
