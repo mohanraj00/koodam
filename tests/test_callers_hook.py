@@ -78,7 +78,8 @@ def request(caller="reader-1", customer=CUSTOMER, call="c1"):
         headers["Koodam-Caller"] = caller
     if customer:
         headers["x-litellm-customer-id"] = customer
-    return {"model": "m", "litellm_call_id": call, "proxy_server_request": {"headers": headers},
+    log = types.SimpleNamespace(litellm_call_id=call, model_call_details={"litellm_call_id": call})
+    return {"model": "m", "litellm_call_id": call, "litellm_logging_obj": log, "proxy_server_request": {"headers": headers},
             "metadata": {"headers": dict(headers), "requester": {"headers": dict(headers)}},
             "secret_fields": types.SimpleNamespace(raw_headers=dict(headers))}
 
@@ -86,13 +87,20 @@ def request(caller="reader-1", customer=CUSTOMER, call="c1"):
 class CallerHookTest(unittest.TestCase):
     def setUp(self):
         self.module, self.app = load()
+        # ids has the ID that the hook gave to the last call with each ID of a client.
+        self.ids = {}
 
     def hook(self, **limit):
         return self.module.CallerHook(Store(**limit))
 
     def before(self, hook, data):
+        call = data["litellm_call_id"]
         try:
-            return asyncio.run(hook.async_pre_call_hook(None, None, data, "completion"))
+            out = asyncio.run(hook.async_pre_call_hook(None, None, data, "completion"))
+            log = out["litellm_logging_obj"]
+            self.ids[call] = out["litellm_call_id"]
+            self.assertEqual((log.litellm_call_id, log.model_call_details["litellm_call_id"]), (self.ids[call],) * 2)
+            return out
         except HTTPError as err:
             self.assertNotIn("reader", str(err.detail))
             return err
@@ -100,7 +108,7 @@ class CallerHookTest(unittest.TestCase):
     def after(self, hook, cost, call="c1"):
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
-            asyncio.run(hook.async_log_success_event({"litellm_call_id": call, "response_cost": cost}, None, None, None))
+            asyncio.run(hook.async_log_success_event({"litellm_call_id": self.ids.get(call, call), "response_cost": cost}, None, None, None))
         return out.getvalue()
 
     def refused(self, result, status, reason):
@@ -138,7 +146,7 @@ class CallerHookTest(unittest.TestCase):
     def fail(self, hook, call="c1"):
         event = getattr(hook, "async_log_failure_event", None)
         if event:
-            asyncio.run(event({"litellm_call_id": call}, None, None, None))
+            asyncio.run(event({"litellm_call_id": self.ids[call]}, None, None, None))
 
     def test_a_failed_call_adds_nothing(self):
         hook = self.hook()
@@ -154,14 +162,25 @@ class CallerHookTest(unittest.TestCase):
         self.assertEqual(hook.calls, {})
         self.refused(self.before(hook, request(call="c2")), 429, "CallerQuotaExceeded")
 
-    def test_counts_each_call_with_the_same_id(self):
-        hook = self.hook(requests=3)
-        for _ in range(3):
-            self.before(hook, request())
-        for _ in range(3):
-            self.after(hook, 1)
-        self.assertEqual(hook.calls, {})
-        self.refused(self.before(hook, request()), 429, "CallerQuotaExceeded")
+    def test_counts_each_call_for_its_own_caller_if_the_client_uses_one_id(self):
+        hook, ids = self.hook(), []
+        for caller, customer in (("reader-1", CUSTOMER), ("reader-2", CUSTOMER), ("reader-1", "library/branch-south")):
+            self.before(hook, request(caller, customer))
+            ids.append(self.ids["c1"])
+        # The first call is successful first, and the second call has no success.
+        self.after(hook, 1, ids[0])
+        self.after(hook, 3, ids[2])
+        self.assertEqual({k[:2]: v for k, v in hook.store.uses.items()}, {
+            (CUSTOMER, "reader-1"): {"requests": 1, "spend": 1},
+            ("library/branch-south", "reader-1"): {"requests": 1, "spend": 3}})
+        self.assertEqual(list(hook.calls), [ids[1]])
+
+    def test_a_call_with_no_logging_object_gets_an_id(self):
+        hook, data = self.hook(), request()
+        del data["litellm_logging_obj"]
+        asyncio.run(hook.async_pre_call_hook(None, None, data, "completion"))
+        self.assertEqual(list(hook.calls), [data["litellm_call_id"]])
+        self.assertNotEqual(data["litellm_call_id"], "c1")
 
     def test_a_database_error_stops_the_call_and_shows_no_caller(self):
         hook = self.hook()
@@ -179,14 +198,7 @@ class CallerHookTest(unittest.TestCase):
         self.before(hook, request(call="old"))
         with mock.patch.object(self.module.time, "monotonic", return_value=self.module.time.monotonic() + 3601):
             self.before(hook, request(call="new"))
-        self.assertEqual(list(hook.calls), ["new"])
-
-    def test_old_calls_with_an_id_in_use_go_after_a_time(self):
-        hook, start = self.hook(), self.module.time.monotonic()
-        for after, call in ((0, "same"), (1, "other"), (3000, "same"), (3602, "same")):
-            with mock.patch.object(self.module.time, "monotonic", return_value=start + after):
-                self.before(hook, request(call=call))
-        self.assertEqual({c: len(v) for c, v in hook.calls.items()}, {"same": 2})
+        self.assertEqual(list(hook.calls), [self.ids["new"]])
 
     def test_the_end_of_a_period_is_a_full_hour_or_midnight(self):
         now = datetime(2026, 12, 31, 23, 59, 59, tzinfo=timezone.utc)

@@ -19,7 +19,7 @@ docs/tenants.md has the rules. The records of LiteLLM must not get the caller la
 """
 import asyncio
 import time
-from collections import deque
+import uuid
 from datetime import datetime, timedelta, timezone
 
 from fastapi import Depends, HTTPException, Request
@@ -73,6 +73,15 @@ def remove(item, depth=0):
         if depth < 4:
             for value in item.values():
                 remove(value, depth + 1)
+
+
+def new_call_id(data):
+    """Give the call a new ID. A client can set the ID, and then two callers can have the same one."""
+    call = data["litellm_call_id"] = str(uuid.uuid4())
+    log = data.get("litellm_logging_obj")
+    if log is not None:
+        log.litellm_call_id = log.model_call_details["litellm_call_id"] = call
+    return call
 
 
 def at_limit(limit, use):
@@ -135,8 +144,8 @@ class CallerHook(CustomLogger):
     def __init__(self, store=None):
         super().__init__()
         self.store = store or Store()
-        # calls has the calls with no result for each call ID: the customer, the caller and the start time.
-        # A client can use one ID for many calls. The ID with the oldest last call is first.
+        # calls has the customer, the caller and the start time of each call that has no result yet. The
+        # oldest call is first.
         self.calls = {}
 
     async def async_pre_call_hook(self, user_api_key_dict, cache, data, call_type):
@@ -165,32 +174,16 @@ class CallerHook(CustomLogger):
             refuse(403, "CallerMissing", "the model call has no caller.")
         if full:
             refuse(429, "CallerQuotaExceeded", "the caller is at a limit of the current period.")
-        self.start(data.get("litellm_call_id"), customer, callers[0])
-        return data
-
-    def start(self, call, customer, caller):
         now = time.monotonic()
-        while self.calls and now - self.calls[old := next(iter(self.calls))][-1][2] > LOST:
+        while self.calls and now - self.calls[old := next(iter(self.calls))][2] > LOST:
             del self.calls[old]
-        same = self.calls.pop(call, None) or deque()
-        while same and now - same[0][2] > LOST:
-            same.popleft()
-        same.append((customer, caller, now))
-        self.calls[call] = same
-
-    def finish(self, call):
-        same = self.calls.get(call)
-        if not same:
-            return None
-        last = same.pop()
-        if not same:
-            del self.calls[call]
-        return last
+        self.calls[new_call_id(data)] = (customer, callers[0], now)
+        return data
 
     async def async_log_success_event(self, kwargs, response_obj, start_time, end_time):
         # There is no failure event here. LiteLLM sends one for each attempt, and a retry with the same
         # ID can be successful. A call that failed goes after the time LOST.
-        call = self.finish(kwargs.get("litellm_call_id"))
+        call = self.calls.pop(kwargs.get("litellm_call_id"), None)
         if not call:
             return
         try:
