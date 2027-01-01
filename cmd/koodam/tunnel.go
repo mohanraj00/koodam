@@ -166,11 +166,12 @@ func forward(ctx context.Context, c httpstream.Connection, in io.Reader, out io.
 	}()
 	go func() {
 		_, err := io.Copy(data, in)
-		// Tell the remote side that no more data comes.
-		_ = data.Close()
+		// Send the error before the close, because the close can end the remote side.
 		if err != nil {
 			localErr <- err
 		}
+		// Tell the remote side that no more data comes.
+		_ = data.Close()
 	}()
 
 	var copyErr error
@@ -182,6 +183,13 @@ func forward(ctx context.Context, c httpstream.Connection, in io.Reader, out io.
 	case <-c.CloseChan():
 	case <-ctx.Done():
 		return ctx.Err()
+	}
+	// The remote side can end because stdin failed. Then the stdin error is the cause.
+	if copyErr == nil {
+		select {
+		case copyErr = <-localErr:
+		default:
+		}
 	}
 	// Reset the data stream before the read of the error stream. Unsent data can block it.
 	_ = data.Reset()
