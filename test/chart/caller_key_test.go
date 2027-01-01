@@ -61,7 +61,8 @@ func TestCallerKeyValues(t *testing.T) {
 		t.Fatal("the gateway has no entry for the key of a caller")
 	}
 	entry, _, _ = strings.Cut(entry, "litellm_settings:")
-	for _, s := range []string{"model_name: caller/assistant", "model: openai/real-model", "num_retries: 0",
+	for _, s := range []string{"model_name: caller/assistant", "id: caller/assistant",
+		"model: openai/real-model", "num_retries: 0",
 		"input_cost_per_token: 0", "output_cost_per_token: 0",
 		"koodam-key-relay.koodam-system.svc:8080/providers/main"} {
 		if !strings.Contains(entry, s) {
@@ -128,7 +129,10 @@ func TestCallerKeyValueErrors(t *testing.T) {
 		"no provider": {"provider: main",
 			"provider: other",
 			"is not in gateway.bundled.callerKeys.providers"},
-		"no model":      {"{model: assistant,", "{model: other,", "must be the name of one item"},
+		"no model": {"{model: assistant,", "{model: other,", "must be the name of one item"},
+		"reserved model": {"      modelList:\n",
+			"      modelList:\n      - {model_name: caller/other, litellm_params: {model: openai/x}}\n",
+			"must not have the model_name caller/other"},
 		"provider name": {"name: main", `name: "a/b"`, "name is not correct"},
 		"route 2 times": {"routes: [",
 			"routes: [{model: assistant, provider: main}, ",

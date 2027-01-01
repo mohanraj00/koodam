@@ -58,18 +58,37 @@ class CallerKeyHookTest(unittest.TestCase):
 
     def test_sends_the_call_to_the_relay(self):
         data = request(api_key="k", api_base="https://elsewhere.example", base_url="x", fallbacks=["chat"],
+                       context_window_fallbacks=[{"chat": ["chat"]}], content_policy_fallbacks=[],
+                       router_settings_override={"fallbacks": ["chat"]},
                        extra_headers={"authorization": "x"})
         got = call(load(self.ENV), data)
         self.assertEqual(got["model"], "caller/chat")
         self.assertEqual(got.pop("extra_headers"), {"koodam-sealed-key": "sealed-value"})
-        for name in ("api_key", "api_base", "base_url", "fallbacks"):
+        for name in ("api_key", "api_base", "base_url", "fallbacks", "context_window_fallbacks",
+                     "content_policy_fallbacks", "router_settings_override"):
             self.assertNotIn(name, got)
         self.assertNotIn("sealed-value", repr(got))
 
     def test_changes_no_call_without_a_caller_key(self):
-        data = request(sealed=None, provider=None, api_base="x")
+        data = request(sealed=None, provider=None, api_base="x", fallbacks=["other", {"model": "chat"}])
         before = repr(data)
         self.assertEqual(repr(call(load(self.ENV), data)), before)
+
+    def test_refuses_a_call_that_names_a_caller_entry(self):
+        deep = ["chat"]
+        for _ in range(40):
+            deep = [deep]
+        for body in ({"model": "caller/chat"}, {"model": "chat, caller/chat"}, {"model": ["chat", "caller/chat"]},
+                     {"fallbacks": ["caller/chat"]}, {"fallbacks": [{"model": "caller/chat"}]},
+                     {"context_window_fallbacks": [{"chat": ["caller/chat"]}]},
+                     {"content_policy_fallbacks": [{"caller/chat": ["chat"]}]},
+                     {"router_settings_override": {"fallbacks": [{"chat": ["caller/chat"]}]}}, {"fallbacks": deep}):
+            for key in ({}, {"sealed": None, "provider": None}):
+                with self.subTest(body=body, key=key):
+                    err = call(load(self.ENV), request(**key, **body))
+                    self.assertIsInstance(err, HTTPError)
+                    self.assertEqual(err.status_code, 403)
+                    self.assertTrue(err.detail["error"].startswith("CallerKeyNotAllowed: "))
 
     def test_refusals(self):
         for reason, data in (

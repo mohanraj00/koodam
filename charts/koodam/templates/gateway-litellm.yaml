@@ -57,7 +57,8 @@ install with no zone makes no zone check, so each item is in its route list.
 {{- end -}}
 {{- /*
 koodam.callerKeys examines gateway.bundled.callerKeys. It gives back a JSON object. "items" has the
-model entry caller/<model> of each route: the address of the relay, a cost of 0 and no key. "routes"
+model entry caller/<model> of each route: the address of the relay, a cost of 0 and no key. The id
+of the entry has the same prefix, because a request can name an entry by its id. "routes"
 has the provider name of each model. "ports" has the ports of the providers.
 */ -}}
 {{- define "koodam.callerKeys" -}}
@@ -90,6 +91,11 @@ has the provider name of each model. "ports" has the ports of the providers.
 {{- $_ := set $providers $p.name $p -}}
 {{- end -}}
 {{- $all := (include "koodam.litellmRoutes" . | fromJson).in -}}
+{{- range $all -}}
+{{- if hasPrefix "caller/" (toString .model_name) -}}
+{{- fail (printf "gateway.bundled.litellm.modelList must not have the model_name %s. The prefix caller/ is for gateway.bundled.callerKeys." .model_name) -}}
+{{- end -}}
+{{- end -}}
 {{- range $i, $r := $c.routes -}}
 {{- $at := printf "gateway.bundled.callerKeys.routes[%d]" $i -}}
 {{- if not (hasKey $providers (toString $r.provider)) -}}
@@ -111,7 +117,7 @@ has the provider name of each model. "ports" has the ports of the providers.
 {{- fail (printf "%s.model must have a litellm_params.model that starts with %s/." $at $p.api) -}}
 {{- end -}}
 {{- $params := dict "model" $model "api_key" "not-used" "num_retries" 0 "input_cost_per_token" 0 "output_cost_per_token" 0 "api_base" (printf "http://%s-key-relay.%s.svc:8080/providers/%s" (include "koodam.fullname" $) $.Release.Namespace $p.name) -}}
-{{- $items = append $items (dict "model_name" (printf "caller/%s" $r.model) "litellm_params" $params) -}}
+{{- $items = append $items (dict "model_name" (printf "caller/%s" $r.model) "litellm_params" $params "model_info" (dict "id" (printf "caller/%s" $r.model))) -}}
 {{- $_ := set $routes $r.model $p.name -}}
 {{- end -}}
 {{- end -}}

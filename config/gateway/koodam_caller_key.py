@@ -26,6 +26,8 @@ from litellm.integrations.custom_logger import CustomLogger
 SEALED = "koodam-sealed-key"
 PROVIDER = "koodam-key-provider"
 ENTRY = "caller/"
+# The fields of a request that can name a different model for a second try.
+FALLBACKS = ("fallbacks", "context_window_fallbacks", "content_policy_fallbacks", "router_settings_override")
 
 
 def load_routes(text):
@@ -47,6 +49,18 @@ def header(headers, name):
     return [v for k, v in headers.items() if isinstance(k, str) and k.lower() == name]
 
 
+def names_entry(value, depth=0):
+    """Tell if a model field names a model entry for caller keys. Too many levels count as yes."""
+    if isinstance(value, str):
+        # The gateway also accepts a list of models with commas.
+        return any(name.strip().startswith(ENTRY) for name in value.split(","))
+    if depth > 16:
+        return True
+    if isinstance(value, dict):
+        value = [*value.keys(), *value.values()]
+    return isinstance(value, (list, tuple)) and any(names_entry(v, depth + 1) for v in value)
+
+
 def remove(item, depth=0):
     """Remove the sealed key from each copy of the headers in the request data."""
     if isinstance(item, dict):
@@ -63,6 +77,10 @@ class CallerKeyHook(CustomLogger):
     async def async_pre_call_hook(self, user_api_key_dict, cache, data, call_type):
         if not isinstance(data, dict):
             return data
+        # Only this hook selects an entry for caller keys. A client must not name one, because a call
+        # with no sealed key keeps the other fields of the body.
+        if any(names_entry(data.get(name)) for name in ("model", *FALLBACKS)):
+            refuse("CallerKeyNotAllowed")
         headers = (data.get("proxy_server_request") or {}).get("headers") or {}
         sealed, provider = header(headers, SEALED), header(headers, PROVIDER)
         if not sealed and not provider:
@@ -80,7 +98,7 @@ class CallerKeyHook(CustomLogger):
         data["model"] = ENTRY + model
         # The client can send these fields in the body. They must not select a different address,
         # a different key or a different model.
-        for name in ("api_key", "api_base", "base_url", "fallbacks", "extra_headers"):
+        for name in ("api_key", "api_base", "base_url", "extra_headers", *FALLBACKS):
             data.pop(name, None)
         data["extra_headers"] = {SEALED: sealed[0]}
         return data
