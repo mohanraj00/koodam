@@ -24,7 +24,10 @@ A change of the list has these effects:
 - The manager, the egress proxy and the bundled gateway start again. A model call fails while the gateway starts.
 - The check pods of each App that you add or remove are replaced. The pods of the App stay.
 - The database pod of the gateway does not change.
-- The logs from before the change keep their lines. Delete them in your log store if it is necessary.
+- Kubernetes replaces the pods one after the other. Until the last old pod of the manager, of the egress proxy and of the check stops, an old pod can write the default record, with the identifying fields.
+- The logs from before the end of the change keep their lines.
+
+Thus the change has no effect on a record of an old pod. To have no default record of an App, add the App to the list before you create it, and wait until the new pods of the manager and of the egress proxy are ready and the old pods are gone. For an App that runs already, wait until the old pods are gone, then delete the older lines in your log store if it is necessary.
 
 If you install with no chart, set `--protected-apps=dev/shop` on the manager and on the egress proxy. Then the sections about the bundled gateway do not apply.
 
