@@ -64,6 +64,13 @@ type AppTenantLimits struct {
 // only with a tenant claim.
 func (c AppClaimCheck) tenantsEnabled() bool { return c.enabled() && c.TenantClaim != "" }
 
+// limitsEnabled tells if the check of a version reads a limits file. An anonymous App has its own
+// limit in the file, also with no tenant claim.
+func (c AppClaimCheck) limitsEnabled(av *corev1beta1.AppVersion) bool {
+	_, anonymous := c.anonymous(av)
+	return c.tenantsEnabled() || (c.enabled() && anonymous)
+}
+
 // podLimit gives back the limit of one pod: the rate and the burst divided by the replicas. Thus
 // the pods of an App permit the rate of the tenant together. The burst of a pod is 1 or more,
 // so the sum of the bursts can be more than the burst of the tenant.
@@ -184,6 +191,15 @@ func (c AppClaimCheck) limits(av *corev1beta1.AppVersion, replicas int32,
 	if c.Tenants.DefaultRate > 0 {
 		out.Default = new(podLimit(c.Tenants.DefaultRate, c.Tenants.DefaultBurst, replicas))
 	}
+	// The limits of the tenants stay in the file: an old pod with the claim check reads it until the
+	// new pods are ready.
+	if a, ok := c.anonymous(av); ok {
+		burst := int32(0)
+		if a.Burst != nil {
+			burst = *a.Burst
+		}
+		out.App = new(podLimit(a.RequestsPerSecond, burst, replicas))
+	}
 	owners := tenantOwners(quotas)
 	for i := range quotas {
 		q := &quotas[i]
@@ -214,7 +230,7 @@ func (c AppClaimCheck) limits(av *corev1beta1.AppVersion, replicas int32,
 // reference deletes a ConfigMap that a different controller makes after that.
 func applyTenantLimits(ctx context.Context, c client.Client, reader client.Reader, claim AppClaimCheck,
 	av *corev1beta1.AppVersion, create bool) error {
-	if !claim.tenantsEnabled() {
+	if !claim.limitsEnabled(av) {
 		return nil
 	}
 	list := &corev1beta1.TenantQuotaList{}

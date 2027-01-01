@@ -223,7 +223,7 @@ Then each AppVersion gets a claim check in its own pods, in front of the pods of
 
 `jwks` has the public keys of the issuer. A change of `jwks` starts the manager again, and then each AppVersion gets new check pods. The pods of the App stay. A JWKS URL is not in this step.
 
-The check protects a version only if the version has its NetworkPolicy. The policy permits ingress from the check pods of the version only. Thus the claim check needs `egressProxy.enabled`: the chart refuses an issuer with no egress proxy, and the manager does not start with the claim flags and no egress proxy flags. The condition `ClaimCheck` of the AppVersion shows the state: `True` with the reason `Enforced`, `False` with the reason `NoNetworkPolicy` if the policy does not exist, `False` with the reason `NotApplied` if the objects of the version stay from an earlier template, `False` with the reason `OldPath` while a version from a release with the check in the App pod serves on its old path, or `False` with the reason `OldPods` while a pod from such a release stays.
+The check protects a version only if the version has its NetworkPolicy. The policy permits ingress from the check pods of the version only. Thus the claim check needs `egressProxy.enabled`: the chart refuses an issuer with no egress proxy, and the manager does not start with the claim flags and no egress proxy flags. The condition `ClaimCheck` of the AppVersion shows the state: `True` with the reason `Enforced`, `False` with the reason `NoNetworkPolicy` if the policy does not exist, `False` with the reason `Anonymous` for an [anonymous App](#an-app-with-no-claim-check), `False` with the reason `NotApplied` if the objects of the version stay from an earlier template, `False` with the reason `OldPath` while a version from a release with the check in the App pod serves on its old path, or `False` with the reason `OldPods` while a pod from such a release stays.
 
 The check in its own pods adds a network hop between the check and the App. The kind test `measures the same check in the pod of the app and in its own pod` in `test/e2e/claim_hop_test.go` compares the two locations. It sends 5 rounds of 1000 requests to each check, with one connection. These are the medians of the 5 rounds on commit `9a79a23` ([results](results/app-claim-check-hop.json)):
 
@@ -240,6 +240,10 @@ The JWKS has public keys only. The manager refuses a JWKS with private or symmet
 The kubelet sends the probes of the `app` container directly to that container, with no claim.
 
 With `apps.claimCheck.zoneClaim`, the check also refuses a caller of a different zone with the status 403 and the reason `ZoneMismatch`. [zones.md](zones.md) has the rules.
+
+### An App with no claim check
+
+The operator can permit requests with no claim for a selected App, with `apps.anonymous`. The App keeps its check pods, which limit the size and the rate of the requests and remove the address of the sender. An App author cannot turn off the check. See [anonymous-apps.md](anonymous-apps.md).
 
 ### Selected claims
 

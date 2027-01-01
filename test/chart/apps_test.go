@@ -34,6 +34,8 @@ import (
 const (
 	setApps        = "apps.enabled=true"
 	setTenantClaim = "apps.claimCheck.tenantClaim=tenant"
+	setClaimIssuer = "apps.claimCheck.issuer=https://issuer.example.com"
+	setClaimAud    = "apps.claimCheck.audience=shop"
 	trueValue      = "true"
 )
 
@@ -197,8 +199,8 @@ func TestAppsWithEgressProxy(t *testing.T) {
 // and the JWKS file, and a new JWKS starts the manager again.
 func TestAppClaimCheck(t *testing.T) {
 	const flag, jwks = "--app-claim-issuer", `{"keys":[{"kty":"EC"}]}`
-	set := []string{setApps, "apps.claimCheck.issuer=https://issuer.example.com",
-		"apps.claimCheck.audience=shop", setTenantClaim}
+	set := []string{setApps, setClaimIssuer,
+		setClaimAud, setTenantClaim}
 	// The claim check needs the egress proxy.
 	const proxy = "egressProxy: {enabled: true, clusterIP: 10.96.0.50, networkPolicy: {enabled: false}}\n" +
 		"workspace: {networkPolicy: {namespaces: [shop]}}\n"
@@ -254,7 +256,7 @@ func TestAppTenantToken(t *testing.T) {
 	const values = "egressProxy: {enabled: true, clusterIP: 10.96.0.50, networkPolicy: {enabled: false}}\n" +
 		"workspace: {networkPolicy: {namespaces: [shop, bank]}}\n" +
 		"apps:\n  claimCheck:\n    jwks: '{\"keys\":[{\"kty\":\"EC\"}]}'\n"
-	base := []string{setApps, "apps.claimCheck.issuer=https://issuer.example.com", "apps.claimCheck.audience=shop"}
+	base := []string{setApps, setClaimIssuer, setClaimAud}
 	for name, c := range map[string]struct {
 		set []string
 		on  bool
@@ -296,7 +298,7 @@ func TestAppTenantToken(t *testing.T) {
 	}
 	// With no Apps, the proxy has no tenant token flag and no AppVersion rule.
 	out := render(t, proxyValues, "workspace.networkPolicy.namespaces={dev-a}", setTenantClaim,
-		"apps.claimCheck.issuer=https://issuer.example.com")
+		setClaimIssuer)
 	if strings.Contains(out, "--tenant-tokens") {
 		t.Error("the install with no Apps has the tenant token of the proxy")
 	}
