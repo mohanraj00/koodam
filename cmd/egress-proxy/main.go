@@ -46,6 +46,7 @@ import (
 	"k8s.io/client-go/rest"
 	ctrl "sigs.k8s.io/controller-runtime"
 
+	"github.com/mohanraj00/koodam/internal/callerkey"
 	"github.com/mohanraj00/koodam/internal/egress"
 	"github.com/mohanraj00/koodam/internal/protect"
 )
@@ -114,6 +115,25 @@ func checkLimits(replicas, perNamespace int, maxLife time.Duration) error {
 	return nil
 }
 
+// setGateway sets the gateway, and the relay for the provider key of a caller. Each can be empty.
+func setGateway(p *egress.Proxy, gateway, relay string) error {
+	if gateway != "" {
+		u, err := parseGateway(gateway)
+		if err != nil {
+			return err
+		}
+		p.Gateway = u
+	}
+	if relay != "" {
+		u, err := parseGateway(relay)
+		if err != nil {
+			return fmt.Errorf("--caller-key-relay: %w", err)
+		}
+		p.SealKey = callerkey.NewSource(u.String()).Seal
+	}
+	return nil
+}
+
 // newSink gives back the sink of the spans and the error log of the HTTP servers. The server writes
 // the address of a pod in some errors, so with a protected App, the error log writes nothing. With
 // no protected App, it is nil, which is the default log.
@@ -155,6 +175,8 @@ func run() error {
 			"model call of a different pod the reserved customer. Refuse the gateway key of an "+
 			"AppVersion from a pod of a different owner. The proxy then reads the AppVersions of the "+
 			"named namespaces")
+	keyRelay := flag.String("caller-key-relay", "",
+		"the URL of the relay for the provider key of a caller. Empty: the proxy refuses a call with such a key")
 	idle := flag.Duration("idle-timeout", egress.DefaultIdle,
 		"the time limit with no bytes on a tunnel, a request body or a response")
 	maxLife := flag.Duration("max-life", egress.DefaultMaxLife,
@@ -207,12 +229,8 @@ func run() error {
 	if err := setZone(p, *zone, *hostZones); err != nil {
 		return err
 	}
-	if *gateway != "" {
-		u, err := parseGateway(*gateway)
-		if err != nil {
-			return err
-		}
-		p.Gateway = u
+	if err := setGateway(p, *gateway, *keyRelay); err != nil {
+		return err
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
