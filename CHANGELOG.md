@@ -15,6 +15,7 @@ This file records the changes for each Koodam version. The newest version is fir
 ### Gateway
 
 - The page [docs/records.md](docs/records.md) lists each record on the path of an App model call, and says if it can have the caller, the tenant or the namespace. No record has the body of a model call that succeeds. The page also names the records that can have the text of a provider error. A kind test makes a model call with markers and searches each record. The chart sets `store_prompts_in_spend_logs` to `false` and refuses the gateway variables that can keep a body ([#669](https://github.com/mohanraj00/koodam/issues/669)).
+- An App can send the provider key of its caller with one model call. `gateway.bundled.callerKeys` sets the providers and the model routes. The egress proxy seals the key, so the gateway and its database do not get it. Without this setting, the egress proxy refuses a model call with the header `Koodam-Provider-Key` ([docs/gateway.md](docs/gateway.md#a-provider-key-of-the-caller)).
 
 ### CLI
 

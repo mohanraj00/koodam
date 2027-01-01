@@ -169,7 +169,17 @@ var _ = BeforeSuite(func() {
 	By("installing the chart with the bundled gateway")
 	installChart()
 
+	forwardGateway()
+})
+
+// forwardGateway forwards gatewayURL to the bundled gateway. Use it again after a chart change that
+// starts the gateway pod again, because a port-forward stays on its first pod.
+func forwardGateway() {
 	By("forwarding a local port to the bundled gateway")
+	if portForward != nil && portForward.Process != nil {
+		_ = portForward.Process.Kill()
+		_ = portForward.Wait()
+	}
 	portForward = forward(release+"-litellm", gatewayPort+":4000")
 	Eventually(func() int {
 		resp, err := httpClient.Get(gatewayURL + "/health/readiness")
@@ -179,7 +189,7 @@ var _ = BeforeSuite(func() {
 		_ = resp.Body.Close()
 		return resp.StatusCode
 	}, 2*time.Minute, time.Second).Should(Equal(http.StatusOK))
-})
+}
 
 // useExternalCluster stops the suite if the current kube context is not E2E_CONTEXT, or if the
 // label filter is not "cloud". It makes no change to the cluster. Then it pulls the release chart
