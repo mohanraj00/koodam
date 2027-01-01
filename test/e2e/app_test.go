@@ -68,7 +68,9 @@ const resultsEnv = "KOODAM_E2E_RESULTS"
 // header of the model call have the label of a different tenant, in each field from which the
 // gateway can read a customer. With the query "token", the call has the tenant token of the
 // request. With the header Koodam-Test-Input, that text is the input of the model call, and the app
-// answers with the text of the model. For the path /claims, it answers with each request header that has "claim" in its name.
+// answers with the text of the model. For the path /claims, it answers with each request header that has
+// "claim" in its name.
+// The path /lookup is the synthetic operation of examples/app-monitor, and /lookup-wrong has a wrong result.
 // The app also listens on 15080, the port of the claim check in its own pod, and it writes
 // the path of each request with the text "marker" to its log, with the port.
 const appServer = `
@@ -81,7 +83,10 @@ class H(http.server.BaseHTTPRequestHandler):
             body = self.model().encode()
         if self.path.startswith("/claims"):
             body = json.dumps({k: v for k, v in self.headers.items() if "claim" in k.lower()}).encode()
-        status = {"/missing": 404, "/failed": 500}.get(self.path, 200)
+        if self.path.startswith("/lookup"):
+            wrong = self.path == "/lookup-wrong"
+            body = json.dumps({"id": "synthetic-1", "title": "" if wrong else "Synthetic book"}).encode()
+        status = {"/missing": 404, "/failed": 500, "/unavailable": 503}.get(self.path, 200)
         self.send_response(status)
         self.send_header("Koodam-Test-Version", os.environ["KOODAM_APP_VERSION"])
         self.send_header("Content-Length", str(len(body)))
@@ -479,6 +484,19 @@ var _ = Describe("Thin App", Ordered, Label("app"), func() {
 
 		By("checking the sample for credentials and writing it")
 		Expect(utils.WriteSamples(dir, map[string][]byte{utils.AppSpanSample: lines}, token, masterKey)).To(Succeed())
+	})
+
+	// The cases that only the processes of the monitor control are in tests/test_app_monitor.py.
+	It("gives an alert for each planted failure from the example monitor", func() {
+		checks, _ := expectClaimCheck(systemNS, appNS, v1)
+		file := filepath.Join(GinkgoT().TempDir(), "token")
+		Expect(os.WriteFile(file, []byte(token), 0o600)).To(Succeed())
+		trial := exec.Command("python3", "-B", "test/e2e/testdata/app_monitor_trial.py",
+			"--url", localURL, "--token-file", file, "--namespace", checks, "--app-namespace", appNS,
+			"--app", appName, "--period", "5",
+			"--cases", "healthy,http_500_after_claim,wrong_result,dependency_unavailable,stale_metrics")
+		out, err := utils.Run(trial)
+		Expect(err).NotTo(HaveOccurred(), out)
 	})
 
 	// A container of the App can listen on the port of the claim check. While the check is down, no
