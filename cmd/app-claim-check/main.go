@@ -84,6 +84,9 @@ func main() {
 	host := flag.String("upstream-host", "127.0.0.1", "The IP address or the host name of the app, with no port.")
 	protected := flag.Bool("protected-records", false,
 		"Write no caller and no tenant in a span, and no address in a server error.")
+	anonymous := flag.Bool("anonymous", false,
+		"Permit requests with no claim. It needs --tenants-file with the limit of the App, and --max-body-bytes.")
+	maxBody := flag.Int64("max-body-bytes", 0, "The largest request body with --anonymous.")
 	flag.Var(&pairs, "route", "A listen=upstream port pair. Use the flag one time for each port.")
 	flag.Parse()
 
@@ -93,11 +96,15 @@ func main() {
 		fmt.Fprintln(os.Stderr, "The configuration is not valid:", err)
 		os.Exit(2)
 	}
+	if *anonymous && (*limitsFile == "" || *maxBody < 1) {
+		fmt.Fprintln(os.Stderr, "The flag --anonymous needs --tenants-file and --max-body-bytes of 1 or more.")
+		os.Exit(2)
+	}
 	// The check starts only with valid limits. Thus a pod never serves a tenant with no limit
 	// because of a bad file.
 	var tenants *appclaim.Tenants
 	if *limitsFile != "" {
-		tenants = &appclaim.Tenants{}
+		tenants = &appclaim.Tenants{NeedApp: *anonymous}
 		if err := tenants.Load(*limitsFile); err != nil || *limitsReload <= 0 {
 			fmt.Fprintln(os.Stderr, "The tenant limits are not valid:", err)
 			os.Exit(2)
@@ -145,11 +152,12 @@ func main() {
 	for _, p := range pairs {
 		srv := &http.Server{
 			Addr: ":" + strconv.Itoa(p[0]), ReadHeaderTimeout: 10 * time.Second, MaxHeaderBytes: 64 << 10,
-			Handler: &appclaim.Check{Config: cfg, Keys: keys, Next: appclaim.Upstream(*host, p[1]),
+			Handler: &appclaim.Check{Config: cfg, Keys: keys, Next: appclaim.Upstream(*host, p[1], *anonymous),
 				Spans: spans, Metrics: metrics, Tenants: tenants, TokenKey: tokenKey, TokenLife: *tokenLife,
-				App: *app, Version: *version, Protected: *protected},
+				App: *app, Version: *version, Protected: *protected,
+				Anonymous: *anonymous, MaxBody: *maxBody},
 		}
-		if *protected {
+		if *protected || *anonymous {
 			// The server writes the address of the sender in some errors.
 			srv.ErrorLog = log.New(io.Discard, "", 0)
 		}
