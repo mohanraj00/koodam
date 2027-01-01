@@ -56,6 +56,7 @@ The claim check of an AppVersion writes 1 JSON line to its stdout for each reque
 | `anonymous` | the status of the app | The App is an [anonymous App](anonymous-apps.md), and the request is in its limits. The check verified no claim. |
 | `AppRateLimited` | `429` | The anonymous App got more requests than its rate limit. |
 | `BodyTooLarge` | `413` | The body of the request to an anonymous App is larger than the limit. |
+| `AppBusy` | `503` | The anonymous App has too many open requests. |
 
 A reader must accept other outcome words. New outcomes can come in the same version.
 

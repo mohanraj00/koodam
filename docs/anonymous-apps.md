@@ -42,9 +42,11 @@ If you add an App, remove it or change its `maxBodyBytes`, the check pods of tha
 | A request in the limits | The status of the App | none | `anonymous` |
 | A request above the rate | `429`, with `Retry-After` | `AppRateLimited` | `AppRateLimited` |
 | A body that is larger than `maxBodyBytes` | `413` | `BodyTooLarge` | `BodyTooLarge` |
+| More than 200 open requests at one port of a check pod | `503` | `AppBusy` | `AppBusy` |
 
 - The rate limit is first. Thus a request with a large body also uses the rate of the App.
 - If the request has a `Content-Length` above the limit, the App gets nothing. If the request has no `Content-Length`, the check counts the bytes while it sends them. It stops at the limit, and the App can get the start of the body and then a closed connection. If the App answered before that, the sender gets the status of the App, and the span has the outcome `BodyTooLarge`.
+- A request ends after 1 minute, with its answer. Then the check closes the request to the App. If the answer did not start, the sender gets `502` or a closed connection. Thus an anonymous App cannot send a longer stream.
 - The check removes the header `Upgrade`, because the data after a change of the protocol has no limit. Thus an anonymous App cannot use WebSocket.
 - A token in the request has no effect. The check does not read it and does not send it to the App.
 
@@ -112,4 +114,4 @@ The setting of Envoy Gateway applies to a Gateway, not to one App. To keep the a
 - **One sender can use the full rate.** Then the other senders get `429`. A limit for each sender needs its address, and the check does not use it. Put a limit for each address in front of the Gateway if you need one.
 - **The model budget needs the tenant token.** If `apps.claimCheck.tenantToken` is `false` or `apps.claimCheck.tenantClaim` is empty, the egress proxy does not refuse the model calls of an anonymous App. Then a sender with no identity can use the model budget of the App. Set the two values in an install that has an anonymous App.
 - The check does not read a zone. In an install with `zone.requireClaim`, an anonymous App also gets requests from a different zone.
-- The rate limit protects the App. It does not protect the Gateway and the check pods from a large number of connections.
+- The rate limit protects the App. The check pods also limit the time and the number of the open requests. These limits do not protect the Gateway and the check pods from a large number of connections.
