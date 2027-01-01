@@ -74,6 +74,63 @@ spec:
                 required:
                 - name
                 type: object
+              callers:
+                description: |-
+                  Callers has the limits of each caller of the tenant. A caller is the caller label of the
+                  signed claim. An empty value sets no limit, and it counts the use of each caller. With no
+                  value, Koodam keeps no record of a caller.
+                properties:
+                  rateLimit:
+                    description: |-
+                      RateLimit is the rate limit of one caller at the ingress of the App. With no value, a
+                      caller has no rate limit.
+                    properties:
+                      burst:
+                        description: |-
+                          Burst is the count of requests that the tenant can send at one time. With no value, it
+                          is the rate, with a minimum of 1.
+                        format: int32
+                        maximum: 1000000
+                        minimum: 1
+                        type: integer
+                      requestsPerSecond:
+                        anyOf:
+                        - type: integer
+                        - type: string
+                        description: |-
+                          RequestsPerSecond is the rate that the tenant can keep, for example "5" or "500m". It
+                          must be more than zero.
+                        pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                        x-kubernetes-int-or-string: true
+                        x-kubernetes-validations:
+                        - message: requestsPerSecond must be more than zero
+                          rule: quantity(string(self)).isGreaterThan(quantity('0'))
+                        - message: requestsPerSecond must be 1000000 or less
+                          rule: quantity(string(self)).compareTo(quantity('1000000'))
+                            <= 0
+                    required:
+                    - requestsPerSecond
+                    type: object
+                  requests:
+                    description: |-
+                      Requests is the maximum count of model calls of one caller in one period of the tenant.
+                      With no value, the count has no limit.
+                    format: int64
+                    minimum: 1
+                    type: integer
+                  spend:
+                    anyOf:
+                    - type: integer
+                    - type: string
+                    description: |-
+                      Spend is the maximum spend of one caller in one period of the tenant, in the currency of
+                      the gateway price table. It must be more than zero. With no value, the spend has no limit.
+                    pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                    x-kubernetes-int-or-string: true
+                    x-kubernetes-validations:
+                    - message: spend must be more than zero
+                      rule: quantity(string(self)).isGreaterThan(quantity('0'))
+                type: object
               period:
                 default: Day
                 description: |-
@@ -155,6 +212,40 @@ spec:
           status:
             description: status defines the observed state of TenantQuota
             properties:
+              callerCount:
+                description: CallerCount is the number of all callers with a model
+                  call in the current period.
+                format: int64
+                type: integer
+              callers:
+                description: |-
+                  Callers has the callers with the highest spend in the current period, with a maximum of
+                  500. It is empty if the spec has no callers.
+                items:
+                  description: TenantCallerUse is the use of one caller in the current
+                    period.
+                  properties:
+                    caller:
+                      description: Caller is the caller label.
+                      type: string
+                    exceeded:
+                      description: Exceeded shows that the caller is at a limit of
+                        the current period.
+                      type: boolean
+                    requests:
+                      description: Requests is the count of model calls of the caller.
+                      format: int64
+                      type: integer
+                    spend:
+                      description: Spend is the spend of the caller, as a decimal
+                        number.
+                      type: string
+                  required:
+                  - caller
+                  type: object
+                maxItems: 500
+                type: array
+                x-kubernetes-list-type: atomic
               conditions:
                 description: 'Conditions are the conditions of the TenantQuota: Ready
                   and QuotaExceeded.'
@@ -301,6 +392,63 @@ spec:
                 required:
                 - name
                 type: object
+              callers:
+                description: |-
+                  Callers has the limits of each caller of the tenant. A caller is the caller label of the
+                  signed claim. An empty value sets no limit, and it counts the use of each caller. With no
+                  value, Koodam keeps no record of a caller.
+                properties:
+                  rateLimit:
+                    description: |-
+                      RateLimit is the rate limit of one caller at the ingress of the App. With no value, a
+                      caller has no rate limit.
+                    properties:
+                      burst:
+                        description: |-
+                          Burst is the count of requests that the tenant can send at one time. With no value, it
+                          is the rate, with a minimum of 1.
+                        format: int32
+                        maximum: 1000000
+                        minimum: 1
+                        type: integer
+                      requestsPerSecond:
+                        anyOf:
+                        - type: integer
+                        - type: string
+                        description: |-
+                          RequestsPerSecond is the rate that the tenant can keep, for example "5" or "500m". It
+                          must be more than zero.
+                        pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                        x-kubernetes-int-or-string: true
+                        x-kubernetes-validations:
+                        - message: requestsPerSecond must be more than zero
+                          rule: quantity(string(self)).isGreaterThan(quantity('0'))
+                        - message: requestsPerSecond must be 1000000 or less
+                          rule: quantity(string(self)).compareTo(quantity('1000000'))
+                            <= 0
+                    required:
+                    - requestsPerSecond
+                    type: object
+                  requests:
+                    description: |-
+                      Requests is the maximum count of model calls of one caller in one period of the tenant.
+                      With no value, the count has no limit.
+                    format: int64
+                    minimum: 1
+                    type: integer
+                  spend:
+                    anyOf:
+                    - type: integer
+                    - type: string
+                    description: |-
+                      Spend is the maximum spend of one caller in one period of the tenant, in the currency of
+                      the gateway price table. It must be more than zero. With no value, the spend has no limit.
+                    pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                    x-kubernetes-int-or-string: true
+                    x-kubernetes-validations:
+                    - message: spend must be more than zero
+                      rule: quantity(string(self)).isGreaterThan(quantity('0'))
+                type: object
               period:
                 default: Day
                 description: |-
@@ -382,6 +530,40 @@ spec:
           status:
             description: status defines the observed state of TenantQuota
             properties:
+              callerCount:
+                description: CallerCount is the number of all callers with a model
+                  call in the current period.
+                format: int64
+                type: integer
+              callers:
+                description: |-
+                  Callers has the callers with the highest spend in the current period, with a maximum of
+                  500. It is empty if the spec has no callers.
+                items:
+                  description: TenantCallerUse is the use of one caller in the current
+                    period.
+                  properties:
+                    caller:
+                      description: Caller is the caller label.
+                      type: string
+                    exceeded:
+                      description: Exceeded shows that the caller is at a limit of
+                        the current period.
+                      type: boolean
+                    requests:
+                      description: Requests is the count of model calls of the caller.
+                      format: int64
+                      type: integer
+                    spend:
+                      description: Spend is the spend of the caller, as a decimal
+                        number.
+                      type: string
+                  required:
+                  - caller
+                  type: object
+                maxItems: 500
+                type: array
+                x-kubernetes-list-type: atomic
               conditions:
                 description: 'Conditions are the conditions of the TenantQuota: Ready
                   and QuotaExceeded.'

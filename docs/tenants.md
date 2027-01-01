@@ -260,7 +260,7 @@ The claim check examines the caller first, and then the tenant. A request that t
 The record has the customer ID of the tenant, the caller label, the end of the period, the count of the requests and the spend. It has no model input, no model name and no time of a call. It is in its own schema `koodam` in the gateway database. The records that the gateway makes for each call have no caller label.
 
 - The record is for the current period only. The hook deletes the records of an old period in the first minutes of the next period. If the gateway is down at that time, it deletes them after it starts, at the first read of the controller.
-- The controller reads the records at each `tenants.usageInterval`. It writes the callers with the highest spend to `status.callers`, with a maximum of 500, and the number of all callers to `status.callerCount`. At the first read after the end of a period, it removes the callers of that period from the status and from the limits file.
+- The controller reads the records at each `tenants.usageInterval`. It writes the callers with the highest spend to `status.callers`, with a maximum of 500, and the number of all callers to `status.callerCount`. An entry has `exceeded: true` if the caller is at a limit. At the first read after the end of a period, it removes the callers of that period from the status and from the limits file.
 - The totals of the tenant stay as they are now.
 - Select a claim with a random value for `apps.claimCheck.callerClaim`. Do not use an email address or a name.
 
@@ -341,6 +341,7 @@ The tenant token has these limits:
 | `Ready=False`, `DuplicateTenant` | An older `TenantQuota` in the same namespace has the same tenant label. |
 | `Ready=False`, `ReservedTenant` | The tenant is `koodam-no-tenant`. |
 | `Ready=False`, `GatewayError` | A call to the gateway failed. The controller tries again. |
+| `Ready=False`, `CallersNotAvailable` | The spec has `callers`, and a part that the limits of a caller need is missing. The message names the part. The limits of the tenant have effect. |
 | `QuotaExceeded=True`, `TenantQuotaExceeded` | The tenant is at a limit of the current period. |
 | `QuotaExceeded=Unknown`, `RequestCountCapped` | The gateway stopped the count below the limit. |
 
