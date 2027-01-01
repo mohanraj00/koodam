@@ -9,6 +9,7 @@ import socket
 import tempfile
 import threading
 import unittest
+from unittest import mock
 
 FOLDER = Path(__file__).resolve().parents[1] / "examples/app-monitor"
 
@@ -209,6 +210,48 @@ class AppMonitorTest(unittest.TestCase):
             self.cycles(3)
             self.assertEqual(self.state()["incidents"], {})
         self.assertEqual(self.alerts().count("probe.wrong_result"), 2)
+
+    def test_unknown_starts_the_recovery_count_again(self):
+        self.cycles(3)
+        self.answer = (200, "{}")
+        self.cycles(3)
+        self.answer = (200, json.dumps(EXPECTED))
+        self.cycles()
+        self.probe_runs = False
+        (self.folder / "probe.json").unlink()
+        self.assertEqual(self.cycles()["probe"], ["probe_stale"])
+        self.probe_runs = True
+        self.cycles()
+        self.assertIn("probe.wrong_result", self.state()["incidents"])
+        self.cycles()
+        self.assertNotIn("probe.wrong_result", self.state()["incidents"])
+
+    def test_stop_during_delivery_keeps_the_attempt(self):
+        self.cycles(3)
+        self.answer = (200, "{}")
+        self.cycles()
+
+        # The route gets the message, and the monitor stops before the answer.
+        def stop(*args):
+            real(*args)
+            raise KeyboardInterrupt
+
+        real = monitor.send
+        with mock.patch.object(monitor, "send", stop), self.assertRaises(KeyboardInterrupt):
+            self.cycles()
+        incident = self.state()["incidents"]["probe.wrong_result"]
+        self.assertEqual([item["outcome"] for item in incident["attempts"]], ["unknown"])
+        self.stores[0].acknowledge = False
+        self.stores[0].alerts[incident["id"]]["acknowledged"] = False
+        self.cycles()
+        incident = self.state()["incidents"]["probe.wrong_result"]
+        self.assertEqual([item["route"] for item in incident["attempts"]], [0, 1])
+        self.assertEqual(incident["acknowledged"]["route"], 1)
+        self.assertEqual([item["count"] for item in self.stores[0].alerts.values()], [1])
+
+    def test_bad_batch_slot_is_unknown(self):
+        self.missed = [("missed", "x")]
+        self.assertEqual(self.cycles()["batch"], ["batch_stale"])
 
     def test_dead_primary_uses_the_alternate_in_the_same_cycle(self):
         self.config["routes"][0]["url"] = self.closed_port()

@@ -211,10 +211,13 @@ def batch_reasons(source, now):
     if not -CLOCK_SKEW <= now - taken <= source["stale_seconds"]:
         return ["batch_stale"]
     reasons = set()
-    for name, labels, value in found:
-        for metric, reason in (("slot_missed", "missed_run"), ("slot_failed", "failed_run")):
-            if name == f"koodam_example_batch_{metric}" and value == 1:
-                reasons.add(f"{reason}.{int(labels['slot'])}")
+    try:
+        for name, labels, value in found:
+            for metric, reason in (("slot_missed", "missed_run"), ("slot_failed", "failed_run")):
+                if name == f"koodam_example_batch_{metric}" and value == 1:
+                    reasons.add(f"{reason}.{int(labels['slot'])}")
+    except (KeyError, ValueError):
+        return ["batch_stale"]
     return sorted(reasons)
 
 
@@ -234,8 +237,9 @@ def update(state, config, now, signals):
             incidents[key] = {"id": f"{config['app']}.{key}.{first}", "first": first,
                               "last": now, "clear": 0, "attempts": [], "acknowledged": None}
     for key in [key for key in incidents if key not in current]:
-        # An unknown signal is not a recovery.
+        # An unknown signal is not a recovery, and it starts the count again.
         if UNKNOWN.intersection(signals.get(key.split(".")[0], ["batch_stale"])):
+            incidents[key]["clear"] = 0
             continue
         incidents[key]["clear"] += 1
         if incidents[key]["clear"] >= config["confirm"]:
@@ -267,8 +271,12 @@ def send(route, config, key, incident):
     return "accepted" if 200 <= status < 300 else "refused"
 
 
-def deliver(state, config, clock=time.time):
-    """Use the next route when the last attempt has no acknowledgement."""
+def deliver(state, config, save, clock=time.time):
+    """Use the next route when the last attempt has no acknowledgement.
+
+    Save each attempt before its message goes out. After a stop, the next
+    start then knows that the route possibly has the message.
+    """
     routes = config["routes"]
     for key, incident in state.get("incidents", {}).items():
         attempts = incident["attempts"]
@@ -291,7 +299,9 @@ def deliver(state, config, clock=time.time):
             attempt = {"route": index, "cycle": state["cycle"], "time": int(clock()),
                        "outcome": "unknown"}
             attempts.append(attempt)
+            save()
             attempt["outcome"] = send(routes[index], config, key, incident)
+            save()
 
 
 def page(state, config, now, signals):
@@ -331,9 +341,13 @@ def cycle(config, folder, clock=time.time, read_metrics=scrape):
     if "batch" in config:
         signals["batch"] = batch_reasons(config["batch"], now)
     update(state, config, now, signals)
-    write(path, json.dumps(state))
-    deliver(state, config, clock)
-    write(path, json.dumps(state))
+
+    def save():
+        write(path, json.dumps(state))
+
+    save()
+    deliver(state, config, save, clock)
+    save()
     write(folder / "status.html", page(state, config, now, signals))
     # Each receiver has its own rule for a missing beat.
     for route in config["routes"]:

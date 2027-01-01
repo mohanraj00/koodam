@@ -65,7 +65,7 @@ python3 examples/app-monitor/monitor.py watch --config config.json --folder stat
 | `batch` | `batch_stale` | Unknown. No new snapshot |
 | `monitor` | `beat_missing` | The receiver gives this one. `watch` stopped or cannot connect |
 
-One failure can give two signals. For example, an HTTP 500 after an accepted claim gives `http_error` and `app_errors`. An unknown signal opens its own incident, and it never closes a different incident of the same signal.
+One failure can give two signals. For example, an HTTP 500 after an accepted claim gives `http_error` and `app_errors`. An unknown signal opens its own incident, and it never closes a different incident of the same signal. It also starts the count of the recovery cycles again.
 
 ## The alerts
 
@@ -77,7 +77,7 @@ An incident has one ID from its start to its end, and each repeat of its message
 |---|---|
 | `not_sent` | No connection. The route did not get the message |
 | `refused` | The route answered with an error |
-| `unknown` | The message went out, and no complete answer came back. The route possibly has it |
+| `unknown` | The message went out, and no complete answer came back, or the monitor stopped before the answer. The route possibly has it |
 | `accepted` | The route answered with a 2xx status. This does not show that a person has it |
 
 An incident is acknowledged only when a route says so for its ID. After `not_sent`, `refused` or `unknown`, the monitor uses the other route in the same cycle. After `accepted` with no acknowledgement, it waits for `acknowledge_seconds` and then uses the other route. After `max_attempts` it sends no more messages for that incident, but it continues to ask for the acknowledgement.
