@@ -318,12 +318,20 @@ func TestCheckClaimPolicy(t *testing.T) {
 	}
 }
 
-// setupApps refuses a read interval of the tenant use below 1 second before it uses the manager.
+// setupApps refuses a read interval of the tenant use below 1 second and a count of workers out of
+// range before it uses the manager.
 func TestSetupAppsInterval(t *testing.T) {
 	quotas := &controller.TenantQuotaReconciler{Interval: time.Millisecond}
 	err := setupApps(nil, &controller.AppVersionReconciler{}, quotas)
 	if err == nil || !strings.Contains(err.Error(), "--tenant-usage-interval") {
 		t.Errorf("got %v", err)
+	}
+	for _, n := range []int{-1, 0, 65} {
+		quotas := &controller.TenantQuotaReconciler{Interval: time.Second, Workers: n}
+		err := setupApps(nil, &controller.AppVersionReconciler{}, quotas)
+		if err == nil || !strings.Contains(err.Error(), "--tenant-usage-workers") {
+			t.Errorf("%d workers: got %v", n, err)
+		}
 	}
 }
 

@@ -21,8 +21,10 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/go-logr/logr"
@@ -32,10 +34,14 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/klog/v2"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	ctrlopts "sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	corev1beta1 "github.com/mohanraj00/koodam/api/v1beta1"
@@ -52,6 +58,14 @@ const (
 	tenantQuotaController = "tenantquota"
 	// DefaultTenantUsageInterval is the time between 2 reads of the use of a tenant.
 	DefaultTenantUsageInterval = 30 * time.Second
+	// DefaultTenantUsageWorkers is the maximum count of tenants that the controller reads at one time.
+	DefaultTenantUsageWorkers = 8
+	// tenantQuotaIndex is the cache index of the tenant label. A list with this index and a
+	// namespace gives only the TenantQuotas of one tenant.
+	tenantQuotaIndex = "spec.tenant"
+	// tenantBusyDelay is the wait before the next try when a different TenantQuota of the same
+	// tenant is in a reconcile.
+	tenantBusyDelay = time.Second
 
 	reasonTenantSynced    = "Synced"
 	reasonTenantDuplicate = "DuplicateTenant"
@@ -74,10 +88,15 @@ type TenantQuotaReconciler struct {
 	// Interval is the time between 2 reads of the use. If it is 0, the controller uses
 	// DefaultTenantUsageInterval.
 	Interval time.Duration
+	// Workers is the maximum count of reconciles at one time, and thus the bound of the load on
+	// the gateway. If it is 0, the controller uses DefaultTenantUsageWorkers.
+	Workers int
 	// Now is the clock. If it is nil, the controller uses time.Now.
 	Now func() time.Time
 	// Protected has the Apps with protected records.
 	Protected protect.Apps
+	// busy has the ID of each customer that is in a reconcile.
+	busy sync.Map
 }
 
 // +kubebuilder:rbac:groups=core.koodam.dev,resources=tenantquotas,verbs=get;list;watch;update
@@ -98,6 +117,14 @@ func (r *TenantQuotaReconciler) reconcile(ctx context.Context, req ctrl.Request)
 	if q.Spec.Tenant == tenanttoken.NoTenant {
 		return ctrl.Result{}, r.reserved(ctx, q)
 	}
+	// Two TenantQuotas can have one customer. Only one of them makes gateway calls at a time, and it
+	// finds the owner after it has the customer. Thus the delete of an old TenantQuota cannot remove
+	// the customer that a new owner made.
+	id := gateway.TenantCustomerID(q.Namespace, q.Spec.Tenant)
+	if _, held := r.busy.LoadOrStore(id, true); held {
+		return ctrl.Result{RequeueAfter: tenantBusyDelay}, nil
+	}
+	defer r.busy.Delete(id)
 	owner, err := r.owner(ctx, q.Namespace, q.Spec.Tenant)
 	if err != nil {
 		return ctrl.Result{}, err
@@ -167,11 +194,23 @@ func (r *TenantQuotaReconciler) noEffect(ctx context.Context, q *corev1beta1.Ten
 // owner returns the oldest TenantQuota with the tenant label in the namespace that is not in
 // delete. The name decides between 2 objects with the same creation time.
 func (r *TenantQuotaReconciler) owner(ctx context.Context, namespace, tenant string) (*corev1beta1.TenantQuota, error) {
+	all, err := r.quotas(ctx, namespace, tenant)
+	return tenantOwner(all, namespace, tenant), err
+}
+
+// quotas returns each TenantQuota with the tenant label in the namespace.
+func (r *TenantQuotaReconciler) quotas(ctx context.Context, namespace, tenant string) ([]corev1beta1.TenantQuota, error) {
 	list := &corev1beta1.TenantQuotaList{}
-	if err := r.List(ctx, list, client.InNamespace(namespace)); err != nil {
-		return nil, err
+	err := r.List(ctx, list, client.InNamespace(namespace), client.MatchingFields{tenantQuotaIndex: tenant})
+	return list.Items, err
+}
+
+// tenantQuotaLabel gives the value of tenantQuotaIndex.
+func tenantQuotaLabel(obj client.Object) []string {
+	if q, ok := obj.(*corev1beta1.TenantQuota); ok {
+		return []string{q.Spec.Tenant}
 	}
-	return tenantOwner(list.Items, namespace, tenant), nil
+	return nil
 }
 
 // tenantOwner returns the owner of a tenant label in a namespace, or nil.
@@ -361,24 +400,51 @@ func (r *TenantQuotaReconciler) writeStatus(ctx context.Context, q *corev1beta1.
 // Thus a TenantQuota gets the label when the owner goes.
 func (r *TenantQuotaReconciler) sameTenant(ctx context.Context, obj client.Object) []reconcile.Request {
 	q, ok := obj.(*corev1beta1.TenantQuota)
-	list := &corev1beta1.TenantQuotaList{}
-	if !ok || r.List(ctx, list, client.InNamespace(q.Namespace)) != nil {
+	if !ok {
+		return nil
+	}
+	all, err := r.quotas(ctx, q.Namespace, q.Spec.Tenant)
+	if err != nil {
 		return nil
 	}
 	var reqs []reconcile.Request
-	for i := range list.Items {
-		if o := &list.Items[i]; o.Spec.Tenant == q.Spec.Tenant && o.UID != q.UID {
+	for i := range all {
+		if o := &all[i]; o.UID != q.UID {
 			reqs = append(reqs, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(o)})
 		}
 	}
 	return reqs
 }
 
+// tenantQuotaChanged ignores an update of only the status. The controller writes the status after
+// each read with a new value, and that event would start a second read of the same use.
+func tenantQuotaChanged() predicate.Predicate {
+	return predicate.Funcs{UpdateFunc: func(e event.UpdateEvent) bool {
+		if e.ObjectOld == nil || e.ObjectNew == nil {
+			return false
+		}
+		return e.ObjectOld.GetUID() != e.ObjectNew.GetUID() ||
+			e.ObjectOld.GetGeneration() != e.ObjectNew.GetGeneration() ||
+			e.ObjectOld.GetDeletionTimestamp().IsZero() != e.ObjectNew.GetDeletionTimestamp().IsZero() ||
+			!slices.Equal(e.ObjectOld.GetFinalizers(), e.ObjectNew.GetFinalizers())
+	}}
+}
+
 // SetupWithManager sets up the controller with the Manager.
 func (r *TenantQuotaReconciler) SetupWithManager(mgr ctrl.Manager) error {
+	if err := mgr.GetFieldIndexer().IndexField(context.Background(), &corev1beta1.TenantQuota{}, tenantQuotaIndex,
+		tenantQuotaLabel); err != nil {
+		return err
+	}
+	workers := r.Workers
+	if workers <= 0 {
+		workers = DefaultTenantUsageWorkers
+	}
+	changed := builder.WithPredicates(tenantQuotaChanged())
 	return ctrl.NewControllerManagedBy(mgr).
-		For(&corev1beta1.TenantQuota{}).
-		Watches(&corev1beta1.TenantQuota{}, handler.EnqueueRequestsFromMapFunc(r.sameTenant)).
+		WithOptions(ctrlopts.Options{MaxConcurrentReconciles: workers}).
+		For(&corev1beta1.TenantQuota{}, changed).
+		Watches(&corev1beta1.TenantQuota{}, handler.EnqueueRequestsFromMapFunc(r.sameTenant), changed).
 		Named(tenantQuotaController).
 		WithLogConstructor(r.logConstructor(mgr.GetLogger())).
 		Complete(r)
