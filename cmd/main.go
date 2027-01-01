@@ -228,12 +228,18 @@ func loadTenantDefaults(c controller.AppClaimCheck, rate string, burst int, refu
 // maxTenantRate is the largest default rate and the largest default burst of a tenant.
 const maxTenantRate = 1_000_000
 
+// maxTenantUsageWorkers is the largest count of tenants that the manager reads at one time.
+const maxTenantUsageWorkers = 64
+
 // setupApps adds the App controllers to the manager. It refuses a read interval of the tenant
-// use below 1 second.
+// use below 1 second, and a count of workers out of range.
 func setupApps(mgr ctrl.Manager, versions *controller.AppVersionReconciler,
 	quotas *controller.TenantQuotaReconciler) error {
 	if quotas.Interval < time.Second {
 		return errors.New("the flag --tenant-usage-interval must be 1s or more")
+	}
+	if quotas.Workers < 1 || quotas.Workers > maxTenantUsageWorkers {
+		return fmt.Errorf("the flag --tenant-usage-workers must be from 1 to %d", maxTenantUsageWorkers)
 	}
 	if err := versions.SetupWithManager(mgr); err != nil {
 		return fmt.Errorf("appversion: %w", err)
@@ -487,7 +493,7 @@ func main() {
 	var startGuardNamespaces string
 	var egressTokenFile string
 	var claim controller.AppClaimCheck
-	var jobTTLSeconds, tenantDefaultBurst int
+	var jobTTLSeconds, tenantDefaultBurst, tenantUsageWorkers int
 	var tenantDefaultRate, zone, watchNamespaces string
 	var tenantRefuseUnknown bool
 	var agentIngressEnabled, appsEnabled bool
@@ -599,6 +605,8 @@ func main() {
 		"If set, the claim check refuses a tenant label with no TenantQuota.")
 	flag.DurationVar(&tenantUsageInterval, "tenant-usage-interval", controller.DefaultTenantUsageInterval,
 		"The time between 2 reads of the use of a tenant from the gateway. It is 1s or more.")
+	flag.IntVar(&tenantUsageWorkers, "tenant-usage-workers", controller.DefaultTenantUsageWorkers,
+		"The maximum count of tenants that the manager reads from the gateway at one time. It is from 1 to 64.")
 	flag.BoolVar(&agentIngressEnabled, "agent-ingress-enabled", false,
 		"If set, the controller provisions a new Agent that sets spec.ingressPort. Do not set it before the "+
 			"protected install of the Agent ingress is complete. An Agent with a stored status.keyHash can "+
@@ -839,7 +847,8 @@ func main() {
 			Claim:             claim,
 			Recorder:          recorder,
 			Namespaces:        watched,
-		}, &controller.TenantQuotaReconciler{Client: mgr.GetClient(), Customers: gw, Interval: tenantUsageInterval})
+		}, &controller.TenantQuotaReconciler{Client: mgr.GetClient(), Customers: gw,
+			Interval: tenantUsageInterval, Workers: tenantUsageWorkers})
 		if err != nil {
 			setupLog.Error(err, "Failed to create the App controllers")
 			os.Exit(1)
