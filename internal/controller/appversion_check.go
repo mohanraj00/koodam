@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -180,6 +181,10 @@ func (c AppClaimCheck) deployment(av *corev1beta1.AppVersion, app *corev1.PodSpe
 	if c.Protected.Has(av.Namespace, av.Spec.AppRef.Name) {
 		args = append(args, "--protected-records")
 	}
+	anonymous, isAnonymous := c.anonymous(av)
+	if isAnonymous {
+		args = append(args, "--anonymous", "--max-body-bytes", strconv.FormatInt(anonymous.MaxBodyBytes, 10))
+	}
 	for i, p := range ports {
 		args = append(args, "--route", fmt.Sprintf("%d=%d", listen[i].ContainerPort, p.ContainerPort))
 	}
@@ -203,14 +208,15 @@ func (c AppClaimCheck) deployment(av *corev1beta1.AppVersion, app *corev1.PodSpe
 		tmpl.Spec.Affinity = &corev1.Affinity{NodeAffinity: app.Affinity.NodeAffinity}
 	}
 	mounts := []corev1.VolumeMount{{Name: claimContainer, MountPath: claimDir, ReadOnly: true}}
-	if c.tenantsEnabled() {
+	if c.limitsEnabled(av) {
 		// The volume is the full ConfigMap with no subPath, so the kubelet updates the file.
 		args = append(args, "--tenants-file", tenantsDir+"/"+tenantsFile)
 		tmpl.Spec.Volumes = append(tmpl.Spec.Volumes, corev1.Volume{Name: tenantsVolume, VolumeSource: corev1.VolumeSource{
 			ConfigMap: &corev1.ConfigMapVolumeSource{LocalObjectReference: corev1.LocalObjectReference{Name: m.Name}}}})
 		mounts = append(mounts, corev1.VolumeMount{Name: tenantsVolume, MountPath: tenantsDir, ReadOnly: true})
 	}
-	if public != "" {
+	// A request with no claim has no tenant, so the check of an anonymous App signs no token.
+	if public != "" && !isAnonymous {
 		tmpl.Annotations[tokenKeyIDAnnotation] = tokenKeyID(public)
 		args = append(args, "--tenant-token-key-file", tokenDir+"/"+tokenSeedField)
 		tmpl.Spec.Volumes = append(tmpl.Spec.Volumes, corev1.Volume{Name: tokenVolume, VolumeSource: corev1.VolumeSource{
@@ -456,7 +462,8 @@ func (r *AppVersionReconciler) claimCondition(ctx context.Context, av *corev1bet
 	if oldPods, err = r.sidecarPods(ctx, av); err != nil {
 		return false, err
 	}
-	cond := r.Claim.condition(policy, applied, oldPods, av.Generation)
+	_, anonymous := r.Claim.anonymous(av)
+	cond := r.Claim.condition(policy, applied, oldPods, anonymous, av.Generation)
 	if cond.Reason == reasonClaimNotApplied && oldPods && claimOldPath(av) {
 		cond.Reason = reasonClaimOldPath
 		cond.Message = "The version serves with the check container of an earlier release until its check pods can serve."

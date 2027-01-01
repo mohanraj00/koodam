@@ -192,6 +192,13 @@ The model file server serves the files of the registry items with a `download` k
 - **Test.** `internal/modelfiles/modelfiles_test.go`: `TestValidManifest`, `TestWrongSignature`, `TestChangedFile`, `TestWrongSize`, `TestRetiredItem`, `TestManifestChecks` and `TestFileRoute`. `cmd/koodam/model_test.go`: `TestModelFetch` and `TestModelFetchRefusals`. `test/chart/model_files_test.go`: `TestModelFilesServer` and `TestModelFilesRefusals`.
 - **Residual risk.** The routes have no caller check. Each client that can connect to the Service can get each manifest and each file that is not retired, and the `namespaces` key limits only the items of a manifest. Put your own access control in front of the Service if a file is not for each caller. A person who can read the Secret can sign a manifest. A client can use a valid manifest until it expires, so a registry change that removes an item has an effect on the clients at most after `modelFiles.manifestValidity`. A key rotation needs a new public key on each client.
 
+## T17. A sender with no identity overloads an App or the App records the sender
+
+- **Attack.** The operator permits requests with no claim for an App. A sender floods it, sends a large body, or uses its model budget. An App author makes the App open with no decision of the operator, or an operational record keeps the address of the sender.
+- **Control.** Only the chart value `apps.anonymous` opens an App, and each item must have a body limit and a rate limit. The check pods apply the limits, and they do not start with no limit. They send no address header, no token and no tenant token to the App, so the egress proxy refuses its model calls if the tenant token is on. The span has no address ([anonymous-apps.md](anonymous-apps.md)).
+- **Test.** `internal/appclaim/anonymous_test.go`: `TestAnonymousAppGetsNoSender`, `TestAnonymousLimits` and `TestAnonymousNeedsTheLimit`. `internal/controller/appversion_anonymous_test.go`: `TestAnonymousApp`. The kind test `permits requests with no claim only for an App of the operator list, in the limits of the App` uses 2 check pods.
+- **Residual risk.** One sender can use the full rate of the App, and a sender can send false messages. The access logs of the Gateway and the load balancer are not parts of Koodam, and they can keep the address. If the tenant token is off, the egress proxy does not refuse the model calls of the App, and a sender can use its model budget. Keep the tenant token on in an install that has an anonymous App. During a change of the check pods, the App can get up to 2 times its rate.
+
 ## Out of scope
 
 - The security of LiteLLM, PostgreSQL, Kubernetes and the model providers.

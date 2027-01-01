@@ -9,6 +9,9 @@
 {{- if and $claim (not .Values.egressProxy.enabled) }}
 {{- fail "apps.claimCheck needs egressProxy.enabled, because only the NetworkPolicy of a version blocks a call with no claim." }}
 {{- end }}
+{{- if and .Values.apps.anonymous (not $claim) }}
+{{- fail "apps.anonymous needs apps.enabled and apps.claimCheck.issuer, because the check pods apply the limits of an App with no claim check." }}
+{{- end }}
 {{- $appAPIServerEgress := and .Values.apps.enabled .Values.apps.apiServerEgress }}
 {{- if $appAPIServerEgress }}
 {{- if not (kindIs "slice" $appAPIServerEgress) }}
@@ -188,6 +191,14 @@ spec:
         {{- end }}
         {{- with .claimHeaders }}
         - {{ printf "--app-claim-headers=%s" (toJson .) | quote }}
+        {{- end }}
+        {{- with $.Values.apps.anonymous }}
+        {{- range . }}
+        {{- if not (and .app .maxBodyBytes .requestsPerSecond) }}
+        {{- fail "Each item of apps.anonymous needs app, maxBodyBytes and requestsPerSecond, because an App with no claim check must have its limits." }}
+        {{- end }}
+        {{- end }}
+        - {{ printf "--app-claim-anonymous=%s" (toJson .) | quote }}
         {{- end }}
         - --app-claim-jwks-file=/etc/koodam/app-claim/jwks.json
         - {{ printf "--app-claim-namespace=%s" (include "koodam.claimNamespace" $) | quote }}

@@ -26,6 +26,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -259,17 +260,21 @@ func TestLoadClaim(t *testing.T) {
 	}
 	full := controller.AppClaimCheck{Issuer: "https://issuer.example.com", Audience: "shop", CallerClaim: "sub",
 		Image: "img", Namespace: "koodam-checks"}
-	off, err := loadClaim(controller.AppClaimCheck{Audience: "shop"}, "")
-	if c := off; err != nil || c != (controller.AppClaimCheck{}) {
+	const anonymous = `[{"app":"dev/counts","maxBodyBytes":9,"requestsPerSecond":2}]`
+	off, err := loadClaim(controller.AppClaimCheck{Audience: "shop"}, "", "")
+	if c := off; err != nil || !reflect.DeepEqual(c, controller.AppClaimCheck{}) {
 		t.Errorf("With no issuer, the check is off: %v, %v", c, err)
 	}
-	if c, err := loadClaim(full, good); err != nil || c.JWKS != jwks {
+	if c, err := loadClaim(full, good, ""); err != nil || c.JWKS != jwks {
 		t.Errorf("valid configuration: %v", err)
 	}
 	headers, badHeaders := full, full
 	headers.Headers = `[{"claim":"roles","header":"Koodam-Claim-Roles"}]`
 	badHeaders.Headers = `[{"claim":"roles","header":"Koodam-Caller"}]`
-	if c, err := loadClaim(headers, good); err != nil || c.Headers != headers.Headers {
+	if c, err := loadClaim(full, good, anonymous); err != nil || c.Anonymous["dev/counts"].MaxBodyBytes != 9 {
+		t.Errorf("anonymous App: %v, %+v", err, c.Anonymous)
+	}
+	if c, err := loadClaim(headers, good, ""); err != nil || c.Headers != headers.Headers {
 		t.Errorf("valid configuration with a claim header: %v", err)
 	}
 	noAudience, noImage, noZone, noZoneClaim, noNamespace, badNamespace := full, full, full, full, full, full
@@ -277,17 +282,19 @@ func TestLoadClaim(t *testing.T) {
 	noZone.ZoneClaim, noZoneClaim.Zone, noZoneClaim.RequireZoneClaim = "zone", "zone-a", true
 	withZone := noZoneClaim
 	withZone.ZoneClaim = noZone.ZoneClaim
-	if c, err := loadClaim(withZone, good); err != nil || c.Zone != withZone.Zone || !c.RequireZoneClaim {
+	if c, err := loadClaim(withZone, good, ""); err != nil || c.Zone != withZone.Zone || !c.RequireZoneClaim {
 		t.Errorf("valid configuration with a zone: %v", err)
 	}
 	for name, err := range map[string]error{
-		"zone claim and no zone": second(loadClaim(noZone, good)),
-		"necessary and no claim": second(loadClaim(noZoneClaim, good)),
-		"no audience":            second(loadClaim(noAudience, good)), "no image": second(loadClaim(noImage, good)),
-		"no namespace": second(loadClaim(noNamespace, good)), "bad namespace": second(loadClaim(badNamespace, good)),
-		"no file": second(loadClaim(full, "")), "no key": second(loadClaim(full, bad)),
-		"bad header":  second(loadClaim(badHeaders, good)),
-		"private key": second(loadClaim(full, private)),
+		"zone claim and no zone": second(loadClaim(noZone, good, "")),
+		"necessary and no claim": second(loadClaim(noZoneClaim, good, "")),
+		"no audience":            second(loadClaim(noAudience, good, "")), "no image": second(loadClaim(noImage, good, "")),
+		"no namespace": second(loadClaim(noNamespace, good, "")), "bad namespace": second(loadClaim(badNamespace, good, "")),
+		"no file": second(loadClaim(full, "", "")), "no key": second(loadClaim(full, bad, "")),
+		"bad header":                  second(loadClaim(badHeaders, good, "")),
+		"private key":                 second(loadClaim(full, private, "")),
+		"bad anonymous App":           second(loadClaim(full, good, `[{"app":"dev/counts"}]`)),
+		"anonymous App and no issuer": second(loadClaim(controller.AppClaimCheck{}, good, anonymous)),
 	} {
 		if err == nil {
 			t.Errorf("%s: the configuration is accepted", name)

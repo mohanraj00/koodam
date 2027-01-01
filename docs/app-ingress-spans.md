@@ -53,6 +53,9 @@ The claim check of an AppVersion writes 1 JSON line to its stdout for each reque
 | `TenantQuotaExceeded` | `429` | The claim is valid, and the tenant is at its quota of the current period. |
 | `UnknownTenant` | `403` | The claim is valid, no `TenantQuota` names the tenant label, and the install refuses such a tenant. |
 | `ReservedTenant` | `403` | The claim is valid, and its tenant label is the reserved label `koodam-no-tenant`. |
+| `anonymous` | the status of the app | The App is an [anonymous App](anonymous-apps.md), and the request is in its limits. The check verified no claim. |
+| `AppRateLimited` | `429` | The anonymous App got more requests than its rate limit. |
+| `BodyTooLarge` | `413` | The body of the request to an anonymous App is larger than the limit. |
 
 A reader must accept other outcome words. New outcomes can come in the same version.
 
