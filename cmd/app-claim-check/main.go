@@ -26,6 +26,8 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
+	"log"
 	"net"
 	"net/http"
 	"os"
@@ -80,6 +82,8 @@ func main() {
 	app := flag.String("app", "", "The App name in each span.")
 	version := flag.String("version", "", "The AppVersion name in each span.")
 	host := flag.String("upstream-host", "127.0.0.1", "The IP address or the host name of the app, with no port.")
+	protected := flag.Bool("protected-records", false,
+		"Write no caller and no tenant in a span, and no address in a server error.")
 	flag.Var(&pairs, "route", "A listen=upstream port pair. Use the flag one time for each port.")
 	flag.Parse()
 
@@ -143,7 +147,11 @@ func main() {
 			Addr: ":" + strconv.Itoa(p[0]), ReadHeaderTimeout: 10 * time.Second, MaxHeaderBytes: 64 << 10,
 			Handler: &appclaim.Check{Config: cfg, Keys: keys, Next: appclaim.Upstream(*host, p[1]),
 				Spans: spans, Metrics: metrics, Tenants: tenants, TokenKey: tokenKey, TokenLife: *tokenLife,
-				App: *app, Version: *version},
+				App: *app, Version: *version, Protected: *protected},
+		}
+		if *protected {
+			// The server writes the address of the sender in some errors.
+			srv.ErrorLog = log.New(io.Discard, "", 0)
 		}
 		// Bind the ports in order before the first request. Then a bound last port shows that the
 		// check owns all its ports, and the startup probe of the container uses that port.

@@ -165,6 +165,9 @@ spec:
         {{- with .Values.apps.ingressNamespaces }}
         - "--app-ingress-namespaces={{ join "," . }}"
         {{- end }}
+        {{- with include "koodam.protectedApps" . }}
+        - {{ printf "--protected-apps=%s" . | quote }}
+        {{- end }}
         {{- end }}
         {{- if $claim }}
         {{- with .Values.apps.claimCheck }}
