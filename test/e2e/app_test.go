@@ -67,7 +67,8 @@ const resultsEnv = "KOODAM_E2E_RESULTS"
 // path /model, it makes a model call and answers with the status of that call. The body and a
 // header of the model call have the label of a different tenant, in each field from which the
 // gateway can read a customer. With the query "token", the call has the tenant token of the
-// request. For the path /claims, it answers with each request header that has "claim" in its name.
+// request. With the header Koodam-Test-Input, that text is the input of the model call, and the app
+// answers with the text of the model. For the path /claims, it answers with each request header that has "claim" in its name.
 // The app also listens on 15080, the port of the claim check in its own pod, and it writes
 // the path of each request with the text "marker" to its log, with the port.
 const appServer = `
@@ -87,7 +88,12 @@ class H(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
     def model(self):
-        data = json.dumps({"model": os.environ["KOODAM_GATEWAY_MODEL"], "input": "hi", "user": OTHER,
+        text = self.headers.get("Koodam-Test-Input")
+        # The tool reply gives the gateway guard a block to examine.
+        content = [{"role": "user", "content": text},
+            {"type": "function_call", "call_id": "c1", "name": "read", "arguments": "{}"},
+            {"type": "function_call_output", "call_id": "c1", "output": text}] if text else "hi"
+        data = json.dumps({"model": os.environ["KOODAM_GATEWAY_MODEL"], "input": content, "user": OTHER,
             "metadata": {"user_id": OTHER}, "litellm_metadata": {"user": OTHER},
             "safety_identifier": OTHER}).encode()
         with open(os.environ["KOODAM_GATEWAY_KEY_FILE"]) as f:
@@ -101,6 +107,8 @@ class H(http.server.BaseHTTPRequestHandler):
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
         try:
             with opener.open(req, timeout=30) as r:
+                if text:
+                    return json.load(r)["output"][0]["content"][0]["text"]
                 return str(r.status)
         except urllib.error.HTTPError as e:
             return (str(e.code) + " " + (e.headers.get("Koodam-Reason") or "")).strip()
@@ -719,6 +727,10 @@ for a in sys.argv[1:]:
 		Expect(err).NotTo(HaveOccurred(), "The model call with the key of the App did not run.")
 		Expect(string(out)).To(And(ContainSubstring(" 403"), ContainSubstring(egress.ReasonAppKeyOutOfPod)),
 			"The proxy did not refuse the key of the App from the Agent pod.")
+	})
+
+	It("keeps no body of a model call in a record, and each label only in the records of the page", func() {
+		expectNoBodyInRecords(appNS, v1, localURL)
 	})
 
 	It("drains a retiring version and then revokes its key", func() {
