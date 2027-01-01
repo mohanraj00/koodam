@@ -219,7 +219,7 @@ Then each AppVersion gets a claim check in its own pods, in front of the pods of
 - A request with no valid claim gets the status 401. It does not get to the `app` container.
 - The `app` container does not get the token. It gets the caller label in the header `Koodam-Caller`, and the tenant label in `Koodam-Tenant` if `tenantClaim` is set. A caller cannot set these headers. The check can give it more claims, see [Selected claims](#selected-claims).
 - With a tenant claim, the `app` container also gets a tenant token in the header `Koodam-Tenant-Token`. The app must send this header with each model call. See [tenants.md](tenants.md#the-tenant-token).
-- The check writes one JSON line for each request to its log: the time, the App, the version, the method, the status, the outcome and the 2 labels. The line has no token, no path and no header.
+- The check writes one JSON line for each request to its log: the time, the App, the version, the method, the status, the outcome and the 2 labels. The line has no token, no path and no header. With [protected records](protected-records.md), the line has no labels.
 
 `jwks` has the public keys of the issuer. A change of `jwks` starts the manager again, and then each AppVersion gets new check pods. The pods of the App stay. A JWKS URL is not in this step.
 

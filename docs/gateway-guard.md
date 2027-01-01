@@ -107,6 +107,10 @@ The gateway writes 1 JSON line to its stdout for each new block that the guard e
 
 The line has no content text, no key value and no tool name, because the pod chooses the tool name.
 
+### Apps with protected records
+
+The line for the key of an App with [protected records](protected-records.md#the-bundled-gateway) has `v` 2 and the field `profile` with the value `protected`. It has no `digest` and no `model`. Each other field keeps its meaning.
+
 ### Outcomes
 
 | Outcome | Meaning |

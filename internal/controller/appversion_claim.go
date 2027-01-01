@@ -22,6 +22,8 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/validation/field"
+
+	"github.com/mohanraj00/koodam/internal/protect"
 )
 
 const (
@@ -72,6 +74,8 @@ type AppClaimCheck struct {
 	TenantToken bool
 	// Tenants is the configuration for a tenant label with no TenantQuota.
 	Tenants AppTenantLimits
+	// Protected has the Apps whose spans have no caller and no tenant.
+	Protected protect.Apps
 }
 
 func (c AppClaimCheck) enabled() bool { return c.Issuer != "" }

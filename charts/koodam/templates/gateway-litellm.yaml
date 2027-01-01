@@ -76,9 +76,16 @@ model_list:
 {{- else -}}
 model_list: []
 {{- end }}
-{{- if or $routes.out $b.guard.enabled }}
+{{- $protected := include "koodam.protectedApps" . }}
+{{- if or $routes.out $b.guard.enabled $protected }}
 litellm_settings:
+  {{- if $protected }}
+  # The User-Agent header of a call does not become a tag of the spend records.
+  disable_add_user_agent_to_request_tags: true
+  {{- end }}
+  {{- if or $routes.out $b.guard.enabled }}
   callbacks:
+  {{- end }}
   {{- if $routes.out }}
   # koodam_zone.py refuses a call for a model route of a different zone (RouteOutOfZone).
   - koodam_zone.handler
@@ -96,11 +103,33 @@ general_settings:
   master_key: os.environ/LITELLM_MASTER_KEY
   database_url: os.environ/DATABASE_URL
   proxy_batch_write_at: {{ $b.litellm.batchWriteSeconds }}
+  {{- if $protected }}
+  # The record of a failed call has the text of the error, so the gateway makes no such record.
+  disable_error_logs: true
+  {{- end }}
+{{- end -}}
+{{- /* The log configuration with a protected App (docs/protected-records.md). An access line of the
+gateway has an address and a query, and an error line can have a customer ID or request data. Thus
+the loggers of the gateway write no line. */ -}}
+{{- define "koodam.litellmProtectedLog" -}}
+{{- $none := dict "level" "CRITICAL" "handlers" (list "none") "propagate" false -}}
+{{- $loggers := dict -}}
+{{- range list "uvicorn" "uvicorn.error" "uvicorn.access" "LiteLLM" "LiteLLM Proxy" "LiteLLM Router" -}}
+{{- $_ := set $loggers . $none -}}
+{{- end -}}
+{{- dict "version" 1 "disable_existing_loggers" false "loggers" $loggers
+  "handlers" (dict "none" (dict "class" "logging.NullHandler"))
+  "root" (dict "level" "CRITICAL" "handlers" (list "none")) | toJson -}}
 {{- end -}}
 {{- if eq .Values.gateway.mode "bundled" }}
 {{- $b := .Values.gateway.bundled }}
 {{- $name := printf "%s-litellm" (include "koodam.fullname" .) }}
 {{- $outOfZone := (include "koodam.litellmRoutes" . | fromJson).out }}
+{{- $protected := include "koodam.protectedApps" . }}
+{{- $protectedLog := "" }}
+{{- if $protected }}
+{{- $protectedLog = include "koodam.litellmProtectedLog" . }}
+{{- end }}
 {{- $zoneHook := "" }}
 {{- if $outOfZone }}
 {{- $zoneHook = .Files.Get "files/litellm-zone-hook.py" }}
@@ -137,6 +166,9 @@ metadata:
 data:
   config.yaml: |
     {{- include "koodam.litellmConfig" . | nindent 4 }}
+  {{- with $protectedLog }}
+  protected-log.json: {{ . | quote }}
+  {{- end }}
   {{- with $zoneHook }}
   # The source is config/gateway/koodam_zone.py.
   koodam_zone.py: |
@@ -168,7 +200,7 @@ spec:
     metadata:
       annotations:
         # Restart LiteLLM when the config changes.
-        checksum/config: {{ printf "%s%s%s%s%s" (include "koodam.litellmConfig" .) $zoneHook (join "," $outOfZone) $guardHook $guardPolicy | sha256sum }}
+        checksum/config: {{ printf "%s%s%s%s%s%s%s" (include "koodam.litellmConfig" .) $zoneHook (join "," $outOfZone) $guardHook $guardPolicy $protectedLog $protected | sha256sum }}
       labels:
         {{- include "koodam.gatewaySelector" (list . "litellm") | nindent 8 }}
     spec:
@@ -207,7 +239,7 @@ spec:
         image: {{ $b.litellm.image }}
         securityContext:
           {{- toYaml $b.litellm.securityContext | nindent 10 }}
-        args: [--config, /etc/litellm/config.yaml, --port, "4000"]
+        args: [--config, /etc/litellm/config.yaml, --port, "4000"{{ if $protected }}, --log_config, /etc/litellm/protected-log.json{{ end }}]
         env:
         - name: LITELLM_MASTER_KEY
           valueFrom:
@@ -220,8 +252,14 @@ spec:
               name: {{ include "koodam.postgresSecret" . }}
               key: {{ $b.postgres.passwordSecret.key }}
         # Kubernetes puts the password into the URL. The password value is not in the pod spec.
+        {{- $options := "" }}
+        {{- if $protected }}
+        # The text of a database error can have a customer ID. Thus the database does not log an
+        # error of a statement of the gateway.
+        {{- $options = "?options=-c%20log_min_messages%3Dfatal" }}
+        {{- end }}
         - name: DATABASE_URL
-          value: {{ printf "postgresql://litellm:$(POSTGRES_PASSWORD)@%s-postgres.%s.svc:5432/litellm" (include "koodam.fullname" .) .Release.Namespace }}
+          value: {{ printf "postgresql://litellm:$(POSTGRES_PASSWORD)@%s-postgres.%s.svc:5432/litellm%s" (include "koodam.fullname" .) .Release.Namespace $options }}
         # The upstream provider keys. Each value comes from a Secret that you make.
         # The chart has no path for a literal value, so a key value is never in the release.
         {{- with $outOfZone }}
@@ -236,10 +274,15 @@ spec:
         - name: KOODAM_GUARD_POLICY
           value: {{ . | quote }}
         {{- end }}
+        {{- if and $protected $b.guard.enabled }}
+        # The Apps whose guard lines have no digest and no model name.
+        - name: KOODAM_PROTECTED_APPS
+          value: {{ $protected | quote }}
+        {{- end }}
         {{- range $i, $e := $b.litellm.extraEnvFromSecrets }}
         {{- $item := printf "gateway.bundled.litellm.extraEnvFromSecrets[%d]" $i }}
         {{- $envName := required (printf "%s.name is necessary." $item) $e.name }}
-        {{- if has $envName (list "LITELLM_MASTER_KEY" "POSTGRES_PASSWORD" "DATABASE_URL" "KOODAM_ZONE" "KOODAM_OUT_OF_ZONE_MODELS" "KOODAM_GUARD_POLICY") }}
+        {{- if has $envName (list "LITELLM_MASTER_KEY" "POSTGRES_PASSWORD" "DATABASE_URL" "KOODAM_ZONE" "KOODAM_OUT_OF_ZONE_MODELS" "KOODAM_GUARD_POLICY" "KOODAM_PROTECTED_APPS") }}
         {{- fail (printf "%s.name must not be %s. The chart sets this variable." $item $envName) }}
         {{- end }}
         - name: {{ $envName | quote }}

@@ -133,7 +133,7 @@ The quota for each period is in the gateway. The gateway uses the customer ID `<
 - The spend is the count of the gateway for the current period. The request count comes from the successful model calls for the customer ID in the spend log since the start of the period.
 - The gateway stops the count of the spend log at a maximum (`SPEND_LOGS_PAGINATION_COUNT_CAP` in LiteLLM), and then it sets the flag `total_is_capped`. The client gives this flag with the count. A count with the flag is a minimum, not an exact count.
 - Each customer has one managed budget. Its ID starts with `kd-tenant-` and ends with a hash of the customer ID. A customer that already exists keeps its spend when it gets this budget.
-- The customer ID is in the URL of 2 read calls to the gateway, so it can appear in the gateway access log.
+- The customer ID is in the URL of 2 read calls to the gateway, so it can appear in the gateway access log. With [protected records](protected-records.md), the bundled gateway writes no access log.
 
 ## The controller
 
@@ -145,7 +145,7 @@ The TenantQuota controller runs with `apps.enabled`. For each `TenantQuota` it d
 4. It sets the condition `QuotaExceeded`. The status is `True` with the reason `TenantQuotaExceeded` when the requests or the spend are at the limit of the spec or above it. A new period of the gateway sets it back to `False` with the reason `WithinQuota`.
 5. If the gateway stopped the count of the requests at its maximum, and this count is below `spec.requests`, the status is `Unknown` with the reason `RequestCountCapped`. The `requests` of the status are then a minimum. A spend at its limit still gives `True`.
 
-- Each change of `QuotaExceeded` goes to the log of the manager, with the typed reason, the tenant label, the requests and the spend.
+- Each change of `QuotaExceeded` goes to the log of the manager, with the typed reason, the tenant label, the requests and the spend. In the namespace of an App with [protected records](protected-records.md#the-manager-log), the line has no tenant label.
 - The condition `Ready` is `False` with the reason `GatewayError` while a gateway call fails. The message is fixed text. `QuotaExceeded` then keeps its last value.
 - If 2 or more `TenantQuota` objects in one namespace use the same label, only the oldest one has an effect. Each other one has `Ready=False` with the reason `DuplicateTenant` and no use in its status. When the oldest one goes, the next one in the namespace gets the label, and the customer keeps its spend.
 - A `TenantQuota` with the reserved label `koodam-no-tenant` has no effect. The API refuses a new one. For an object that is older than this rule, the controller sets `Ready=False` with the reason `ReservedTenant`. It makes no gateway call for the object, and a delete of the object does not delete the gateway customer. See "The tenant token".
