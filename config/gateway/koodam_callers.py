@@ -19,6 +19,7 @@ docs/tenants.md has the rules. The records of LiteLLM must not get the caller la
 """
 import asyncio
 import time
+from collections import deque
 from datetime import datetime, timedelta, timezone
 
 from fastapi import Depends, HTTPException, Request
@@ -134,7 +135,8 @@ class CallerHook(CustomLogger):
     def __init__(self, store=None):
         super().__init__()
         self.store = store or Store()
-        # calls has the customer, the caller and the start time of each call that has no result yet.
+        # calls has the calls with no result for each call ID: the customer, the caller and the start time.
+        # A client can use one ID for many calls. The ID with the oldest last call is first.
         self.calls = {}
 
     async def async_pre_call_hook(self, user_api_key_dict, cache, data, call_type):
@@ -163,14 +165,32 @@ class CallerHook(CustomLogger):
             refuse(403, "CallerMissing", "the model call has no caller.")
         if full:
             refuse(429, "CallerQuotaExceeded", "the caller is at a limit of the current period.")
-        now = time.monotonic()
-        for call in [c for c, v in self.calls.items() if now - v[2] > LOST]:
-            del self.calls[call]
-        self.calls[data.get("litellm_call_id")] = (customer, callers[0], now)
+        self.start(data.get("litellm_call_id"), customer, callers[0])
         return data
 
+    def start(self, call, customer, caller):
+        now = time.monotonic()
+        while self.calls and now - self.calls[old := next(iter(self.calls))][-1][2] > LOST:
+            del self.calls[old]
+        same = self.calls.pop(call, None) or deque()
+        while same and now - same[0][2] > LOST:
+            same.popleft()
+        same.append((customer, caller, now))
+        self.calls[call] = same
+
+    def finish(self, call):
+        same = self.calls.get(call)
+        if not same:
+            return None
+        last = same.pop()
+        if not same:
+            del self.calls[call]
+        return last
+
     async def async_log_success_event(self, kwargs, response_obj, start_time, end_time):
-        call = self.calls.pop(kwargs.get("litellm_call_id"), None)
+        # There is no failure event here. LiteLLM sends one for each attempt, and a retry with the same
+        # ID can be successful. A call that failed goes after the time LOST.
+        call = self.finish(kwargs.get("litellm_call_id"))
         if not call:
             return
         try:
@@ -179,9 +199,6 @@ class CallerHook(CustomLogger):
                 await self.store.add(call[0], call[1], period_end(limit["period"]), float(kwargs.get("response_cost") or 0))
         except Exception as err:
             print("koodam_callers: the use of a caller is not written:", type(err).__name__, flush=True)
-
-    async def async_log_failure_event(self, kwargs, response_obj, start_time, end_time):
-        self.calls.pop(kwargs.get("litellm_call_id"), None)
 
 
 def valid_limit(body):

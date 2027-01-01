@@ -135,12 +135,33 @@ class CallerHookTest(unittest.TestCase):
         data["proxy_server_request"]["headers"]["koodam-caller"] = "reader-2"
         self.refused(self.before(self.hook(), data), 403, "CallerMissing")
 
+    def fail(self, hook, call="c1"):
+        event = getattr(hook, "async_log_failure_event", None)
+        if event:
+            asyncio.run(event({"litellm_call_id": call}, None, None, None))
+
     def test_a_failed_call_adds_nothing(self):
         hook = self.hook()
         self.before(hook, request())
-        asyncio.run(hook.async_log_failure_event({"litellm_call_id": "c1"}, None, None, None))
+        self.fail(hook)
+        self.assertEqual(hook.store.uses, {})
+
+    def test_counts_a_call_that_is_successful_after_a_failed_attempt(self):
+        hook = self.hook(requests=1)
+        self.before(hook, request())
+        self.fail(hook)
         self.after(hook, 1)
-        self.assertEqual((hook.calls, hook.store.uses), ({}, {}))
+        self.assertEqual(hook.calls, {})
+        self.refused(self.before(hook, request(call="c2")), 429, "CallerQuotaExceeded")
+
+    def test_counts_each_call_with_the_same_id(self):
+        hook = self.hook(requests=3)
+        for _ in range(3):
+            self.before(hook, request())
+        for _ in range(3):
+            self.after(hook, 1)
+        self.assertEqual(hook.calls, {})
+        self.refused(self.before(hook, request()), 429, "CallerQuotaExceeded")
 
     def test_a_database_error_stops_the_call_and_shows_no_caller(self):
         hook = self.hook()
@@ -159,6 +180,13 @@ class CallerHookTest(unittest.TestCase):
         with mock.patch.object(self.module.time, "monotonic", return_value=self.module.time.monotonic() + 3601):
             self.before(hook, request(call="new"))
         self.assertEqual(list(hook.calls), ["new"])
+
+    def test_old_calls_with_an_id_in_use_go_after_a_time(self):
+        hook, start = self.hook(), self.module.time.monotonic()
+        for after, call in ((0, "same"), (1, "other"), (3000, "same"), (3602, "same")):
+            with mock.patch.object(self.module.time, "monotonic", return_value=start + after):
+                self.before(hook, request(call=call))
+        self.assertEqual({c: len(v) for c, v in hook.calls.items()}, {"same": 2})
 
     def test_the_end_of_a_period_is_a_full_hour_or_midnight(self):
         now = datetime(2026, 12, 31, 23, 59, 59, tzinfo=timezone.utc)
