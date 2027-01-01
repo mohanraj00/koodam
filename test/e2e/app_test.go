@@ -482,7 +482,8 @@ var _ = Describe("Thin App", Ordered, Label("app"), func() {
 		file := filepath.Join(GinkgoT().TempDir(), "token")
 		Expect(os.WriteFile(file, []byte(token), 0o600)).To(Succeed())
 		trial := exec.Command("python3", "-B", "test/e2e/testdata/app_monitor_trial.py",
-			"--url", localURL, "--token-file", file, "--namespace", checks, "--app", appName, "--period", "5",
+			"--url", localURL, "--token-file", file, "--namespace", checks, "--app-namespace", appNS,
+			"--app", appName, "--period", "5",
 			"--cases", "healthy,http_500_after_claim,wrong_result,dependency_unavailable,stale_metrics")
 		out, err := utils.Run(trial)
 		Expect(err).NotTo(HaveOccurred(), out)

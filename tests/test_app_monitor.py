@@ -67,7 +67,7 @@ class AppMonitorTest(unittest.TestCase):
             "probe": {"url": self.app, "token_file": str(self.folder / "token"),
                       "expected": EXPECTED, "dependency_status": 503, "stale_seconds": 90,
                       "timeout_seconds": 1},
-            "metrics": {"namespace": "checks", "app": "catalogue", "error_share": 0.05,
+            "metrics": {"namespace": "checks", "app_namespace": "dev", "app": "catalogue", "error_share": 0.05,
                         "window_seconds": 120, "stale_seconds": 90},
             "batch": {"file": str(self.folder / "batch.prom"), "stale_seconds": 180},
             "routes": [self.route(self.serve(receiver.handler(store, TOKEN)))
@@ -331,12 +331,22 @@ class AppMonitorTest(unittest.TestCase):
                        lambda c: c["probe"].update(url="https://user:word@example.com/"),
                        lambda c: c["routes"].pop(), lambda c: c.update(app="<b>"),
                        lambda c: c.update(confirm=0), lambda c: c["metrics"].update(error_share=0),
-                       lambda c: c["metrics"].update(window_seconds=90)):
+                       lambda c: c["metrics"].update(window_seconds=90),
+                       lambda c: c["metrics"].update(app_namespace="dev,a=b")):
             config = copy.deepcopy(example)
             change(config)
             path.write_text(json.dumps(config))
             with self.assertRaises(ValueError):
                 monitor.load(path)
+
+    def test_scrape_selects_the_app_namespace(self):
+        # The check pods of 2 Apps with the same name are in one namespace.
+        listed = mock.Mock(stdout=b'{"items": []}')
+        with mock.patch.object(monitor.subprocess, "run", return_value=listed) as run, self.assertRaises(ValueError):
+            monitor.scrape({"namespace": "checks", "app_namespace": "dev", "app": "catalogue"})
+        command = run.call_args.args[0]
+        self.assertEqual(command[command.index("-l") + 1],
+                         "koodam.dev/claim-namespace=dev,koodam.dev/claim-app=catalogue")
 
     def test_counters(self):
         text = ('# TYPE koodam_app_requests_total counter\n'

@@ -13,6 +13,7 @@
   },
   "metrics": {
     "namespace": "koodam-system-checks",
+    "app_namespace": "dev",
     "app": "catalogue",
     "error_share": 0.05,
     "window_seconds": 120,

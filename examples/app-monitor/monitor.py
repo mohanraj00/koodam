@@ -142,7 +142,9 @@ def scrape(source):
     """Read each replica with the Kubernetes identity of the operator."""
     listed = subprocess.run(
         ["kubectl", "-n", source["namespace"], "get", "pods", "-l",
-         f"koodam.dev/claim-app={source['app']}", "--request-timeout=10s", "-o", "json"],
+         # The check pods of each App namespace are in one namespace.
+         f"koodam.dev/claim-namespace={source['app_namespace']},koodam.dev/claim-app={source['app']}",
+         "--request-timeout=10s", "-o", "json"],
         capture_output=True, check=True, timeout=15)
     replicas = {}
     for pod in json.loads(listed.stdout)["items"]:
@@ -375,7 +377,8 @@ def load(path):
         raise ValueError("The configuration is not complete.")
     if "metrics" in config:
         source = config["metrics"]
-        if not (NAME.fullmatch(source["namespace"]) and NAME.fullmatch(source["app"])
+        if not (NAME.fullmatch(source["namespace"]) and NAME.fullmatch(source["app_namespace"])
+                and NAME.fullmatch(source["app"])
                 and 0 < source["error_share"] <= 1
                 and 0 < source["stale_seconds"] < source["window_seconds"]):
             # With a shorter window, a failed scrape looks like an App with no request.

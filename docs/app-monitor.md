@@ -29,14 +29,14 @@ Copy [config.example.json](../examples/app-monitor/config.example.json) and chan
 |---|---|
 | `period_seconds`, `confirm` | The time between cycles, and the number of equal cycles before an incident opens or closes |
 | `probe` | The URL, the token file, the expected JSON value, the status of a dependency failure and the maximum age of a result |
-| `metrics` | The namespace of the check pods, the App name, the share of HTTP 5xx answers that gives an alert, the window and the maximum age of a scrape. The window must be longer than that age |
+| `metrics` | The namespace of the check pods, the namespace of the App, the App name, the share of HTTP 5xx answers that gives an alert, the window and the maximum age of a scrape. The window must be longer than that age |
 | `batch` | Optional. The snapshot file of [collect.py](batch-runs.md) and its maximum age |
 | `routes` | The primary route and the alternate route |
 | `acknowledge_seconds`, `max_attempts` | The time to wait for an acknowledgement, and the limit of the messages for one incident |
 
 An address must use HTTPS with a certificate that the monitor can verify. Set `ca_file` for a private certificate authority. Only `127.0.0.1` can use HTTP. The monitor follows no redirect.
 
-`metrics` uses `kubectl` with the identity of the operator. It finds each check pod of the App and reads its private metrics through an authenticated port forward ([metrics.md](metrics.md#app-ingress-metrics) has the permissions). The counters have no user, tenant, path or content.
+`metrics` uses `kubectl` with the identity of the operator. It finds each check pod of the App by the two labels for the namespace and the name of the App, and reads its private metrics through an authenticated port forward ([metrics.md](metrics.md#app-ingress-metrics) has the permissions). The counters have no user, tenant, path or content.
 
 Start the two processes, each with a service manager that starts it again:
 

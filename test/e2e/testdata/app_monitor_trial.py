@@ -62,7 +62,8 @@ class Trial:
             "probe": {"url": (url or self.args.url.rstrip("/")) + path,
                       "token_file": self.args.token_file, "expected": EXPECTED,
                       "dependency_status": 503, "stale_seconds": 3 * self.period},
-            "metrics": {"namespace": namespace or self.args.namespace, "app": self.args.app,
+            "metrics": {"namespace": namespace or self.args.namespace,
+                        "app_namespace": self.args.app_namespace, "app": self.args.app,
                         "error_share": 0.05, "window_seconds": 4 * self.period,
                         "stale_seconds": 3 * self.period},
             "batch": {"file": str(self.folder / "batch.prom"), "stale_seconds": 3 * self.period},
@@ -217,6 +218,7 @@ def main():
     parser.add_argument("--url", required=True)
     parser.add_argument("--token-file", required=True)
     parser.add_argument("--namespace", required=True, help="Namespace of the claim-check pods")
+    parser.add_argument("--app-namespace", required=True, help="Namespace of the App")
     parser.add_argument("--app", required=True)
     parser.add_argument("--period", type=int, default=30)
     parser.add_argument("--cases", default=",".join(CASES))
