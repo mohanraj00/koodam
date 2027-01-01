@@ -52,6 +52,8 @@ const (
 	anonymousTime = time.Minute
 	// anonymousActive is the largest number of open requests to an anonymous App for each Check.
 	anonymousActive = 200
+	// anonymousDrain is the longest time that the server reads the rest of a body after the answer.
+	anonymousDrain = time.Second
 )
 
 // AnonymousApp is an App that gets requests with no claim (docs/anonymous-apps.md). Only the
@@ -122,6 +124,10 @@ func (c *Check) serveAnonymous(rec *statusWriter, r *http.Request, span *Span, n
 	}
 	maps.DeleteFunc(r.Header, drop)
 	maps.DeleteFunc(r.Trailer, drop)
+	conn := http.NewResponseController(rec)
+	// After this function, the server reads the rest of the body before it uses or closes the
+	// connection. A sender that does not end its body must not keep the connection open.
+	defer func() { _ = conn.SetReadDeadline(time.Now().Add(anonymousDrain)) }()
 	refuse := func(reason string, status int) {
 		span.Outcome = reason
 		rec.Header().Set(ReasonHeader, reason)
@@ -133,7 +139,6 @@ func (c *Check) serveAnonymous(rec *statusWriter, r *http.Request, span *Span, n
 	r = r.WithContext(ctx)
 	// The context stops the App. The deadlines stop a sender that does not write or read. The
 	// write deadline is later, so that the sender can get the status.
-	conn := http.NewResponseController(rec)
 	if conn.SetReadDeadline(end) != nil || conn.SetWriteDeadline(end.Add(time.Second)) != nil {
 		refuse(ReasonAppBusy, http.StatusServiceUnavailable)
 		return
