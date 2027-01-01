@@ -143,7 +143,7 @@ class CallerHookTest(unittest.TestCase):
         data["proxy_server_request"]["headers"]["koodam-caller"] = "reader-2"
         self.refused(self.before(self.hook(), data), 403, "CallerMissing")
 
-    def fail(self, hook, call="c1"):
+    def attempt_fails(self, hook, call="c1"):
         event = getattr(hook, "async_log_failure_event", None)
         if event:
             asyncio.run(event({"litellm_call_id": self.ids[call]}, None, None, None))
@@ -151,19 +151,20 @@ class CallerHookTest(unittest.TestCase):
     def test_a_failed_call_adds_nothing(self):
         hook = self.hook()
         self.before(hook, request())
-        self.fail(hook)
+        self.attempt_fails(hook)
         self.assertEqual(hook.store.uses, {})
 
     def test_counts_a_call_that_is_successful_after_a_failed_attempt(self):
         hook = self.hook(requests=1)
         self.before(hook, request())
-        self.fail(hook)
+        self.attempt_fails(hook)
         self.after(hook, 1)
         self.assertEqual(hook.calls, {})
         self.refused(self.before(hook, request(call="c2")), 429, "CallerQuotaExceeded")
 
     def test_counts_each_call_for_its_own_caller_if_the_client_uses_one_id(self):
         hook, ids = self.hook(), []
+        hook.store.limits["library/branch-south"] = hook.store.limits[CUSTOMER]
         for caller, customer in (("reader-1", CUSTOMER), ("reader-2", CUSTOMER), ("reader-1", "library/branch-south")):
             self.before(hook, request(caller, customer))
             ids.append(self.ids["c1"])
