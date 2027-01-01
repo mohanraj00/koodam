@@ -192,6 +192,14 @@ The model file server serves the files of the registry items with a `download` k
 - **Test.** `internal/modelfiles/modelfiles_test.go`: `TestValidManifest`, `TestWrongSignature`, `TestChangedFile`, `TestWrongSize`, `TestRetiredItem`, `TestManifestChecks` and `TestFileRoute`. `cmd/koodam/model_test.go`: `TestModelFetch` and `TestModelFetchRefusals`. `test/chart/model_files_test.go`: `TestModelFilesServer` and `TestModelFilesRefusals`.
 - **Residual risk.** The routes have no caller check. Each client that can connect to the Service can get each manifest and each file that is not retired, and the `namespaces` key limits only the items of a manifest. Put your own access control in front of the Service if a file is not for each caller. A person who can read the Secret can sign a manifest. A client can use a valid manifest until it expires, so a registry change that removes an item has an effect on the clients at most after `modelFiles.manifestValidity`. A key rotation needs a new public key on each client.
 
+## T18. A provider key of a caller leaks or pays for a different call
+
+State: design for [#667](https://github.com/mohanraj00/koodam/issues/667). No release has this function.
+
+- **Threat.** The provider key of a caller goes into the gateway, a log or a record. Or a call uses the key of a different caller or of the operator.
+- **Control.** The egress proxy seals the key before the gateway gets the call. Only the relay can open it, one time and for one provider with one URL. The model entry for caller keys has no operator key, so a call with no correct sealed value fails. The relay gives a typed reason and no text of the provider. [gateway.md](gateway.md#a-provider-key-of-the-caller) has the full path.
+- **Residual risk.** The key is in the memory of the App, the egress proxy and the relay during the call. A person who controls one of them can read it. The App can send the key of one caller with the call of a different caller, and Koodam cannot find this.
+
 ## Out of scope
 
 - The security of LiteLLM, PostgreSQL, Kubernetes and the model providers.
