@@ -847,7 +847,8 @@ func main() {
 			Claim:             claim,
 			Recorder:          recorder,
 			Namespaces:        watched,
-		}, &controller.TenantQuotaReconciler{Client: mgr.GetClient(), Customers: gw,
+		}, &controller.TenantQuotaReconciler{Client: mgr.GetClient(), Customers: &gateway.SharedCustomers{
+			LiteLLM: gw, MaxAge: min(10*time.Second, tenantUsageInterval/3)},
 			Interval: tenantUsageInterval, Workers: tenantUsageWorkers})
 		if err != nil {
 			setupLog.Error(err, "Failed to create the App controllers")

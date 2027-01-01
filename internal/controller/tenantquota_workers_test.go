@@ -65,8 +65,10 @@ func syncedQuota(name, tenant string, age time.Duration) *corev1beta1.TenantQuot
 // A reconcile of one TenantQuota and the map of its events read only the TenantQuotas of its tenant.
 func TestTenantQuotaListsOnlyItsTenant(t *testing.T) {
 	var got []int
-	objs := []client.Object{syncedQuota("first", "north", time.Hour), syncedQuota("second", "north", 0)}
-	for i := range 20 {
+	const others = 20
+	objs := make([]client.Object, 0, others+2)
+	objs = append(objs, syncedQuota("first", "north", time.Hour), syncedQuota("second", "north", 0))
+	for i := range others {
 		objs = append(objs, syncedQuota(fmt.Sprintf("other-%d", i), fmt.Sprintf("south-%d", i), 0))
 	}
 	c := fake.NewClientBuilder().WithScheme(ingWorld(t).Scheme()).
@@ -148,11 +150,11 @@ func TestTenantQuotaChanged(t *testing.T) {
 		change func(*corev1beta1.TenantQuota)
 		want   bool
 	}{
-		"status":     {func(q *corev1beta1.TenantQuota) { q.Status.Requests = 7; q.ResourceVersion = "2" }, false},
-		"spec":       {func(q *corev1beta1.TenantQuota) { q.Generation++ }, true},
-		"finalizer":  {func(q *corev1beta1.TenantQuota) { q.Finalizers = nil }, true},
-		"delete":     {func(q *corev1beta1.TenantQuota) { q.DeletionTimestamp = &now }, true},
-		"new object": {func(q *corev1beta1.TenantQuota) { q.UID = "other" }, true},
+		"status write":       {func(q *corev1beta1.TenantQuota) { q.Status.Requests = 7; q.ResourceVersion = "2" }, false},
+		"new generation":     {func(q *corev1beta1.TenantQuota) { q.Generation++ }, true},
+		"finalizer removed":  {func(q *corev1beta1.TenantQuota) { q.Finalizers = nil }, true},
+		"deletion requested": {func(q *corev1beta1.TenantQuota) { q.DeletionTimestamp = &now }, true},
+		"new object":         {func(q *corev1beta1.TenantQuota) { q.UID = "second-uid" }, true},
 	} {
 		a := syncedQuota("quota", "north", 0)
 		b := a.DeepCopy()

@@ -40,6 +40,7 @@ const (
 	fieldSpend    = "spend"
 	fieldMax      = "max_budget"
 	fieldDuration = "budget_duration"
+	fieldUserID   = "user_id"
 )
 
 func TestTenantCustomerID(t *testing.T) {
@@ -67,7 +68,9 @@ type customerFake struct {
 	raceBudget, raceCustomer bool
 	// wrongRoute makes each customer path answer with the 404 of a wrong route.
 	wrongRoute bool
-	resetAt    string
+	// listFails makes the list of all customers fail.
+	listFails bool
+	resetAt   string
 }
 
 func newCustomerFake() *customerFake {
@@ -118,6 +121,20 @@ func (f *customerFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "/budget/delete":
 		delete(f.budgets, b["id"].(string))
 		_, _ = w.Write([]byte(`null`))
+	case "/customer/list":
+		if f.listFails {
+			fail(http.StatusInternalServerError, `{}`)
+			return
+		}
+		rows := []map[string]any{}
+		for id, c := range f.customers {
+			row := map[string]any{fieldUserID: id, fieldSpend: c[fieldSpend], fieldBudgetID: c[fieldBudgetID]}
+			if bid, ok := c[fieldBudgetID].(string); ok {
+				row["litellm_budget_table"] = f.budgets[bid]
+			}
+			rows = append(rows, row)
+		}
+		_ = json.NewEncoder(w).Encode(rows)
 	case "/customer/info":
 		id := r.URL.Query().Get("end_user_id")
 		c, ok := f.customers[id]
@@ -125,13 +142,13 @@ func (f *customerFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			fail(http.StatusNotFound, `{"error":{"message":"End User Id=`+id+` does not exist in db","type":"not_found","param":"end_user_id","code":"404"}}`)
 			return
 		}
-		out := map[string]any{"user_id": id, fieldSpend: c[fieldSpend], fieldBudgetID: c[fieldBudgetID]}
+		out := map[string]any{fieldUserID: id, fieldSpend: c[fieldSpend], fieldBudgetID: c[fieldBudgetID]}
 		if bid, ok := c[fieldBudgetID].(string); ok {
 			out["litellm_budget_table"] = f.budgets[bid]
 		}
 		_ = json.NewEncoder(w).Encode(out)
 	case "/customer/new":
-		id := b["user_id"].(string)
+		id := b[fieldUserID].(string)
 		if _, ok := f.customers[id]; ok || f.raceCustomer {
 			f.raceCustomer = false
 			if !ok {
@@ -143,7 +160,7 @@ func (f *customerFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		f.customers[id] = map[string]any{fieldSpend: 0.0, fieldBudgetID: b[fieldBudgetID]}
 		_, _ = w.Write([]byte(`{}`))
 	case "/customer/update":
-		f.customers[b["user_id"].(string)][fieldBudgetID] = b[fieldBudgetID]
+		f.customers[b[fieldUserID].(string)][fieldBudgetID] = b[fieldBudgetID]
 		_, _ = w.Write([]byte(`{}`))
 	case "/customer/delete":
 		id := b["user_ids"].([]any)[0].(string)
