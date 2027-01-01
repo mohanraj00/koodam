@@ -99,6 +99,7 @@ This runs one Agent on a local kind cluster, from a clean checkout. The bundled 
 | [Spend budgets](docs/spend-budgets.md) | `SpendBudget`: a spend limit for each day or month |
 | [Batch runs](docs/batch-runs.md) | A batch run as an Agent, with the egress proxy, the zone rule and a spend budget |
 | [Tenants](docs/tenants.md) | `TenantQuota`: a quota and a rate limit for each tenant of an App |
+| [Records of a model call](docs/records.md) | Each log, metric and table on the path of an App model call, and the data that it can have |
 | [The CLI](docs/cli.md) | Each `koodam` command |
 | [Spend API](docs/spend-api.md) | The runs, the spend and the budgets over HTTP |
 | [Operations page](docs/operations-page.md) | The read-only page of the spend API |

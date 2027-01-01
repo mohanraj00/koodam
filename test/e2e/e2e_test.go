@@ -210,44 +210,10 @@ var _ = Describe("Harness runs", Ordered, func() {
 
 var _ = Describe("Metrics", func() {
 	It("serves the metrics to an authorized scrape only", func() {
-		By("making a ServiceAccount that can read the metrics")
-		objs := []client.Object{
-			&corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Name: metricsName, Namespace: systemNS}},
-			&rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: metricsName}, Rules: []rbacv1.PolicyRule{
-				{NonResourceURLs: []string{"/metrics"}, Verbs: []string{"get"}}}},
-			&rbacv1.ClusterRoleBinding{ObjectMeta: metav1.ObjectMeta{Name: metricsName},
-				RoleRef:  rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: metricsName},
-				Subjects: []rbacv1.Subject{{Kind: rbacv1.ServiceAccountKind, Name: metricsName, Namespace: systemNS}}},
-		}
-		for _, o := range objs {
-			Expect(client.IgnoreAlreadyExists(k8s.Create(ctx, o))).To(Succeed())
-		}
-		tr, err := clientset.CoreV1().ServiceAccounts(systemNS).CreateToken(ctx, metricsName,
-			&authnv1.TokenRequest{}, metav1.CreateOptions{})
-		Expect(err).NotTo(HaveOccurred())
-
-		pf := forward(release+"-metrics-service", metricsPort+":8443")
-		defer func() { _ = pf.Process.Kill() }()
-		scrape := func(token string) (int, string) {
-			req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://127.0.0.1:"+metricsPort+"/metrics", nil)
-			Expect(err).NotTo(HaveOccurred())
-			if token != "" {
-				req.Header.Set("Authorization", "Bearer "+token)
-			}
-			// The metrics endpoint has a self-signed certificate.
-			c := &http.Client{Timeout: callTimeout, Transport: &http.Transport{
-				TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}} //nolint:gosec
-			resp, err := c.Do(req)
-			if err != nil {
-				return 0, ""
-			}
-			defer func() { _ = resp.Body.Close() }()
-			b, _ := io.ReadAll(resp.Body)
-			return resp.StatusCode, string(b)
-		}
+		token, scrape := managerMetrics()
 		By("scraping the metrics with the token")
 		Eventually(func(g Gomega) {
-			code, body := scrape(tr.Status.Token)
+			code, body := scrape(token)
 			g.Expect(code).To(Equal(http.StatusOK))
 			g.Expect(strings.Contains(body, "controller_runtime_reconcile_total")).To(BeTrue())
 		}, 2*time.Minute, time.Second).Should(Succeed())
@@ -567,4 +533,44 @@ func largestCall(keyHash string) float64 {
 	}
 	Expect(largest).To(BeNumerically(">", 0), "The spend logs have no call with a spend.")
 	return largest
+}
+
+// managerMetrics gives back a token that can read the metrics of the manager, and a function that
+// reads them with a token.
+func managerMetrics() (string, func(token string) (int, string)) {
+	By("making a ServiceAccount that can read the metrics")
+	objs := []client.Object{
+		&corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Name: metricsName, Namespace: systemNS}},
+		&rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: metricsName}, Rules: []rbacv1.PolicyRule{
+			{NonResourceURLs: []string{"/metrics"}, Verbs: []string{"get"}}}},
+		&rbacv1.ClusterRoleBinding{ObjectMeta: metav1.ObjectMeta{Name: metricsName},
+			RoleRef:  rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: metricsName},
+			Subjects: []rbacv1.Subject{{Kind: rbacv1.ServiceAccountKind, Name: metricsName, Namespace: systemNS}}},
+	}
+	for _, o := range objs {
+		Expect(client.IgnoreAlreadyExists(k8s.Create(ctx, o))).To(Succeed())
+	}
+	tr, err := clientset.CoreV1().ServiceAccounts(systemNS).CreateToken(ctx, metricsName,
+		&authnv1.TokenRequest{}, metav1.CreateOptions{})
+	Expect(err).NotTo(HaveOccurred())
+
+	pf := forward(release+"-metrics-service", metricsPort+":8443")
+	DeferCleanup(func() { _ = pf.Process.Kill(); _ = pf.Wait() })
+	return tr.Status.Token, func(token string) (int, string) {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://127.0.0.1:"+metricsPort+"/metrics", nil)
+		Expect(err).NotTo(HaveOccurred())
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		// The metrics endpoint has a self-signed certificate.
+		c := &http.Client{Timeout: callTimeout, Transport: &http.Transport{
+			TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}} //nolint:gosec
+		resp, err := c.Do(req)
+		if err != nil {
+			return 0, ""
+		}
+		defer func() { _ = resp.Body.Close() }()
+		b, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, string(b)
+	}
 }
