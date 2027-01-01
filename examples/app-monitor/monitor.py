@@ -47,6 +47,14 @@ def read_json(path):
         return None
 
 
+def read_token(path):
+    """Read a token of one line. The error of `http.client` for a bad header has its value."""
+    token = Path(path).read_bytes().strip().decode("ascii", "replace")
+    if not re.fullmatch(r"[!-~]+", token):
+        raise OSError("The token file does not have one line of printable ASCII text.")
+    return token
+
+
 class Lost(Exception):
     """The request went out, and no complete answer came back."""
 
@@ -63,8 +71,9 @@ def request(target, method, suffix="", body=None):
         connection = http.client.HTTPConnection(url.hostname, url.port, timeout=timeout)
     headers = {"Content-Type": "application/json"} if body is not None else {}
     if target.get("token_file"):
-        headers["Authorization"] = "Bearer " + Path(target["token_file"]).read_text().strip()
-    path = (url.path or "/") + suffix + (f"?{url.query}" if url.query else "")
+        headers["Authorization"] = "Bearer " + read_token(target["token_file"])
+    path = url.path.rstrip("/") + suffix if suffix else url.path or "/"
+    path += f"?{url.query}" if url.query else ""
     try:
         connection.connect()
         try:

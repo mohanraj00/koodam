@@ -8,6 +8,7 @@ from pathlib import Path
 import socket
 import tempfile
 import threading
+import traceback
 import unittest
 from unittest import mock
 
@@ -165,6 +166,38 @@ class AppMonitorTest(unittest.TestCase):
                     text += path.read_text()
                 self.assertNotIn(SECRET, text)
                 self.assertNotIn(TOKEN, text)
+
+    def test_a_bad_token_is_not_in_the_error(self):
+        for text in (f"{TOKEN}\n{SECRET}", f"{TOKEN}\r\nX-Other: 1", f"{TOKEN}\u2028", "", "a b"):
+            with self.subTest(text=text):
+                (self.folder / "token").write_text(text)
+                self.seen = None
+                with self.assertRaises(OSError) as caught:
+                    monitor.request(self.config["probe"], "GET")
+                shown = "".join(traceback.format_exception(caught.exception))
+                self.assertNotIn(TOKEN, shown)
+                self.assertNotIn(SECRET, shown)
+                self.assertIsNone(self.seen)
+                self.assertEqual(monitor.probe(self.config), "unreachable")
+
+    def test_the_path_has_one_slash(self):
+        lines = []
+
+        class Adapter(BaseHTTPRequestHandler):
+            def do_GET(self):
+                lines.append(self.requestline.split()[1])
+                self.send_response(200)
+                self.end_headers()
+
+            def log_message(self, *_):
+                pass
+
+        base = self.serve(Adapter)
+        for end, suffix in (("", ""), ("", "/alerts"), ("/", "/alerts"), ("/v1", "/alerts"),
+                            ("/v1/", "/alerts"), ("/v1/", ""), ("/v1?a=b", "/alerts")):
+            monitor.request({"url": base + end}, "GET", suffix)
+        self.assertEqual(lines, ["/", "/alerts", "/alerts", "/v1/alerts", "/v1/alerts", "/v1/",
+                                 "/v1/alerts?a=b"])
 
     def test_stopped_cluster(self):
         self.cycles(3)
