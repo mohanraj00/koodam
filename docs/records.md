@@ -46,6 +46,18 @@ The gateway database has more tables. The test searches each table that has a ro
 
 The chart gives the gateway no Redis and no response cache, so the gateway cache is not a store. It stays in the memory of the process, and the test cannot read it. The test result says "no store" for it.
 
+### The record of a caller
+
+State: design for [#666](https://github.com/mohanraj00/koodam/issues/666). No release has this function.
+
+With `spec.callers` in a `TenantQuota`, these records also have the caller label, for the current period only ([tenants.md](tenants.md#the-record-of-a-caller)):
+
+- the table `koodam.caller_use` in the gateway database, with the count of the requests and the spend;
+- `status.callers` of the `TenantQuota`, with the same two values;
+- the limits file, with the label of each caller at its limit.
+
+With no `spec.callers`, the tables of this page do not change.
+
 ## The settings that can store a body
 
 LiteLLM has settings that keep the body of a model call. The chart does not permit them in the bundled gateway:
