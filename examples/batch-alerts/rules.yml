@@ -1,0 +1,13 @@
+groups:
+- name: koodam-example-batch
+  rules:
+  - alert: BatchStartMissed
+    expr: |
+      koodam_example_batch_slot_missed == 1
+      and on (namespace, cronjob) (time() - koodam_example_batch_snapshot_timestamp_seconds < 120)
+      and on (namespace, cronjob) (time() >= koodam_example_batch_snapshot_timestamp_seconds)
+  - alert: BatchRunFailed
+    expr: |
+      koodam_example_batch_slot_failed == 1
+      and on (namespace, cronjob) (time() - koodam_example_batch_snapshot_timestamp_seconds < 120)
+      and on (namespace, cronjob) (time() >= koodam_example_batch_snapshot_timestamp_seconds)

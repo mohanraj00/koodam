@@ -258,3 +258,35 @@ zone:
 		}, 3*time.Minute, time.Second).Should(Equal(corev1beta1.AgentSucceeded))
 	})
 })
+
+var _ = Describe("Batch alert", Label("batch-alerts"), func() {
+	It("finds a failed batch Agent by the slot of the alert", func() {
+		const cronJob = "index-rebuild"
+		slot := strconv.FormatInt(time.Now().Unix(), 10)
+		agent := sampleAgent("index-rebuild-failed", "exit 17")
+		agent.Spec.Budget = resource.MustParse("0.01")
+		agent.Spec.DeadlineSeconds = 180
+		agent.Spec.Rules = nil
+		agent.Labels["batch.koodam.dev/schedule"] = cronJob
+		agent.Labels["batch.koodam.dev/slot"] = slot
+		Expect(k8s.Create(ctx, agent)).To(Succeed())
+		Eventually(func(g Gomega) {
+			g.Expect(k8s.Get(ctx, client.ObjectKeyFromObject(agent), agent)).To(Succeed())
+			g.Expect(agent.Status.Phase).To(Equal(corev1beta1.AgentFailed))
+		}, 3*time.Minute, time.Second).Should(Succeed())
+
+		By("reading the slot metric from the example observer")
+		out, err := utils.Run(exec.Command("python3", "examples/batch-alerts/collect.py",
+			"--namespace", runNS, "--cronjob", cronJob, "--first-slot", slot))
+		Expect(err).NotTo(HaveOccurred(), out)
+		Expect(out).To(ContainSubstring(fmt.Sprintf(
+			`koodam_example_batch_slot_failed{namespace="%s",cronjob="%s",slot="%s"} 1`, runNS, cronJob, slot)))
+
+		By("listing the failed Agent with the command in docs/batch-runs.md")
+		out, err = utils.Run(exec.Command("kubectl", "-n", runNS, "get", "agents",
+			"-l", "batch.koodam.dev/schedule="+cronJob+",batch.koodam.dev/slot="+slot,
+			"-o", `jsonpath={range .items[?(@.status.phase=="Failed")]}{.metadata.name}{"\n"}{end}`))
+		Expect(err).NotTo(HaveOccurred(), out)
+		Expect(strings.TrimSpace(out)).To(Equal(agent.Name))
+	})
+})
