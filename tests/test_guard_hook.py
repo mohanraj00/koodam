@@ -32,7 +32,7 @@ class HTTPError(Exception):
         self.status_code, self.detail = status_code, detail
 
 
-def load(policy=None):
+def load(policy=None, protected=None):
     """Load the hook with stand-ins for the 2 modules that only the gateway image has."""
     fastapi = types.ModuleType("fastapi")
     fastapi.HTTPException = HTTPError
@@ -42,6 +42,8 @@ def load(policy=None):
                "litellm.integrations": types.ModuleType("litellm.integrations"),
                "litellm.integrations.custom_logger": logger}
     env = {} if policy is None else {"KOODAM_GUARD_POLICY": json.dumps(policy)}
+    if protected is not None:
+        env["KOODAM_PROTECTED_APPS"] = protected
     spec = importlib.util.spec_from_file_location("koodam_guard_under_test", HOOK)
     module = importlib.util.module_from_spec(spec)
     with mock.patch.dict(sys.modules, modules), mock.patch.dict(os.environ, env, clear=True):
@@ -244,6 +246,30 @@ class HookTest(unittest.TestCase):
         self.assertIs(result, data)
         self.assertEqual([(l["outcome"], l["reason"], l["source"]) for l in lines],
                          [("error", "hook-error", "request")])
+
+    def test_a_protected_app_has_no_digest_and_no_model(self):
+        def key(namespace, app):
+            return types.SimpleNamespace(key_alias="kdapp-" + namespace + app,
+                                         metadata={"namespace": namespace, "app": app})
+
+        for action in ("record", "mark", "block"):
+            module = load({"action": action}, protected="team-a/shop,team-a/books")
+            _, lines = call(module, dict(chat(PLANTED), model="marker-model"), key("team-a", "shop"))
+            self.assertEqual(len(lines), 1)
+            self.assertEqual(set(lines[0]), {"v", "kind", "profile", "time", "outcome", "action", "policy", "rules",
+                                             "source", "bytes", "truncated", "namespace", "keyAlias"})
+            self.assertEqual((lines[0]["v"], lines[0]["profile"]), (2, "protected"))
+            self.assertEqual(lines[0]["rules"], ["override", "send-data"])
+        # A hook error has the same fields, and its reason is a fixed code.
+        with mock.patch.object(module, "blocks", side_effect=ValueError("marker-error")):
+            _, lines = call(module, chat(PLANTED), key("team-a", "shop"))
+        self.assertEqual((lines[0]["outcome"], lines[0]["reason"]), ("error", "hook-error"))
+        self.assertFalse({"digest", "model"} & set(lines[0]))
+        # A request cannot select the record, and each other key keeps the default record.
+        for other in (key("team-b", "shop"), key("team-a", "sho"), KEY):
+            _, lines = call(module, dict(chat(PLANTED), metadata={"namespace": "team-a", "app": "shop"}), other)
+            self.assertEqual((lines[0]["v"], lines[0]["model"]), (1, "model-a"))
+            self.assertTrue(lines[0]["digest"] and "profile" not in lines[0])
 
     def test_a_request_that_is_not_an_object(self):
         module = load()

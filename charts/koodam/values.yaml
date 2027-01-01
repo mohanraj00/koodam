@@ -383,7 +383,9 @@ apps:
   # The Apps whose records have no identifying field, as namespace/name, for example "dev/shop".
   # The claim check writes no caller and no tenant, and the egress proxy writes no address, host,
   # pod, user or run. The manager writes no tenant label for a namespace with a protected App.
-  # The log and the records of the gateway do not change, and they can have the tenant label.
+  # One App in the list turns off the access log and the error log of the bundled gateway for ALL
+  # its callers, also for the Apps, Agents and Workspaces that are not in the list. The egress
+  # record keeps the status and the reason. If you need both, run a separate gateway.
   # docs/protected-records.md has each record and the data that stays.
   protectedRecords: []
 
