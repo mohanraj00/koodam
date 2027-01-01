@@ -242,8 +242,11 @@ gateway:
 		}
 
 		By("making the planted calls from the Workspace pod")
+		// A public site can refuse a request with no User-Agent. The output has the start of the body, because
+		// the body of a refusal of the proxy has its reason.
 		out, err := kexec(wsPod, "bash", `exec 3<>/dev/tcp/example.com/80 && `+
-			`printf 'GET / HTTP/1.1\r\nHost: example.com\r\nConnection: close\r\n\r\n' >&3 && head -1 <&3`)
+			`printf 'GET / HTTP/1.1\r\nHost: example.com\r\nUser-Agent: koodam-e2e\r\nConnection: close\r\n\r\n' >&3 && `+
+			`head -c 1000 <&3`)
 		Expect(err).NotTo(HaveOccurred(), out)
 		Expect(out).To(HavePrefix("HTTP/1.1 200"))
 		out, err = kexec(wsPod, "bash", "HOME=/tmp timeout 30 git ls-remote https://github.com/mohanraj00/koodam HEAD")
