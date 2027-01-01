@@ -112,7 +112,7 @@ The names come from the AppVersion, and each process serves one version only. Th
 `2xx`, `3xx`, `4xx`, `5xx` or `unknown` (for example, an aborted answer). The decision reasons are `ok`,
 `syntax`, `algorithm`, `key`, `signature`, `issuer`, `audience`, `time`, `caller`, `tenant`, `claim-missing`,
 `claim-value`, `ZoneMismatch`, `UnknownTenant`, `ReservedTenant`, `TenantQuotaExceeded`,
-`TenantRateLimited` and `unknown`. The histogram uses the Prometheus default buckets. These fixed sets and
+`TenantRateLimited`, `anonymous`, `AppRateLimited`, `BodyTooLarge`, `AppBusy` and `unknown`. The histogram uses the Prometheus default buckets. These fixed sets and
 one pod's AppVersion names are the only sources of metric labels. The check uses no caller, tenant,
 request path, method, header, body, address or token as a metric label. All series start at zero and reset
 on a check process restart. Use `increase` or `rate` on each replica before a sum across replicas.

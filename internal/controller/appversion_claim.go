@@ -23,6 +23,8 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 
+	corev1beta1 "github.com/mohanraj00/koodam/api/v1beta1"
+	"github.com/mohanraj00/koodam/internal/appclaim"
 	"github.com/mohanraj00/koodam/internal/protect"
 )
 
@@ -44,9 +46,17 @@ const (
 	// reasonClaimOldPods is the reason of ClaimCheck=False until the last pod with the check
 	// container of an earlier release stops.
 	reasonClaimOldPods = "OldPods"
+	// reasonClaimAnonymousPods is the reason of ClaimCheck=False for an App that is not anonymous
+	// now, until its last anonymous check pod stops.
+	reasonClaimAnonymousPods = "AnonymousPods"
+	// anonymousFlag is the flag of a check pod that permits requests with no claim.
+	anonymousFlag = "--anonymous"
 	// reasonClaimOldPath is the reason of ClaimCheck=False while a version from an earlier release
 	// serves with the check container in its pods.
 	reasonClaimOldPath = "OldPath"
+	// reasonClaimAnonymous is the reason of ClaimCheck=False for an App that gets requests with no
+	// claim.
+	reasonClaimAnonymous = "Anonymous"
 	// condClaimCheck shows if the claim check protects the version.
 	condClaimCheck = "ClaimCheck"
 )
@@ -76,6 +86,15 @@ type AppClaimCheck struct {
 	Tenants AppTenantLimits
 	// Protected has the Apps whose spans have no caller and no tenant.
 	Protected protect.Apps
+	// Anonymous has the Apps that get requests with no claim, by namespace/name. Only the operator
+	// selects them.
+	Anonymous map[string]appclaim.AnonymousApp
+}
+
+// anonymous gives back the limits of the App of a version if it gets requests with no claim.
+func (c AppClaimCheck) anonymous(av *corev1beta1.AppVersion) (appclaim.AnonymousApp, bool) {
+	a, ok := c.Anonymous[av.Namespace+"/"+av.Spec.AppRef.Name]
+	return a, ok
 }
 
 func (c AppClaimCheck) enabled() bool { return c.Issuer != "" }
@@ -120,8 +139,8 @@ func (c AppClaimCheck) checkNames(pod *corev1.PodSpec) error {
 // this reconcile made the objects of the version and of its check equal to the template. Objects
 // that stay from an earlier template can send traffic to the app container with no check, so the
 // condition is not true for them. oldPods shows that a pod with the check container of an earlier
-// release stays.
-func (c AppClaimCheck) condition(policy metav1.ConditionStatus, applied, oldPods bool, generation int64) metav1.Condition {
+// release stays. anonymous shows that the App gets requests with no claim.
+func (c AppClaimCheck) condition(policy metav1.ConditionStatus, applied, oldPods, anonymous bool, generation int64) metav1.Condition {
 	cond := metav1.Condition{Type: condClaimCheck, Status: metav1.ConditionTrue, Reason: "Enforced",
 		Message:            "Each request to the version needs a signed claim of the issuer.",
 		ObservedGeneration: generation}
@@ -135,6 +154,9 @@ func (c AppClaimCheck) condition(policy metav1.ConditionStatus, applied, oldPods
 	case oldPods:
 		cond.Status, cond.Reason = metav1.ConditionFalse, reasonClaimOldPods
 		cond.Message = "A pod with the check container of an earlier release stays."
+	case anonymous:
+		cond.Status, cond.Reason = metav1.ConditionFalse, reasonClaimAnonymous
+		cond.Message = "The operator permits requests with no claim for this App (apps.anonymous)."
 	}
 	return cond
 }

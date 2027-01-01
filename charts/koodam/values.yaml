@@ -405,6 +405,16 @@ apps:
   # docs/protected-records.md has each record and the data that stays.
   protectedRecords: []
 
+  # The Apps that get requests with no claim. Each other App keeps the claim check. The check pods
+  # of such an App apply the limits of the full App and remove the address of the sender. An item
+  # needs app, maxBodyBytes and requestsPerSecond. burst is optional. The list needs
+  # claimCheck.issuer. docs/anonymous-apps.md has the rules and the limits. For example:
+  # - app: dev/counts
+  #   maxBodyBytes: 16384
+  #   requestsPerSecond: 50
+  #   burst: 50
+  anonymous: []
+
 # The zone of this install. One install is one zone: a workload, its model routes and its egress
 # stay in the zone of the install. docs/zones.md has the design, and the steps for 2 installs in
 # one cluster.

@@ -182,8 +182,11 @@ func loadModelPolicyOrExit(file string) *controller.ModelPolicy {
 
 // loadClaim reads the JWKS file of the App claim check and examines the configuration. With no
 // issuer, the check is off and the other values have no effect.
-func loadClaim(c controller.AppClaimCheck, jwksFile string) (controller.AppClaimCheck, error) {
+func loadClaim(c controller.AppClaimCheck, jwksFile, anonymous string) (controller.AppClaimCheck, error) {
 	if c.Issuer == "" {
+		if anonymous != "" {
+			return c, errors.New("--app-claim-anonymous needs --app-claim-issuer")
+		}
 		return controller.AppClaimCheck{}, nil
 	}
 	cfg := appclaim.Config{Issuer: c.Issuer, Audience: c.Audience, CallerClaim: c.CallerClaim, TenantClaim: c.TenantClaim,
@@ -209,6 +212,9 @@ func loadClaim(c controller.AppClaimCheck, jwksFile string) (controller.AppClaim
 		return c, err
 	}
 	c.JWKS = string(data)
+	if c.Anonymous, err = appclaim.ParseAnonymousApps(anonymous); err != nil {
+		return c, fmt.Errorf("--app-claim-anonymous: %w", err)
+	}
 	return c, nil
 }
 
@@ -499,7 +505,8 @@ func main() {
 	var testKeyRevokeWait time.Duration
 	var keyGrace, tenantUsageInterval time.Duration
 	var egress controller.EgressProxy
-	var egressPodLabels, appIngressNamespaces, appAPIServerEgress, claimJWKSFile, modelRegistryFile, protectedList string
+	var egressPodLabels, appIngressNamespaces, appAPIServerEgress, claimJWKSFile, modelRegistryFile string
+	var protectedList, anonymousList string
 	var egressTotalsPort int
 	var startGuard bool
 	var startGuardNamespaces string
@@ -574,6 +581,9 @@ func main() {
 			"Each header starts with "+appclaim.ClaimHeaderPrefix+".")
 	flag.StringVar(&claim.Namespace, "app-claim-namespace", "",
 		"The namespace of the check pods of the Apps. Only the operator must have access to it.")
+	flag.StringVar(&anonymousList, "app-claim-anonymous", "",
+		"A JSON list of the Apps that get requests with no claim, with app, maxBodyBytes, requestsPerSecond "+
+			"and burst. Empty: none.")
 	flag.StringVar(&protectedList, "protected-apps", "",
 		"The Apps with protected records, as namespace/name, separated by commas. Empty: none.")
 	flag.StringVar(&claimJWKSFile, "app-claim-jwks-file", "",
@@ -768,7 +778,7 @@ func main() {
 	claim.Image = installerImage
 	claim.Zone = zone
 	claim.Protected = protected
-	if claim, err = loadClaim(claim, claimJWKSFile); err == nil {
+	if claim, err = loadClaim(claim, claimJWKSFile, anonymousList); err == nil {
 		claim, err = loadTenantDefaults(claim, tenantDefaultRate, tenantDefaultBurst, tenantRefuseUnknown)
 	}
 	if err = errors.Join(err, checkClaimPolicy(claim, egress)); err != nil {
