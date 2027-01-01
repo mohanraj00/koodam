@@ -21,8 +21,10 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -409,6 +411,31 @@ func TestLoadStartGuard(t *testing.T) {
 	for _, c := range [][3]string{{"", "", ip}, {"", image, ""}, {"Not_A_Name", image, ip}} {
 		if _, err := loadStartGuard(true, c[0], c[1], c[2]); err == nil {
 			t.Errorf("%q: got no error", c)
+		}
+	}
+}
+
+// TestMain runs main in place of the tests if runMain is set. Then a test can start the
+// binary with flags.
+func TestMain(m *testing.M) {
+	if os.Getenv(runMain) != "" {
+		main()
+		os.Exit(0)
+	}
+	os.Exit(m.Run())
+}
+
+const runMain = "KOODAM_TEST_RUN_MAIN"
+
+// A list that is not valid stops the manager. Thus a wrong list never gives an App the default
+// record.
+func TestBadProtectedApps(t *testing.T) {
+	for _, list := range []string{"books", "dev/books,", "dev/*", "dev/shop books"} {
+		cmd := exec.CommandContext(t.Context(), os.Args[0], "--protected-apps="+list)
+		cmd.Env = append(os.Environ(), runMain+"=1")
+		out, err := cmd.CombinedOutput()
+		if _, ok := errors.AsType[*exec.ExitError](err); !ok || !strings.Contains(string(out), "is not namespace/name") {
+			t.Errorf("%q: the manager gives %v: %s", list, err, out)
 		}
 	}
 }

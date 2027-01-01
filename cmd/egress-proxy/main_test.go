@@ -26,6 +26,7 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"os"
+	"os/exec"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -231,6 +232,31 @@ func TestCheckLimits(t *testing.T) {
 	} {
 		if err := checkLimits(tc.replicas, tc.perNamespace, tc.maxLife); (err == nil) != tc.ok {
 			t.Errorf("%+v: got the error %v", tc, err)
+		}
+	}
+}
+
+// TestMain runs main in place of the tests if runMain is set. Then a test can start the
+// binary with flags.
+func TestMain(m *testing.M) {
+	if os.Getenv(runMain) != "" {
+		main()
+		os.Exit(0)
+	}
+	os.Exit(m.Run())
+}
+
+const runMain = "KOODAM_TEST_RUN_MAIN"
+
+// A list that is not valid stops the proxy. Thus a wrong list never gives an App the default
+// record.
+func TestBadProtectedApps(t *testing.T) {
+	for _, list := range []string{"shop", "dev/shop,", "dev/*", "dev/shop books"} {
+		cmd := exec.CommandContext(t.Context(), os.Args[0], "--protected-apps="+list)
+		cmd.Env = append(os.Environ(), runMain+"=1")
+		out, err := cmd.CombinedOutput()
+		if _, ok := errors.AsType[*exec.ExitError](err); !ok || !strings.Contains(string(out), "is not namespace/name") {
+			t.Errorf("%q: the proxy gives %v: %s", list, err, out)
 		}
 	}
 }

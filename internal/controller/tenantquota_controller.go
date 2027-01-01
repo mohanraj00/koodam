@@ -27,9 +27,12 @@ import (
 	"sync"
 	"time"
 
+	"github.com/go-logr/logr"
 	"k8s.io/apimachinery/pkg/api/equality"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/klog/v2"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -43,6 +46,7 @@ import (
 
 	corev1beta1 "github.com/mohanraj00/koodam/api/v1beta1"
 	"github.com/mohanraj00/koodam/internal/gateway"
+	"github.com/mohanraj00/koodam/internal/protect"
 	"github.com/mohanraj00/koodam/internal/tenanttoken"
 )
 
@@ -50,6 +54,8 @@ const (
 	// tenantQuotaFinalizer keeps a TenantQuota until the gateway customer is deleted or another
 	// TenantQuota in the namespace owns the label.
 	tenantQuotaFinalizer = "core.koodam.dev/tenantquota-customer"
+	// tenantQuotaController is the name of the controller in the log and the metrics.
+	tenantQuotaController = "tenantquota"
 	// DefaultTenantUsageInterval is the time between 2 reads of the use of a tenant.
 	DefaultTenantUsageInterval = 30 * time.Second
 	// DefaultTenantUsageWorkers is the maximum count of tenants that the controller reads at one time.
@@ -87,6 +93,8 @@ type TenantQuotaReconciler struct {
 	Workers int
 	// Now is the clock. If it is nil, the controller uses time.Now.
 	Now func() time.Time
+	// Protected has the Apps with protected records.
+	Protected protect.Apps
 	// busy has the ID of each customer that is in a reconcile.
 	busy sync.Map
 }
@@ -97,6 +105,11 @@ type TenantQuotaReconciler struct {
 
 // Reconcile makes the gateway customer equal to the spec and reads its use.
 func (r *TenantQuotaReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+	res, err := r.reconcile(ctx, req)
+	return res, r.logError(req.Namespace, err)
+}
+
+func (r *TenantQuotaReconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	q := &corev1beta1.TenantQuota{}
 	if err := r.Get(ctx, req.NamespacedName, q); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
@@ -233,7 +246,7 @@ func (r *TenantQuotaReconciler) release(ctx context.Context, q, owner *corev1bet
 		if err := r.Customers.DeleteCustomer(ctx, gateway.TenantCustomerID(q.Namespace, q.Spec.Tenant)); err != nil {
 			return tenantGatewayError(err)
 		}
-		logf.FromContext(ctx).Info("Deleted the gateway customer of a tenant", "tenant", q.Spec.Tenant)
+		r.logTenant(ctx, q, "Deleted the gateway customer of a tenant")
 	}
 	controllerutil.RemoveFinalizer(q, tenantQuotaFinalizer)
 	return r.Update(ctx, q)
@@ -322,9 +335,45 @@ func (r *TenantQuotaReconciler) setUsage(ctx context.Context, q *corev1beta1.Ten
 			"The requests of the status are a minimum."
 	}
 	if meta.SetStatusCondition(&q.Status.Conditions, cond) {
-		logf.FromContext(ctx).Info("The quota state of a tenant changed", "reason", cond.Reason,
-			"tenant", q.Spec.Tenant, "requests", q.Status.Requests, "spend", q.Status.Spend)
+		r.logTenant(ctx, q, "The quota state of a tenant changed", "reason", cond.Reason,
+			"requests", q.Status.Requests, "spend", q.Status.Spend)
 	}
+}
+
+// logError gives back the error for the manager log. An error of the Kubernetes API has the name of
+// the TenantQuota, and the name can be the tenant label. Thus in the namespace of a protected App,
+// the error has only the reason of the API.
+func (r *TenantQuotaReconciler) logError(namespace string, err error) error {
+	if err == nil || errors.Is(err, errTenantGateway) || !r.Protected.InNamespace(namespace) {
+		return err
+	}
+	return fmt.Errorf("a call to the Kubernetes API failed: reason %q", apierrors.ReasonForError(err))
+}
+
+// logConstructor gives back the logger of a reconcile. It has the fields of the default logger of
+// controller-runtime, but no name of a TenantQuota in the namespace of a protected App.
+func (r *TenantQuotaReconciler) logConstructor(base logr.Logger) func(*reconcile.Request) logr.Logger {
+	base = base.WithValues("controller", tenantQuotaController, "controllerGroup", corev1beta1.GroupVersion.Group,
+		"controllerKind", "TenantQuota")
+	return func(req *reconcile.Request) logr.Logger {
+		switch {
+		case req == nil:
+			return base
+		case r.Protected.InNamespace(req.Namespace):
+			return base.WithValues("namespace", req.Namespace)
+		}
+		return base.WithValues("TenantQuota", klog.KRef(req.Namespace, req.Name),
+			"namespace", req.Namespace, "name", req.Name)
+	}
+}
+
+// logTenant writes a line about a tenant. In the namespace of a protected App, the line has no
+// tenant label.
+func (r *TenantQuotaReconciler) logTenant(ctx context.Context, q *corev1beta1.TenantQuota, message string, fields ...any) {
+	if !r.Protected.InNamespace(q.Namespace) {
+		fields = append(fields, "tenant", q.Spec.Tenant)
+	}
+	logf.FromContext(ctx).Info(message, fields...)
 }
 
 func (r *TenantQuotaReconciler) setReady(q *corev1beta1.TenantQuota, status metav1.ConditionStatus, reason, message string) {
@@ -396,6 +445,7 @@ func (r *TenantQuotaReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		WithOptions(ctrlopts.Options{MaxConcurrentReconciles: workers}).
 		For(&corev1beta1.TenantQuota{}, changed).
 		Watches(&corev1beta1.TenantQuota{}, handler.EnqueueRequestsFromMapFunc(r.sameTenant), changed).
-		Named("tenantquota").
+		Named(tenantQuotaController).
+		WithLogConstructor(r.logConstructor(mgr.GetLogger())).
 		Complete(r)
 }

@@ -38,6 +38,7 @@ import (
 	"time"
 
 	"github.com/mohanraj00/koodam/internal/gateway"
+	"github.com/mohanraj00/koodam/internal/protect"
 	"github.com/mohanraj00/koodam/internal/tenanttoken"
 )
 
@@ -179,15 +180,21 @@ type Sink interface{ Write(Span) }
 type JSONSink struct {
 	mu  sync.Mutex
 	enc *json.Encoder
+	// Protected has the Apps with the record of protected.go. Set it before the first Write.
+	Protected protect.Apps
 }
 
 // NewJSONSink returns a sink that writes to w, for example os.Stdout.
 func NewJSONSink(w io.Writer) *JSONSink { return &JSONSink{enc: json.NewEncoder(w)} }
 
 func (s *JSONSink) Write(sp Span) {
+	var record any = sp
+	if protects(s.Protected, &sp) {
+		record = protectedSpan(&sp)
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	_ = s.enc.Encode(sp)
+	_ = s.enc.Encode(record)
 }
 
 var errDenied = errors.New("the address is not permitted")

@@ -167,6 +167,10 @@ spec:
         - "--app-ingress-namespaces={{ join "," . }}"
         {{- end }}
         {{- end }}
+        {{- with include "koodam.protectedApps" . }}
+        # The manager writes tenant names to its log also with no egress proxy.
+        - {{ printf "--protected-apps=%s" . | quote }}
+        {{- end }}
         {{- if $claim }}
         {{- with .Values.apps.claimCheck }}
         # Each request to an App needs a signed claim of this issuer.

@@ -149,3 +149,10 @@ thus the rules use the target ports of the proxy pods. The API server traffic ha
 {{ toYaml . }}
 {{- end }}
 {{- end -}}
+
+{{/* The Apps with the protected record (docs/protected-records.md), separated by commas. It is empty with no Apps. */}}
+{{- define "koodam.protectedApps" -}}
+{{- if .Values.apps.enabled -}}
+{{- join "," .Values.apps.protectedRecords -}}
+{{- end -}}
+{{- end -}}

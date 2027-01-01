@@ -62,6 +62,7 @@ import (
 	"github.com/mohanraj00/koodam/internal/controller"
 	"github.com/mohanraj00/koodam/internal/gateway"
 	runmetrics "github.com/mohanraj00/koodam/internal/metrics"
+	"github.com/mohanraj00/koodam/internal/protect"
 	// +kubebuilder:scaffold:imports
 )
 
@@ -146,6 +147,17 @@ func installScope(zone, namespaces string) ([]string, error) {
 		}
 	}
 	return splitNamespaces(namespaces)
+}
+
+// protectedAppsOrExit reads the list of --protected-apps. A list that is not valid stops the
+// manager, so a wrong list never gives an App the default records.
+func protectedAppsOrExit(list string) protect.Apps {
+	apps, err := protect.Parse(list)
+	if err != nil {
+		setupLog.Error(err, "The list of --protected-apps is not valid")
+		os.Exit(1)
+	}
+	return apps
 }
 
 // nolint:gocyclo
@@ -487,7 +499,7 @@ func main() {
 	var testKeyRevokeWait time.Duration
 	var keyGrace, tenantUsageInterval time.Duration
 	var egress controller.EgressProxy
-	var egressPodLabels, appIngressNamespaces, appAPIServerEgress, claimJWKSFile, modelRegistryFile string
+	var egressPodLabels, appIngressNamespaces, appAPIServerEgress, claimJWKSFile, modelRegistryFile, protectedList string
 	var egressTotalsPort int
 	var startGuard bool
 	var startGuardNamespaces string
@@ -562,6 +574,8 @@ func main() {
 			"Each header starts with "+appclaim.ClaimHeaderPrefix+".")
 	flag.StringVar(&claim.Namespace, "app-claim-namespace", "",
 		"The namespace of the check pods of the Apps. Only the operator must have access to it.")
+	flag.StringVar(&protectedList, "protected-apps", "",
+		"The Apps with protected records, as namespace/name, separated by commas. Empty: none.")
 	flag.StringVar(&claimJWKSFile, "app-claim-jwks-file", "",
 		"The file with the JWKS of the issuer. The manager reads it at its start.")
 	flag.StringVar(&modelRegistryFile, "model-registry-file", "",
@@ -615,6 +629,8 @@ func main() {
 	flag.Parse()
 
 	ctrl.SetLogger(zap.New(zap.UseFlagOptions(&opts)))
+
+	protected := protectedAppsOrExit(protectedList)
 
 	// if the enable-http2 flag is false (the default), http/2 should be disabled
 	// due to its vulnerabilities. More specifically, disabling http/2 will
@@ -751,6 +767,7 @@ func main() {
 	}
 	claim.Image = installerImage
 	claim.Zone = zone
+	claim.Protected = protected
 	if claim, err = loadClaim(claim, claimJWKSFile); err == nil {
 		claim, err = loadTenantDefaults(claim, tenantDefaultRate, tenantDefaultBurst, tenantRefuseUnknown)
 	}
@@ -849,7 +866,7 @@ func main() {
 			Namespaces:        watched,
 		}, &controller.TenantQuotaReconciler{Client: mgr.GetClient(), Customers: &gateway.SharedCustomers{
 			LiteLLM: gw, MaxAge: min(10*time.Second, tenantUsageInterval/3)},
-			Interval: tenantUsageInterval, Workers: tenantUsageWorkers})
+			Interval: tenantUsageInterval, Workers: tenantUsageWorkers, Protected: protected})
 		if err != nil {
 			setupLog.Error(err, "Failed to create the App controllers")
 			os.Exit(1)
