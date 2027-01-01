@@ -88,11 +88,13 @@ type fakeConn struct {
 	errDelay time.Duration
 	// closeAtEnd, if set, closes the connection when the remote side ends.
 	closeAtEnd bool
-	closed     chan bool
-	once       sync.Once
-	got        bytes.Buffer
-	headers    []http.Header
-	done       chan struct{}
+	// holdClose, if set, keeps the close of the data stream open after the remote side ends.
+	holdClose chan struct{}
+	closed    chan bool
+	once      sync.Once
+	got       bytes.Buffer
+	headers   []http.Header
+	done      chan struct{}
 }
 
 func newFakeConn(errMsg string) *fakeConn {
@@ -123,7 +125,13 @@ func (c *fakeConn) CreateStream(h http.Header) (httpstream.Stream, error) {
 		}
 	}()
 	return &fakeStream{Reader: fromRemote, Writer: toRemote, headers: h,
-		close: toRemote.Close,
+		close: func() error {
+			err := toRemote.Close()
+			if c.holdClose != nil {
+				<-c.holdClose
+			}
+			return err
+		},
 		reset: func() error {
 			_ = toRemote.Close()
 			return fromRemote.Close()
@@ -369,5 +377,24 @@ func TestSpdyDialRedirect(t *testing.T) {
 	}
 	if n := hits.Load(); n != 0 {
 		t.Errorf("the second server got %d requests, want 0", n)
+	}
+}
+
+// TestTunnelStdinErrorBeforeRemoteEnd checks that forward returns the stdin error also when the
+// remote side ends first. The close of the data stream ends the remote side, and it returns only
+// after forward ends. Thus the order of the two events is fixed (#653).
+func TestTunnelStdinErrorBeforeRemoteEnd(t *testing.T) {
+	c := newFakeConn("")
+	c.holdClose = make(chan struct{})
+	defer close(c.holdClose)
+	done := make(chan error, 1)
+	go func() { done <- forward(context.Background(), c, errReader{}, io.Discard, 50*time.Millisecond) }()
+	select {
+	case err := <-done:
+		if err == nil || !strings.Contains(err.Error(), "stdin failed") {
+			t.Errorf("got %v, want the stdin error", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("forward did not end after a stdin error")
 	}
 }
