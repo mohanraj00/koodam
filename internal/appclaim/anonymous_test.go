@@ -34,6 +34,8 @@ import (
 const (
 	anonymousMarker = "192.0.2.77"
 	anonymousBody   = 8
+	// anonymousWide is a limits file that refuses no request of a test.
+	anonymousWide = `{"app":{"rate":1000,"burst":1000}}`
 )
 
 func TestParseAnonymousApps(t *testing.T) {
@@ -94,7 +96,7 @@ func anonymousCheck(t *testing.T, limits string, app http.HandlerFunc) (*httptes
 func TestAnonymousAppGetsNoSender(t *testing.T) {
 	var got http.Header
 	var trailer http.Header
-	srv, spans := anonymousCheck(t, `{"app":{"rate":1000,"burst":1000}}`, func(w http.ResponseWriter, r *http.Request) {
+	srv, spans := anonymousCheck(t, anonymousWide, func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.Copy(io.Discard, r.Body)
 		got, trailer = r.Header.Clone(), r.Trailer.Clone()
 		w.WriteHeader(http.StatusAccepted)
@@ -228,7 +230,7 @@ func TestAnonymousNeedsTheLimit(t *testing.T) {
 func TestAnonymousRequestEnds(t *testing.T) {
 	const long = 300 * time.Millisecond
 	ended := make(chan struct{}, 3)
-	srv, spans := anonymousCheck(t, `{"app":{"rate":1000,"burst":1000}}`, func(w http.ResponseWriter, r *http.Request) {
+	srv, spans := anonymousCheck(t, anonymousWide, func(w http.ResponseWriter, r *http.Request) {
 		defer func() { ended <- struct{}{} }()
 		switch r.URL.Path {
 		case "/body":
@@ -279,7 +281,7 @@ func TestAnonymousRequestEnds(t *testing.T) {
 
 func TestAnonymousOpenRequests(t *testing.T) {
 	started, release := make(chan struct{}), make(chan struct{})
-	srv, spans := anonymousCheck(t, `{"app":{"rate":1000,"burst":1000}}`, func(_ http.ResponseWriter, r *http.Request) {
+	srv, spans := anonymousCheck(t, anonymousWide, func(_ http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/wait" {
 			started <- struct{}{}
 			<-release
@@ -316,5 +318,48 @@ func TestAnonymousOpenRequests(t *testing.T) {
 	srv.Close()
 	if !strings.Contains(spans.String(), `"outcome":"AppBusy"`) {
 		t.Errorf("spans: %s", spans)
+	}
+}
+
+// After an answer, a body with no end does not keep the connection open.
+func TestAnonymousConnectionEnds(t *testing.T) {
+	const chunked = "POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n1\r\nx\r\n"
+	for name, c := range map[string]struct {
+		limits, request, want string
+		active                int64
+	}{
+		"rate":   {`{"app":{"rate":0.001,"burst":1}}`, chunked, "429", 0},
+		"busy":   {anonymousWide, chunked, "503", 1},
+		"length": {anonymousWide, "POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 99\r\n\r\nx", "413", 0},
+		"app":    {anonymousWide, chunked, "202", 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			srv, _ := anonymousCheck(t, c.limits, func(w http.ResponseWriter, _ *http.Request) {
+				// The App answers before it gets the full body.
+				_ = http.NewResponseController(w).EnableFullDuplex()
+				w.WriteHeader(http.StatusAccepted)
+			})
+			check := srv.Config.Handler.(*Check)
+			check.maxActive = 1
+			check.active.Add(c.active)
+			if name == "rate" {
+				check.Tenants.AllowApp(time.Now())
+			}
+			conn, err := (&net.Dialer{}).DialContext(t.Context(), "tcp", srv.Listener.Addr().String())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = conn.Close() }()
+			if _, err := io.WriteString(conn, c.request); err != nil {
+				t.Fatal(err)
+			}
+			// The limit of the request is 1 minute, so the answer and the end must come before it.
+			_ = conn.SetReadDeadline(time.Now().Add(20 * time.Second))
+			answer, err := io.ReadAll(conn)
+			if err != nil || !strings.HasPrefix(string(answer), "HTTP/1.1 "+c.want) {
+				t.Errorf("error %v, answer %q", err, answer)
+			}
+		})
 	}
 }
