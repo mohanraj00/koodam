@@ -192,6 +192,14 @@ The model file server serves the files of the registry items with a `download` k
 - **Test.** `internal/modelfiles/modelfiles_test.go`: `TestValidManifest`, `TestWrongSignature`, `TestChangedFile`, `TestWrongSize`, `TestRetiredItem`, `TestManifestChecks` and `TestFileRoute`. `cmd/koodam/model_test.go`: `TestModelFetch` and `TestModelFetchRefusals`. `test/chart/model_files_test.go`: `TestModelFilesServer` and `TestModelFilesRefusals`.
 - **Residual risk.** The routes have no caller check. Each client that can connect to the Service can get each manifest and each file that is not retired, and the `namespaces` key limits only the items of a manifest. Put your own access control in front of the Service if a file is not for each caller. A person who can read the Secret can sign a manifest. A client can use a valid manifest until it expires, so a registry change that removes an item has an effect on the clients at most after `modelFiles.manifestValidity`. A key rotation needs a new public key on each client.
 
+## T19. One caller uses the quota of its tenant, or its record stays too long
+
+State: design for [#666](https://github.com/mohanraj00/koodam/issues/666). No release has this function.
+
+- **Threat.** One caller uses the full quota of a tenant, so the other callers get refusals. Or the code in an App pod makes the gateway count a call for a different caller. Or a record shows the activity of a caller after the period.
+- **Control.** The signed tenant token has the caller label, and the egress proxy sets the caller of a model call only from this token. The gateway refuses a caller at its limit. The record of a caller has only a count and a spend, and it goes at the end of the period. [tenants.md](tenants.md#the-limits-of-a-caller) has the rules.
+- **Residual risk.** An App can use the token of one caller for a different caller until the token expires. Calls at the same time can go above the limit. A backup, the audit log and the App ingress spans can keep a caller label after the period. A person who can read the status of a `TenantQuota` can see the use of each caller in the current period.
+
 ## Out of scope
 
 - The security of LiteLLM, PostgreSQL, Kubernetes and the model providers.

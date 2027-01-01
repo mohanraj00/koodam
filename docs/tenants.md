@@ -201,6 +201,74 @@ The command shows 1 line for each `TenantQuota` of the namespace that is `Ready`
 
 The use of a tenant includes its model calls through each App in the namespace, also for a `TenantQuota` with an `appRef`.
 
+## The limits of a caller
+
+State: design for [#666](https://github.com/mohanraj00/koodam/issues/666). No release has this function.
+
+A caller is the caller label of the signed claim (`apps.claimCheck.callerClaim`). A `TenantQuota` can give each caller of its tenant the same limits. Thus one caller cannot use the full quota of the tenant.
+
+```yaml
+spec:
+  tenant: branch-north
+  period: Day
+  spend: "5"
+  callers:
+    requests: 200
+    spend: "0.20"
+    rateLimit:
+      requestsPerSecond: "1"
+      burst: 5
+```
+
+| Field | Rule |
+|---|---|
+| `callers.requests` | Optional. The maximum count of model calls of one caller in one period of the tenant. |
+| `callers.spend` | Optional. The maximum spend of one caller in one period of the tenant. |
+| `callers.rateLimit` | Optional. The rate limit of one caller, with the same fields and the same division between the check pods as `rateLimit`. |
+
+- `callers: {}` sets no limit, and counts the use of each caller.
+- With no `callers`, Koodam keeps no record of a caller, and the model calls stay as they are.
+- The limits of the tenant stay. Each call counts for the caller and for the tenant.
+- There is no object for one caller. Each caller of a tenant has the same limits.
+
+`callers` needs the bundled gateway, the egress proxy, `apps.claimCheck.tenantClaim` and the tenant token. Without one of these, `Ready` is `False` with the reason `CallersNotAvailable`, and the message names the missing part.
+
+### The path of a call
+
+1. The claim check puts the caller label in the signed tenant token, together with the tenant label.
+2. The egress proxy examines the token. It removes the header `Koodam-Caller` of the pod, and it sets this header from the token. Thus the code in the pod cannot select the caller.
+3. A hook of the gateway reads the header and removes it before the gateway makes its own records. It refuses a caller at its limit.
+4. After a model call that succeeds, the hook adds 1 request and the cost of the call to the record of the caller.
+
+### The refusals
+
+| Reason | Status | Who refuses |
+|---|---|---|
+| `CallerRateLimited` | `429` | The claim check. The token bucket of the caller is empty. `Retry-After` gives the seconds until the next token. |
+| `CallerQuotaExceeded` | `429` | The gateway refuses a model call of a caller at its limit. The claim check refuses each request of this caller after it reads the mark from the limits file. |
+| `CallerMissing` | `403` | The gateway. The tenant has `callers`, and the model call has no caller label. An old token of the time before the upgrade gives this refusal until it expires. |
+| `CallerLabelNotASCII` | `403` | The egress proxy. The caller label cannot be the value of a header. |
+
+The claim check examines the caller first, and then the tenant. A request that the caller limit refuses uses no token of the tenant.
+
+### The record of a caller
+
+The record has the customer ID of the tenant, the caller label, the start of the period, the count of the requests and the spend. It has no model input, no model name and no time of a call. It is in its own schema `koodam` in the gateway database. The records that the gateway makes for each call have no caller label.
+
+- The record is for the current period only. The hook deletes the records of an old period at the start of the next period. If the gateway is down at that time, it deletes them when it starts.
+- The controller reads the records at each `tenants.usageInterval`. It writes the callers with the highest spend to `status.callers`, with a maximum of 500, and the number of all callers to `status.callerCount`. At the first read after the end of a period, it removes the callers of that period from the status and from the limits file.
+- The totals of the tenant stay as they are now.
+- Select a claim with a random value for `apps.claimCheck.callerClaim`. Do not use an email address or a name.
+
+`koodam usage --by caller -n shop` shows the tenant, the caller, the requests and the spend of the current period from `status.callers`.
+
+### The limits of accuracy
+
+- The gateway examines the limit before a call and adds the cost after it. Calls that run at the same time can thus go above the limit by the cost of these calls.
+- The claim check gets the mark at the same speed as the mark of a tenant. Until then, a request of a caller at its limit gets to the App, and its model calls get the refusal from the gateway.
+- An App can use the token of one caller for a model call of a different caller until the token expires. It cannot use the label of a caller that sent no request in that time.
+- Koodam does not delete a caller label from a database backup, from the audit log or the etcd history of Kubernetes, or from the App ingress spans, which have the caller label of each request. Set the retention of these places to agree with your own rule.
+
 ## How exact the limits are
 
 Koodam has no count that all the pods share before each request. A limit that comes from the state of one pod, or from a read at an interval, is thus not exact. A tenant can get more than a limit in these cases:
