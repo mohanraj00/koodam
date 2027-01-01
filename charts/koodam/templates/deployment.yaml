@@ -146,6 +146,7 @@ spec:
         - {{ printf "--app-api-server-egress=%s" (mustToJson .) | quote }}
         {{- end }}
         - {{ printf "--tenant-usage-interval=%s" .Values.tenants.usageInterval | quote }}
+        - {{ printf "--tenant-usage-workers=%d" (int .Values.tenants.usageWorkers) | quote }}
         {{- $rate := .Values.tenants.defaultQuota.rateLimit }}
         {{- if or .Values.tenants.refuseUnknown $rate.requestsPerSecond $rate.burst }}
         {{- if not (and $claim .Values.apps.claimCheck.tenantClaim) }}

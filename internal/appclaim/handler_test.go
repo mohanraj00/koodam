@@ -126,7 +126,7 @@ func TestUpstreamAndStatus(t *testing.T) {
 	r.Header.Set(tenanttoken.Header, "signed")
 	rec := httptest.NewRecorder()
 	w := &statusWriter{ResponseWriter: rec, status: http.StatusOK}
-	Upstream("127.0.0.1", n).ServeHTTP(w, r)
+	Upstream("127.0.0.1", n, false).ServeHTTP(w, r)
 	if w.status != http.StatusTeapot || rec.Body.String() != "tea" || host != "shop.example.com" ||
 		!strings.HasPrefix(forwarded, "203.0.113.7, ") || w.Unwrap() != rec || caller != "alice" || token != "signed" {
 		t.Errorf("status %d, body %q, host %q, forwarded %q, caller %q, token %q", w.status, rec.Body.String(), host,
@@ -136,7 +136,7 @@ func TestUpstreamAndStatus(t *testing.T) {
 	// With no app, the answer has a fixed text and no detail of the error.
 	app.Close()
 	rec = httptest.NewRecorder()
-	Upstream("127.0.0.1", n).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "http://shop.example.com/", nil))
+	Upstream("127.0.0.1", n, false).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "http://shop.example.com/", nil))
 	if rec.Code != http.StatusBadGateway || rec.Body.String() != "The app did not answer.\n" {
 		t.Errorf("status %d, body %q", rec.Code, rec.Body.String())
 	}
@@ -162,7 +162,7 @@ func TestUpstreamKeepsConnections(t *testing.T) {
 	defer app.Close()
 	_, port, _ := net.SplitHostPort(app.Listener.Addr().String())
 	n, _ := strconv.Atoi(port)
-	check := httptest.NewServer(Upstream("127.0.0.1", n))
+	check := httptest.NewServer(Upstream("127.0.0.1", n, false))
 	defer check.Close()
 	client := &http.Client{Transport: &http.Transport{MaxIdleConnsPerHost: callers}}
 	// In each round, all callers have an open request at the same time.

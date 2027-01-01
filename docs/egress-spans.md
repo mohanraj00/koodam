@@ -39,6 +39,8 @@ The egress proxy writes 1 JSON line to its stdout for each call from an Agent po
 | `user` | string | no | The value of the pod label `koodam.dev/user`, or `unknown`. |
 | `app` | string | no | The value of the pod label `koodam.dev/app`. Only for an App pod. |
 | `appVersion` | string | no | The value of the pod label `koodam.dev/app-version`. Only for an App pod. |
+| `keySource` | string | no | `caller` for a model call with the provider key of a caller ([gateway.md](gateway.md#a-provider-key-of-the-caller)). |
+| `keyProvider` | string | no | The name of the provider of this key. The span has no data of the key. |
 | `claimed` | boolean | no | `true` if the pod sent an `X-Koodam-Run` or `X-Koodam-User` header. The span does not hold the value. |
 | `zone` | string | no | The zone of the install (`zone.name`). It is not the zone of the host. An install with no zone has no such field. |
 | `by` | string | no | Only for `control`. The user that started or released the quarantine: `spec.user` or `spec.release.user` of the Hold. |

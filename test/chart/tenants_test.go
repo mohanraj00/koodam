@@ -34,6 +34,13 @@ func TestTenantValues(t *testing.T) {
 	if err != nil || !strings.Contains(apps, `"`+interval+`=2m"`) {
 		t.Fatalf("the install with the Apps does not have the read interval: %v", err)
 	}
+	if !strings.Contains(apps, `"--tenant-usage-workers=8"`) {
+		t.Error("the install with the Apps does not have the default count of workers")
+	}
+	apps4, err := helmTemplate(t, "", "apps.enabled=true", "tenants.usageWorkers=4")
+	if err != nil || !strings.Contains(apps4, `"--tenant-usage-workers=4"`) {
+		t.Errorf("the install does not have the count of workers of the values: %v", err)
+	}
 	for _, s := range []string{rate, burst, refuse} {
 		if strings.Contains(apps, s) {
 			t.Errorf("the default install with the Apps has %q", s)

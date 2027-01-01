@@ -119,7 +119,7 @@ on a check process restart. Use `increase` or `rate` on each replica before a su
 
 The check can accept a claim (`reason="ok"`) and send an HTTP 500 from the App (`status_class="5xx"`).
 An HTTP 200 does not show that the operation in the App gave the correct result. An external probe that
-checks a synthetic result is necessary for that. The metrics cover requests that reach a check handler.
+checks a synthetic result is necessary for that ([app-monitor.md](app-monitor.md)). The metrics cover requests that reach a check handler.
 For example, a Gateway failure before a check gets a request has no sample in these metrics. When the
 claim check is off, Koodam has no source for these request metrics.
 

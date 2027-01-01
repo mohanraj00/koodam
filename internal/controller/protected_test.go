@@ -110,6 +110,7 @@ func TestTenantQuotaProtectedLog(t *testing.T) {
 		q := limitsQuota(name, c.namespace, label, nil)
 		q.Finalizers = []string{tenantQuotaFinalizer}
 		cl := fake.NewClientBuilder().WithScheme(ingWorld(t).Scheme()).WithObjects(&q).WithStatusSubresource(&q).
+			WithIndex(&corev1beta1.TenantQuota{}, tenantQuotaIndex, tenantQuotaLabel).
 			WithInterceptorFuncs(interceptor.Funcs{SubResourceUpdate: func(ctx context.Context, cl client.Client, sub string,
 				obj client.Object, opts ...client.SubResourceUpdateOption) error {
 				if c.apiErr != nil {

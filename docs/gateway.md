@@ -367,6 +367,68 @@ Do not put a key value in `modelList`. Helm writes `modelList` into a ConfigMap 
 
 Each item of `extraEnvFromSecrets` needs `name`, `secretName` and `secretKey`. The `name` must not be a variable of [the settings that can store a body](records.md#the-settings-that-can-store-a-body). The `name` must not be `LITELLM_MASTER_KEY`, `POSTGRES_PASSWORD`, `DATABASE_URL` or a variable of Koodam that starts with `KOODAM_`, because the chart sets these variables. If you change a key in the Secret, restart LiteLLM with `kubectl rollout restart deployment/<fullname>-litellm`.
 
+### A provider key of the caller
+
+State: design for [#667](https://github.com/mohanraj00/koodam/issues/667). No release has this function.
+
+An App can send the provider key of its caller with one model call. Koodam uses the key for this call only. This function is only for the bundled gateway and for the key of an AppVersion. The key of an Agent run or of a Workspace cannot use it.
+
+The operator names each provider with one URL, and permits the function for each model route:
+
+```yaml
+gateway:
+  bundled:
+    callerKeys:
+      providers:
+        - name: openai
+          api: openai
+          url: https://api.openai.com/v1
+      routes:
+        - model: assistant
+          provider: openai
+```
+
+`api` is `openai` or `anthropic`. It selects the header that has the key.
+
+The App sends the header `Koodam-Provider-Key: <provider> <key>` with the model call. The provider name must be the provider of the route. The path must be `/v1/chat/completions`, `/v1/responses`, `/v1/embeddings` or `/v1/messages`. A call with no such header uses the key of the operator.
+
+#### The path of the key
+
+1. The egress proxy examines the source pod and the gateway key of the call, as for each model call. `AppKeyOutOfPod` and `KeyScanLimit` still apply.
+2. The proxy removes the header. It seals the key with the public key of the relay (HPKE, RFC 9180). The sealed value is only for this provider name, and it has an expiry time.
+3. The gateway gets only the sealed value and the provider name. A hook of the gateway examines if the route permits this provider. Then the gateway sends the call to a second model entry for the route, `caller/<model>`. This entry has the address of the relay and no operator key. A client cannot ask for this entry by its name.
+4. The relay opens the value, sends the call to the provider with the key, and then drops the key. It accepts each sealed value one time.
+
+The relay makes its private key in memory when it starts. The private key is not in a Secret or on a disk. The relay has one replica, so that the check for a second use is complete. After a restart, the relay cannot open an old sealed value, and the client must send the call again.
+
+If a sealed value is missing, old, used or not correct, the relay refuses the call. It never uses the key of the operator in its place.
+
+#### The refusals of a caller key
+
+| Reason | Condition |
+|---|---|
+| `CallerKeyNotAllowed` | The route has no `callerKeys` entry, the path is a different one, or the pod is not a pod of an App. |
+| `CallerKeyProviderMismatch` | The provider in the header is not the provider of the route. |
+| `CallerKeyInvalid` | The header has no provider or no key, occurs more than one time, or is too long. |
+| `CallerKeyRelayDown` | The egress proxy cannot get the public key of the relay. |
+| `CallerKeySealRefused` | The relay cannot accept the sealed value. |
+| `CallerKeyProviderRefused` | The provider refused the key. |
+| `CallerKeyProviderLimited` | The provider has a limit for the key. |
+| `CallerKeyProviderFailed` | The provider gave a different error. |
+
+The relay does not send the error text of the provider, because this text can contain a part of the key. It gives each provider error to the gateway as HTTP 400 with the reason. With a status such as 401, the gateway stops the route for all callers for a time. One bad key would then refuse the calls of other callers.
+
+#### The usage record and the limits
+
+- The egress span of a call with a caller key has `keySource` with the value `caller`, and the provider name. The spend record of the gateway has the model entry `caller/<model>`. They have no key value and no hash of a key.
+- A call with a caller key adds its requests and tokens to the usage of the tenant. It adds no spend to the tenant or to the gateway key, because the owner of the caller key pays the provider. The rate limits still apply.
+
+#### The limits of this design
+
+- The key is in the memory of the App, of the egress proxy and of the relay during the call. The programs keep no copy after the call, but the Go runtime can keep the old bytes in memory until it uses that memory again.
+- The path from the App pod to the egress proxy uses HTTP in the cluster, as each model call does.
+- A person who controls the egress proxy or the relay can read the keys of the calls at that time.
+
 ## Write the Agent
 
 Set the model, the budget and the deadline in the Agent:

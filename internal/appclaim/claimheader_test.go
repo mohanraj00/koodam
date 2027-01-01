@@ -154,7 +154,7 @@ func TestCheckGivesTheSelectedClaims(t *testing.T) {
 	keys := &Keys{}
 	keys.set.Store(f.keys)
 	check := &Check{Config: cfg, Keys: keys, Spans: NewSpanWriter(spans), Now: func() time.Time { return now },
-		Next: Upstream("127.0.0.1", n)}
+		Next: Upstream("127.0.0.1", n, false)}
 	call := func(value any) int {
 		got = nil
 		r := httptest.NewRequest(http.MethodGet, "/", nil)
@@ -215,7 +215,7 @@ func TestCheckRemovesTheTrailersOfTheCaller(t *testing.T) {
 	cfg.ClaimHeaders = []ClaimHeader{{Claim: rolesClaim, Header: rolesHeader}}
 	keys.set.Store(f.keys)
 	front := httptest.NewServer(&Check{Config: cfg, Keys: keys, Now: func() time.Time { return now },
-		Next: Upstream("127.0.0.1", n)})
+		Next: Upstream("127.0.0.1", n, false)})
 	defer front.Close()
 	token := f.sign(t, header(algES256, "e1"), claims(func(c map[string]any) { c[rolesClaim] = desk }))
 	names := []string{rolesHeader, "Koodam_claim_roles", CallerHeader, TenantHeader, "Koodam-Tenant-Token"}
