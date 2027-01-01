@@ -47,6 +47,7 @@ If you add an App, remove it or change its `maxBodyBytes`, the check pods of tha
 - The rate limit is first. Thus a request with a large body also uses the rate of the App.
 - If the request has a `Content-Length` above the limit, the App gets nothing. If the request has no `Content-Length`, the check counts the bytes while it sends them. It stops at the limit, and the App can get the start of the body and then a closed connection. If the App answered before that, the sender gets the status of the App, and the span has the outcome `BodyTooLarge`.
 - A request ends after 1 minute, with its answer. Then the check closes the request to the App. If the answer did not start, the sender gets `502` or a closed connection. Thus an anonymous App cannot send a longer stream.
+- After an answer, the check reads the rest of the body for a maximum of 1 second. Then it closes the connection.
 - The check removes the header `Upgrade`, because the data after a change of the protocol has no limit. Thus an anonymous App cannot use WebSocket.
 - A token in the request has no effect. The check does not read it and does not send it to the App.
 
