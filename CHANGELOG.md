@@ -8,6 +8,7 @@ This file records the changes for each Koodam version. The newest version is fir
 
 - The page [docs/app-https.md](docs/app-https.md) has the steps for an App with a public HTTPS address: the Gateway, the certificate and its renewal, the DNS record, and the controls that must be on before that. A kind test does the steps with a test certificate authority ([#643](https://github.com/mohanraj00/koodam/issues/643)).
 - The page [docs/app-signin.md](docs/app-signin.md) has the steps for a browser sign-in in front of the claim check, with the OIDC policy of Envoy Gateway. It says which part gives each control: the cookies, the session time, the refresh, the sign-out and the protection against a forged cross-site request. A kind test signs in, signs out and lets a session expire with a test issuer ([#656](https://github.com/mohanraj00/koodam/issues/656)).
+- The example [examples/app-monitor](examples/app-monitor) checks one synthetic operation of an App from outside its cluster. It also reads the claim-check metrics and the batch snapshot, and it sends one alert for each incident to a primary and an alternate route ([docs/app-monitor.md](docs/app-monitor.md), [#706](https://github.com/mohanraj00/koodam/issues/706)).
 
 ### Egress proxy
 
