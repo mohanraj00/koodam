@@ -356,9 +356,8 @@ var _ = Describe("Tenant quota load", Label("tenant-load"), func() {
 		result["source_head"] = strings.TrimSpace(string(head))
 		DeferCleanup(func() {
 			result["duration_ms"] = time.Since(started).Milliseconds()
-			if CurrentSpecReport().Failed() {
-				result["state"] = "incomplete"
-			}
+			// The state gives the workload. A later failure of the cleanup stays a failure of the spec.
+			result["cleanup_failed"] = result["state"] == "complete" && CurrentSpecReport().Failed()
 			result["attempts"] = attempts
 			outcomes := map[string]int{}
 			for _, a := range attempts {
@@ -396,15 +395,23 @@ var _ = Describe("Tenant quota load", Label("tenant-load"), func() {
 		})
 		Expect(k8s.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}})).To(Succeed())
 		DeferCleanup(func() {
-			Expect(k8s.DeleteAllOf(ctx, &corev1beta1.AppVersion{}, client.InNamespace(ns))).To(Succeed())
-			Expect(k8s.DeleteAllOf(ctx, &corev1beta1.TenantQuota{}, client.InNamespace(ns))).To(Succeed())
 			Eventually(func(g Gomega) {
+				// The delete of 1,000 objects can take longer than the timeout of one client request. The next
+				// request continues with the objects that stay.
+				g.Expect(k8s.DeleteAllOf(ctx, &corev1beta1.AppVersion{}, client.InNamespace(ns))).To(Succeed())
+				g.Expect(k8s.DeleteAllOf(ctx, &corev1beta1.TenantQuota{}, client.InNamespace(ns))).To(Succeed())
 				for _, l := range []client.ObjectList{&corev1beta1.AppVersionList{}, &corev1beta1.TenantQuotaList{}} {
 					g.Expect(k8s.List(ctx, l, client.InNamespace(ns))).To(Succeed())
 					g.Expect(meta.LenList(l)).To(BeZero())
 				}
 			}, loadWait, 5*time.Second).Should(Succeed())
 			Expect(k8s.Delete(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}})).To(Succeed())
+		})
+		// The cleanup functions run in reverse order, so this one sees the result before the objects go.
+		DeferCleanup(func() {
+			if CurrentSpecReport().Failed() {
+				result["state"] = "incomplete"
+			}
 		})
 		values := filepath.Join(GinkgoT().TempDir(), "values-load.yaml")
 		Expect(os.WriteFile(values, []byte(egressProxyValues()+"workspace:\n  networkPolicy:\n    namespaces: ["+ns+"]\ntenants:\n  refuseUnknown: true\n"), 0o600)).To(Succeed())

@@ -167,7 +167,23 @@ The workload uses 20 concurrent model-request workers. Each tenant gets one requ
 
 The result file records the source commit, cluster capacity, image IDs, the workload, the number of ready quotas and the limits file size. It gives the time from the start of the measurement to a successful read of each tenant in the gateway log, plus the time from the first to the last such read. Compare these times with `tenants.usageInterval`. It also gives the HTTP status counts of those reads, database transaction and block counters before and after the workload, CPU counter differences, and the maximum sampled memory working set of the manager, gateway, database and each check pod. It records each attempt, including timeouts and missing answers, with fixed result categories. The delay of a refusal is measured from the model answer of the tenant to the first typed refusal at that check pod. This measures the result of the controller, kubelet, file reload and probe interval together.
 
-The test limits its gateway log read and samples kubelet resources every five seconds. The sampled maximum can miss a peak between samples. The database counters cover all calls during the measurement. An incomplete result or missing source is a failed measurement. The test does not change production settings. [The small CI run](results/tenant-load-ci-8-attempt-2.json) records a complete workload and a later gateway connection failure in the suite. Until the large-count record is available, the test gives no recommended tenant count or settings for a large install. See [#644](https://github.com/mohanraj00/koodam/issues/644).
+The test limits its gateway log read and samples kubelet resources every five seconds. The sampled maximum can miss a peak between samples. The database counters cover all calls during the measurement. An incomplete result or missing source is a failed measurement. The test does not change production settings. [The small CI run](results/tenant-load-ci-8-attempt-2.json) records a complete workload and a later gateway connection failure in the suite.
+
+### The tested count of tenants
+
+[The record of 2026-12-30](results/tenant-load-2026-12-30.json) has one run of each large case at commit `8fcf6a8`, on one kind node with 8 CPU cores and 30 GiB of memory, with the limits and the settings above.
+
+| Tenants | Read of the use of all tenants | From the model answer to the refusal in each check pod | Limits file | Maximum sampled memory: controller, check pod |
+|---:|---:|---:|---:|---:|
+| 100 | 18.8 s | 75 s | 1.7 kB | 26 MB, 9 MB |
+| 1,000 | 161.8 s | 135 s to 155 s | 17 kB | 44 MB, 10 MB |
+| 2,000 | 584.4 s | 125 s to 145 s | 34 kB | 69 MB, 10 MB |
+
+In each case, each tenant got its correct answers, each limited tenant got its refusals, the other tenants got no refusal, and the gateway gave no HTTP error.
+
+- **The tested count with the default settings is 100 tenants.** At this count, the controller reads the use of each tenant in less than one `tenants.usageInterval`. Keep the default of 30 seconds.
+- **With 1,000 tenants or more, the use is late.** One read of all tenants takes longer than the interval. The use in the status can be some minutes old, and a `requests` limit can permit more calls for that time. A shorter interval does not correct this. Set a `rateLimit` or a `spend` limit together with `requests`, because these two do not wait for this read. [#713](https://github.com/mohanraj00/koodam/issues/713) has the cause.
+- **The size of the limits file is not the first limit.** At 2,000 tenants with no rate limit, the file uses 3% of the maximum of a ConfigMap.
 
 ## Upgrade from v0.6.0
 

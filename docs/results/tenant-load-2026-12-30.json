@@ -1,0 +1,253 @@
+{
+  "source_head": "8fcf6a82f360f7a96b8bfa5f667e12f7bc58dcf4",
+  "platform": "linux/amd64",
+  "workers": 20,
+  "app_pods": 2,
+  "check_pods": 2,
+  "usage_interval_ms": 30000,
+  "deadline_ms": 600000,
+  "nodes": [
+    {
+      "architecture": "amd64",
+      "capacity": {
+        "cpu": "8",
+        "memory": "31334172Ki",
+        "pods": "110"
+      },
+      "kubelet": "v1.37.0"
+    }
+  ],
+  "limits": {
+    "litellm": "1 CPU, 2 GiB",
+    "postgres": "1 CPU, 1 GiB"
+  },
+  "image_ids": {
+    "app": "docker.io/library/python@sha256:2dafa4c95926379dcc636436837cce19e084c7c42cf65f141e011529febca06e",
+    "check_and_controller_manager": "docker.io/library/import-2026-12-30@sha256:169ac6d983500c337037918d8f25fa39a70bef37959709608f23762f19d92ad2",
+    "litellm": "ghcr.io/berriai/litellm-database@sha256:5a9ff0fd7177372f2ccd8949cb121f67e281f4d13d026af51f9c096c0626f50a",
+    "postgres": "docker.io/library/postgres@sha256:721873c34ceb9f8d8fc265984940dc982404c105f19ad51be9fdc5970a6080ea"
+  },
+  "cases": [
+    {
+      "tenants": 100,
+      "date_utc": "2026-12-30T18:16:13.124115295Z",
+      "duration_ms": 221707,
+      "ready_quotas": 100,
+      "counted_after_seed": 100,
+      "limited": 5,
+      "planned_app_requests": 200,
+      "planned_gateway_model_calls": 195,
+      "planned_quota_refusals": 5,
+      "workload_passed": true,
+      "spec_passed": true,
+      "gateway": {
+        "distinct_customer_reads": 100,
+        "distinct_usage_reads": 100,
+        "first_to_last_ms": 18804,
+        "start_to_last_ms": 26080,
+        "http_counts": {
+          "/customer/info 200": 333,
+          "/spend/logs/v2 200": 333,
+          "model 200": 195
+        },
+        "log_line_limit": 50000,
+        "log_lines": 882
+      },
+      "cpu_delta_core_ns": {
+        "check-0": 676031000,
+        "check-1": 625849000,
+        "controller-manager": 4211490000,
+        "litellm": 16668555000,
+        "postgres": 3435924000
+      },
+      "peak_sampled_memory_bytes": {
+        "check-0": 8753152,
+        "check-1": 8613888,
+        "controller-manager": 26402816,
+        "litellm": 601399296,
+        "postgres": 63434752
+      },
+      "db_before": [
+        "2674",
+        "470",
+        "122184"
+      ],
+      "db_after": [
+        "4522",
+        "549",
+        "152860"
+      ],
+      "refusal_delay_ms": {
+        "0/0": 75162,
+        "0/1": 75162,
+        "1/0": 75186,
+        "1/1": 75181,
+        "2/0": 75150,
+        "2/1": 75150,
+        "3/0": 75203,
+        "3/1": 75205,
+        "4/0": 75193,
+        "4/1": 75196
+      },
+      "limits_file_bytes": 1734,
+      "outcomes": {
+        "seed/answer": 100,
+        "isolation/answer": 95,
+        "isolation/quota-refusal": 5,
+        "refusal-probe/answer": 150,
+        "refusal-probe/quota-refusal": 10,
+        "warm-up/answer": 2,
+        "warm-up/transport-error": 1
+      },
+      "resource_sample_count": 18
+    },
+    {
+      "tenants": 1000,
+      "date_utc": "2026-12-30T18:22:38.998425992Z",
+      "duration_ms": 526267,
+      "ready_quotas": 1000,
+      "counted_after_seed": 1000,
+      "limited": 5,
+      "planned_app_requests": 2000,
+      "planned_gateway_model_calls": 1995,
+      "planned_quota_refusals": 5,
+      "workload_passed": true,
+      "spec_passed": false,
+      "gateway": {
+        "distinct_customer_reads": 1000,
+        "distinct_usage_reads": 1000,
+        "first_to_last_ms": 161826,
+        "start_to_last_ms": 161846,
+        "http_counts": {
+          "/customer/info 200": 1147,
+          "/spend/logs/v2 200": 1147,
+          "model 200": 1995
+        },
+        "log_line_limit": 50000,
+        "log_lines": 4382
+      },
+      "cpu_delta_core_ns": {
+        "check-0": 4500015000,
+        "check-1": 4368371000,
+        "controller-manager": 68658246000,
+        "litellm": 129071993000,
+        "postgres": 15039031000
+      },
+      "peak_sampled_memory_bytes": {
+        "check-0": 9883648,
+        "check-1": 9641984,
+        "controller-manager": 44228608,
+        "litellm": 634138624,
+        "postgres": 90988544
+      },
+      "db_before": [
+        "10825",
+        "510",
+        "178100"
+      ],
+      "db_after": [
+        "20164",
+        "557",
+        "353695"
+      ],
+      "refusal_delay_ms": {
+        "0/0": 135294,
+        "0/1": 155327,
+        "1/0": 135288,
+        "1/1": 155324,
+        "2/0": 135281,
+        "2/1": 155306,
+        "3/0": 135278,
+        "3/1": 155323,
+        "4/0": 135294,
+        "4/1": 155328
+      },
+      "limits_file_bytes": 17034,
+      "outcomes": {
+        "seed/answer": 1000,
+        "isolation/answer": 995,
+        "isolation/quota-refusal": 5,
+        "refusal-probe/answer": 290,
+        "refusal-probe/quota-refusal": 10,
+        "warm-up/answer": 2,
+        "warm-up/transport-error": 1
+      },
+      "resource_sample_count": 43
+    },
+    {
+      "tenants": 2000,
+      "date_utc": "2026-12-30T18:34:08.017029669Z",
+      "duration_ms": 1409201,
+      "ready_quotas": 2000,
+      "counted_after_seed": 2000,
+      "limited": 5,
+      "planned_app_requests": 4000,
+      "planned_gateway_model_calls": 3995,
+      "planned_quota_refusals": 5,
+      "workload_passed": true,
+      "spec_passed": false,
+      "gateway": {
+        "distinct_customer_reads": 2000,
+        "distinct_usage_reads": 2000,
+        "first_to_last_ms": 584377,
+        "start_to_last_ms": 584394,
+        "http_counts": {
+          "/customer/info 200": 2200,
+          "/spend/logs/v2 200": 2201,
+          "model 200": 3995
+        },
+        "log_line_limit": 50000,
+        "log_lines": 8616
+      },
+      "cpu_delta_core_ns": {
+        "check-0": 9345246000,
+        "check-1": 8774651000,
+        "controller-manager": 268025423000,
+        "litellm": 254644372000,
+        "postgres": 31073735000
+      },
+      "peak_sampled_memory_bytes": {
+        "check-0": 9879552,
+        "check-1": 10121216,
+        "controller-manager": 68550656,
+        "litellm": 637652992,
+        "postgres": 109334528
+      },
+      "db_before": [
+        "19464",
+        "507",
+        "223079"
+      ],
+      "db_after": [
+        "37739",
+        "554",
+        "556155"
+      ],
+      "refusal_delay_ms": {
+        "0/0": 145284,
+        "0/1": 126291,
+        "1/0": 145320,
+        "1/1": 125280,
+        "2/0": 145289,
+        "2/1": 126329,
+        "3/0": 145328,
+        "3/1": 125298,
+        "4/0": 145303,
+        "4/1": 125297
+      },
+      "limits_file_bytes": 34034,
+      "outcomes": {
+        "seed/answer": 2000,
+        "isolation/answer": 1995,
+        "isolation/quota-refusal": 5,
+        "refusal-probe/answer": 270,
+        "refusal-probe/quota-refusal": 10,
+        "warm-up/answer": 2
+      },
+      "resource_sample_count": 137
+    }
+  ],
+  "spec_failure": "In the cases with 1,000 and 2,000 tenants, each check of the workload passed. Then the cleanup of the spec failed: one request to delete all TenantQuota objects took longer than the 10 second timeout of the client. The raw files have the state incomplete for this reason.",
+  "earlier_attempts": "Two earlier attempts of each case stopped in the setup of the kind cluster, before a tenant request. They gave no measurement.",
+  "record_limit": "This file has the summary of three result files of one host. It leaves out the list of the requests and the list of the resource samples. The maximum memory is the maximum of samples each five seconds."
+}
