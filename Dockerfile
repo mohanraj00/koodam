@@ -34,6 +34,7 @@ RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} go build -a -o st
 RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} go build -a -o app-claim-check ./cmd/app-claim-check
 RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} go build -a -o conversion ./cmd/conversion
 RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} go build -a -o model-files ./cmd/model-files
+RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} go build -a -o caller-key-relay ./cmd/caller-key-relay
 
 # The spend-api image (#406) has the spend-api binary only. The binary embeds
 # docs/spend-api.openapi.json, internal/opspage/static/ and internal/opspage/mugham.pin.json.
@@ -65,6 +66,7 @@ COPY --from=builder /workspace/start-guard .
 COPY --from=builder /workspace/app-claim-check .
 COPY --from=builder /workspace/conversion .
 COPY --from=builder /workspace/model-files .
+COPY --from=builder /workspace/caller-key-relay .
 USER 65532:65532
 
 ENTRYPOINT ["/manager"]

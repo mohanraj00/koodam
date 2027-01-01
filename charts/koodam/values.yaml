@@ -156,6 +156,24 @@ gateway:
       sources: [toolResult, document]
       # The guard examines at most this count of bytes of each block.
       maxBytes: 65536
+    # The provider key of a caller (docs/gateway.md#a-provider-key-of-the-caller). An App sends the
+    # key with one model call. The egress proxy seals it, and a relay after the gateway opens it.
+    # It needs apps.enabled and egressProxy.enabled. With no route, the chart installs no relay.
+    callerKeys:
+      # Each provider has a name, an api (openai or anthropic) and a base url. For example:
+      # {name: openai, api: openai, url: https://api.openai.com/v1}. allowHTTP: true permits a URL
+      # with no TLS. Use it for tests only.
+      providers: []
+      # Each route has a model of the modelList and the name of its provider. For example:
+      # {model: assistant, provider: openai}.
+      routes: []
+      resources:
+        limits:
+          cpu: "1"
+          memory: 128Mi
+        requests:
+          cpu: 50m
+          memory: 32Mi
     # A model that LiteLLM answers itself (mock_response), with no model server.
     # The cost per token makes the spend more than zero. Use it for tests only.
     mock:

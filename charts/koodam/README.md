@@ -239,6 +239,9 @@ connects in the pod network namespace. These connections work with an empty `ssh
 | `gateway.bundled.litellm.extraEnvFromSecrets` | `[]` | The env variables for the upstream keys. Each item has `name`, `secretName` and `secretKey`. |
 | `gateway.bundled.litellm.batchWriteSeconds` | `1` | The LiteLLM `proxy_batch_write_at`. |
 | `gateway.bundled.mock.enabled` | `false` | Add the mock model `mock-1`. |
+| `gateway.bundled.callerKeys.providers` | `[]` | The providers that accept the key of a caller: `name`, `api`, `url` and `allowHTTP`. See [A provider key of the caller](../../docs/gateway.md#a-provider-key-of-the-caller). |
+| `gateway.bundled.callerKeys.routes` | `[]` | The model routes that accept the key of a caller: `model` and `provider`. With no route, the chart installs no relay. |
+| `gateway.bundled.callerKeys.resources` | See [values.yaml](values.yaml). | The resources of the relay. |
 | `gateway.bundled.guard.enabled` | `false` | Add the guard hook for instructions in untrusted content. See [Gateway guard](../../docs/gateway-guard.md). |
 | `gateway.bundled.guard.action` | `record` | `record`, `mark` or `block`. |
 | `gateway.bundled.guard.sources` | `[toolResult, document]` | The sources that the guard examines. |
