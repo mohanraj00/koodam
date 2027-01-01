@@ -226,7 +226,8 @@ var _ = Describe("Thin App", Ordered, Label("app"), func() {
 		proxy := filepath.Join(GinkgoT().TempDir(), "values-app-proxy.yaml")
 		Expect(os.WriteFile(proxy, []byte(egressProxyValues()+fmt.Sprintf(
 			"workspace:\n  networkPolicy:\n    namespaces: [%s]\napps:\n  ingressNamespaces: [%s]\n"+
-				"  claimCheck:\n    claimHeaders: [{claim: roles, header: Koodam-Claim-Roles}]\n", appNS, egNS)),
+				"  claimCheck:\n    claimHeaders: [{claim: roles, header: Koodam-Claim-Roles}]\n", appNS, egNS)+
+			anonymousValues(appNS)),
 			0o600)).To(Succeed())
 		By("upgrading the chart with the egress proxy and the claim check")
 		installChart("-f", proxy, "-f", claimValues())
@@ -533,6 +534,13 @@ var _ = Describe("Thin App", Ordered, Label("app"), func() {
 		v.Spec.AppRef.Name, v.Spec.Template.Model, v.Spec.BudgetPerDay = signinApp, "", nil
 		v.Spec.Template.PodTemplate.Spec.Containers[0].Command = []string{"python", "-u", "-c", signinAppServer}
 		expectBrowserSignIn(v, "koodam-e2e", egNS)
+	})
+
+	It("permits requests with no claim only for an App of the operator list, in the limits of the App", func() {
+		v := version(anonymousVersion)
+		v.Spec.AppRef.Name, v.Spec.Template.Model, v.Spec.BudgetPerDay = anonymousApp, "", nil
+		v.Spec.Template.PodTemplate.Spec.Containers[0].Command = []string{"python", "-u", "-c", anonymousServer}
+		expectAnonymousApp(v, gwName, localURL)
 	})
 
 	It("sends no request to the App while the claim check is down", func() {

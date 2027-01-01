@@ -239,6 +239,9 @@ connects in the pod network namespace. These connections work with an empty `ssh
 | `gateway.bundled.litellm.extraEnvFromSecrets` | `[]` | The env variables for the upstream keys. Each item has `name`, `secretName` and `secretKey`. |
 | `gateway.bundled.litellm.batchWriteSeconds` | `1` | The LiteLLM `proxy_batch_write_at`. |
 | `gateway.bundled.mock.enabled` | `false` | Add the mock model `mock-1`. |
+| `gateway.bundled.callerKeys.providers` | `[]` | The providers that accept the key of a caller: `name`, `api`, `url` and `allowHTTP`. See [A provider key of the caller](../../docs/gateway.md#a-provider-key-of-the-caller). |
+| `gateway.bundled.callerKeys.routes` | `[]` | The model routes that accept the key of a caller: `model` and `provider`. With no route, the chart installs no relay. |
+| `gateway.bundled.callerKeys.resources` | See [values.yaml](values.yaml). | The resources of the relay. |
 | `gateway.bundled.guard.enabled` | `false` | Add the guard hook for instructions in untrusted content. See [Gateway guard](../../docs/gateway-guard.md). |
 | `gateway.bundled.guard.action` | `record` | `record`, `mark` or `block`. |
 | `gateway.bundled.guard.sources` | `[toolResult, document]` | The sources that the guard examines. |
@@ -266,6 +269,7 @@ connects in the pod network namespace. These connections work with an empty `ssh
 | `egressProxy.networkPolicy.extraEgress` | empty | More egress rules for the proxy pods, for example for a gateway at a private address. |
 | `apps.apiServerEgress` | `[]` | Egress rules (`NetworkPolicyEgressRule`) to the API server endpoints for AppVersions with `template.rules`. A list with rules needs `apps.enabled`, `egressProxy.enabled` and `apps.sharedResources`. It also permits `template.rules` in the namespaces the manager watches: the release namespace and `zone.namespaces`, or each namespace if `zone.namespaces` is empty. Each peer must be an `ipBlock` with one address, and each rule needs a port. |
 | `apps.protectedRecords` | `[]` | The Apps, as `namespace/name`, whose records have no identifying field. With an App in the list, the bundled gateway writes no access log and no error log. See [Protected records](../../docs/protected-records.md). |
+| `apps.anonymous` | `[]` | The Apps that get requests with no claim, each with `app` (`namespace/name`), `maxBodyBytes`, `requestsPerSecond` and an optional `burst`. Each other App keeps the claim check. The list needs `apps.claimCheck.issuer`. See [An App with no claim check](../../docs/anonymous-apps.md). |
 | `keyGrace` | `1m` | The time that the controller adds to `deadlineSeconds` for the key TTL. |
 | `jobTTLSeconds` | `86400` | The time in seconds that Kubernetes keeps a run Job and its pods (and the log) after the Job ends. The value must be from `60` to `2147483647`. |
 | `leaderElection` | `true` | Use leader election. |

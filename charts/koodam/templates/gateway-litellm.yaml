@@ -55,12 +55,85 @@ install with no zone makes no zone check, so each item is in its route list.
 {{- end -}}
 {{- dict "in" $in "out" $out "registry" $registry | toJson -}}
 {{- end -}}
+{{- /*
+koodam.callerKeys examines gateway.bundled.callerKeys. It gives back a JSON object. "items" has the
+model entry caller/<model> of each route: the address of the relay, a cost of 0 and no key. The id
+of the entry has the same prefix, because a request can name an entry by its id. "routes"
+has the provider name of each model. "ports" has the ports of the providers.
+*/ -}}
+{{- define "koodam.callerKeys" -}}
+{{- $c := .Values.gateway.bundled.callerKeys -}}
+{{- $items := list -}}
+{{- $routes := dict -}}
+{{- $ports := list -}}
+{{- if $c.routes -}}
+{{- if not (and (eq .Values.gateway.mode "bundled") .Values.apps.enabled .Values.egressProxy.enabled) -}}
+{{- fail "gateway.bundled.callerKeys needs gateway.mode bundled, apps.enabled and egressProxy.enabled." -}}
+{{- end -}}
+{{- $providers := dict -}}
+{{- range $i, $p := $c.providers -}}
+{{- $at := printf "gateway.bundled.callerKeys.providers[%d]" $i -}}
+{{- if not (regexMatch "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$" (toString $p.name)) -}}
+{{- fail (printf "%s.name is not correct." $at) -}}
+{{- end -}}
+{{- if hasKey $providers $p.name -}}
+{{- fail (printf "%s.name occurs 2 times." $at) -}}
+{{- end -}}
+{{- if not (has $p.api (list "openai" "anthropic")) -}}
+{{- fail (printf "%s.api must be openai or anthropic." $at) -}}
+{{- end -}}
+{{- $url := urlParse (toString $p.url) -}}
+{{- if or (not $url.host) $url.userinfo $url.query $url.fragment (not (or (eq $url.scheme "https") (and (eq $url.scheme "http") $p.allowHTTP))) -}}
+{{- fail (printf "%s.url must be an https URL with no user and no query." $at) -}}
+{{- end -}}
+{{- $port := regexFind ":[0-9]+$" $url.host | trimPrefix ":" | default (ternary "443" "80" (eq $url.scheme "https")) -}}
+{{- $ports = append $ports (int $port) -}}
+{{- $_ := set $providers $p.name $p -}}
+{{- end -}}
+{{- $all := (include "koodam.litellmRoutes" . | fromJson).in -}}
+{{- range $all -}}
+{{- if hasPrefix "caller/" (toString .model_name) -}}
+{{- fail (printf "gateway.bundled.litellm.modelList must not have the model_name %s. The prefix caller/ is for gateway.bundled.callerKeys." .model_name) -}}
+{{- end -}}
+{{- end -}}
+{{- range $i, $r := $c.routes -}}
+{{- $at := printf "gateway.bundled.callerKeys.routes[%d]" $i -}}
+{{- if not (hasKey $providers (toString $r.provider)) -}}
+{{- fail (printf "%s.provider is not in gateway.bundled.callerKeys.providers." $at) -}}
+{{- end -}}
+{{- if hasKey $routes (toString $r.model) -}}
+{{- fail (printf "%s.model occurs 2 times." $at) -}}
+{{- end -}}
+{{- $found := list -}}
+{{- range $all -}}
+{{- if eq (toString .model_name) (toString $r.model) -}}{{- $found = append $found . -}}{{- end -}}
+{{- end -}}
+{{- if ne (len $found) 1 -}}
+{{- fail (printf "%s.model must be the name of one item of gateway.bundled.litellm.modelList in the zone of the install." $at) -}}
+{{- end -}}
+{{- $p := get $providers $r.provider -}}
+{{- $model := toString (index $found 0).litellm_params.model -}}
+{{- if not (hasPrefix (printf "%s/" $p.api) $model) -}}
+{{- fail (printf "%s.model must have a litellm_params.model that starts with %s/." $at $p.api) -}}
+{{- end -}}
+{{- $params := dict "model" $model "api_key" "not-used" "num_retries" 0 "input_cost_per_token" 0 "output_cost_per_token" 0 "api_base" (printf "http://%s-key-relay.%s.svc:8080/providers/%s" (include "koodam.fullname" $) $.Release.Namespace $p.name) -}}
+{{- $items = append $items (dict "model_name" (printf "caller/%s" $r.model) "litellm_params" $params "model_info" (dict "id" (printf "caller/%s" $r.model))) -}}
+{{- $_ := set $routes $r.model $p.name -}}
+{{- end -}}
+{{- end -}}
+{{- dict "items" $items "routes" $routes "ports" ($ports | uniq) | toJson -}}
+{{- end -}}
 {{- define "koodam.litellmConfig" -}}
 {{- $b := .Values.gateway.bundled -}}
 {{- $routes := include "koodam.litellmRoutes" . | fromJson -}}
+{{- $callerKeys := include "koodam.callerKeys" . | fromJson -}}
 {{- if or $routes.in $b.mock.enabled -}}
 model_list:
 {{- with $routes.in }}
+{{ toYaml . }}
+{{- end }}
+{{- with $callerKeys.items }}
+# The entries for the provider key of a caller. They have no key of the operator.
 {{ toYaml . }}
 {{- end }}
 {{- if $b.mock.enabled }}
@@ -77,13 +150,13 @@ model_list:
 model_list: []
 {{- end }}
 {{- $protected := include "koodam.protectedApps" . }}
-{{- if or $routes.out $b.guard.enabled $protected }}
+{{- if or $routes.out $b.guard.enabled $callerKeys.items $protected }}
 litellm_settings:
   {{- if $protected }}
   # The User-Agent header of a call does not become a tag of the spend records.
   disable_add_user_agent_to_request_tags: true
   {{- end }}
-  {{- if or $routes.out $b.guard.enabled }}
+  {{- if or $routes.out $b.guard.enabled $callerKeys.items }}
   callbacks:
   {{- end }}
   {{- if $routes.out }}
@@ -94,7 +167,12 @@ litellm_settings:
   # koodam_guard.py examines the tool replies and the documents (docs/gateway-guard.md).
   - koodam_guard.handler
   {{- end }}
-  {{- if $b.guard.enabled }}
+  {{- if $callerKeys.items }}
+  # koodam_caller_key.py sends a call with a sealed key to the relay. It is the last hook, because
+  # it changes the model name.
+  - koodam_caller_key.handler
+  {{- end }}
+  {{- if or $b.guard.enabled $callerKeys.items }}
   # A request or a key must not turn off a hook of the operator.
   allow_dynamic_callback_disabling: false
   {{- end }}
@@ -135,6 +213,11 @@ the loggers of the gateway write no line. */ -}}
 {{- $zoneHook := "" }}
 {{- if $outOfZone }}
 {{- $zoneHook = .Files.Get "files/litellm-zone-hook.py" }}
+{{- end }}
+{{- $callerKeys := include "koodam.callerKeys" . | fromJson }}
+{{- $callerKeyHook := "" }}
+{{- if $callerKeys.items }}
+{{- $callerKeyHook = .Files.Get "files/litellm-caller-key-hook.py" }}
 {{- end }}
 {{- $guardHook := "" }}
 {{- $guardPolicy := "" }}
@@ -181,6 +264,11 @@ data:
   koodam_guard.py: |
     {{- . | nindent 4 }}
   {{- end }}
+  {{- with $callerKeyHook }}
+  # The source is config/gateway/koodam_caller_key.py.
+  koodam_caller_key.py: |
+    {{- . | nindent 4 }}
+  {{- end }}
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -202,7 +290,7 @@ spec:
     metadata:
       annotations:
         # Restart LiteLLM when the config changes.
-        checksum/config: {{ printf "%s%s%s%s%s%s%s" (include "koodam.litellmConfig" .) $zoneHook (join "," $outOfZone) $guardHook $guardPolicy $protectedLog $protected | sha256sum }}
+        checksum/config: {{ printf "%s%s%s%s%s%s%s%s%s" (include "koodam.litellmConfig" .) $zoneHook (join "," $outOfZone) $guardHook $guardPolicy $callerKeyHook (toJson $callerKeys.routes) $protectedLog $protected | sha256sum }}
       labels:
         {{- include "koodam.gatewaySelector" (list . "litellm") | nindent 8 }}
     spec:
@@ -281,10 +369,15 @@ spec:
         - name: KOODAM_PROTECTED_APPS
           value: {{ $protected | quote }}
         {{- end }}
+        {{- with $callerKeys.routes }}
+        # The provider of each model route that accepts the key of a caller.
+        - name: KOODAM_CALLER_KEY_ROUTES
+          value: {{ toJson . | quote }}
+        {{- end }}
         {{- range $i, $e := $b.litellm.extraEnvFromSecrets }}
         {{- $item := printf "gateway.bundled.litellm.extraEnvFromSecrets[%d]" $i }}
         {{- $envName := required (printf "%s.name is necessary." $item) $e.name }}
-        {{- if has $envName (list "LITELLM_MASTER_KEY" "POSTGRES_PASSWORD" "DATABASE_URL" "KOODAM_ZONE" "KOODAM_OUT_OF_ZONE_MODELS" "KOODAM_GUARD_POLICY" "KOODAM_PROTECTED_APPS") }}
+        {{- if has $envName (list "LITELLM_MASTER_KEY" "POSTGRES_PASSWORD" "DATABASE_URL" "KOODAM_ZONE" "KOODAM_OUT_OF_ZONE_MODELS" "KOODAM_GUARD_POLICY" "KOODAM_CALLER_KEY_ROUTES" "KOODAM_PROTECTED_APPS") }}
         {{- fail (printf "%s.name must not be %s. The chart sets this variable." $item $envName) }}
         {{- end }}
         {{- if has $envName (list "STORE_PROMPTS_IN_SPEND_LOGS" "LITELLM_LOG" "DEBUG" "DETAILED_DEBUG" "LITELLM_PRINT_STANDARD_LOGGING_PAYLOAD") }}

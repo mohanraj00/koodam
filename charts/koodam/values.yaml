@@ -156,6 +156,24 @@ gateway:
       sources: [toolResult, document]
       # The guard examines at most this count of bytes of each block.
       maxBytes: 65536
+    # The provider key of a caller (docs/gateway.md#a-provider-key-of-the-caller). An App sends the
+    # key with one model call. The egress proxy seals it, and a relay after the gateway opens it.
+    # It needs apps.enabled and egressProxy.enabled. With no route, the chart installs no relay.
+    callerKeys:
+      # Each provider has a name, an api (openai or anthropic) and a base url. For example:
+      # {name: openai, api: openai, url: https://api.openai.com/v1}. allowHTTP: true permits a URL
+      # with no TLS. Use it for tests only.
+      providers: []
+      # Each route has a model of the modelList and the name of its provider. For example:
+      # {model: assistant, provider: openai}.
+      routes: []
+      resources:
+        limits:
+          cpu: "1"
+          memory: 128Mi
+        requests:
+          cpu: 50m
+          memory: 32Mi
     # A model that LiteLLM answers itself (mock_response), with no model server.
     # The cost per token makes the spend more than zero. Use it for tests only.
     mock:
@@ -388,6 +406,16 @@ apps:
   # record keeps the status and the reason. If you need both, run a separate gateway.
   # docs/protected-records.md has each record and the data that stays.
   protectedRecords: []
+
+  # The Apps that get requests with no claim. Each other App keeps the claim check. The check pods
+  # of such an App apply the limits of the full App and remove the address of the sender. An item
+  # needs app, maxBodyBytes and requestsPerSecond. burst is optional. The list needs
+  # claimCheck.issuer. docs/anonymous-apps.md has the rules and the limits. For example:
+  # - app: dev/counts
+  #   maxBodyBytes: 16384
+  #   requestsPerSecond: 50
+  #   burst: 50
+  anonymous: []
 
 # The zone of this install. One install is one zone: a workload, its model routes and its egress
 # stay in the zone of the install. docs/zones.md has the design, and the steps for 2 installs in
