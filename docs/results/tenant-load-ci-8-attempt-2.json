@@ -1,0 +1,120 @@
+{
+  "case_passed": true,
+  "failure_cause": "The shared gateway port-forward lost its pod after the benchmark changed and restored the gateway resources. The later specs had a connection refusal on the local port.",
+  "job_id": 163109224892,
+  "large_cases_skipped": [
+    100,
+    1000,
+    2000
+  ],
+  "other_specs_failures": [
+    "Residual access: runs the sample Agent to Succeeded and leaves no access",
+    "Holds: stops an Agent run: it blocks the key and leaves no access",
+    "Thin App: serves 2 versions with the weights of the endpoint"
+  ],
+  "other_specs_job_passed": false,
+  "pull_request_head": "bd188e5f8d0875e133cfa4d37a8ca36559fdd2ab",
+  "record_limit": "CI emits the counts and fixed result categories. The per-attempt file was absent because KOODAM_E2E_RESULTS was unset.",
+  "result": {
+    "attempt_count": 87,
+    "check_pods": 2,
+    "counted_after_seed": 8,
+    "cpu_delta_core_ns": {
+      "check-0": 112531000,
+      "check-1": 110920000,
+      "controller-manager": 104932000,
+      "litellm": 798106000,
+      "postgres": 662511000
+    },
+    "cpus": 4,
+    "date_utc": "2026-12-30T07:43:16.141797351Z",
+    "db_after": [
+      "1830",
+      "550",
+      "131086"
+    ],
+    "db_before": [
+      "1563",
+      "496",
+      "119034"
+    ],
+    "deadline_ms": 600000,
+    "duration_ms": 160570,
+    "gateway": {
+      "distinct_customer_reads": 8,
+      "distinct_usage_reads": 8,
+      "first_to_last_ms": 220,
+      "http_counts": {
+        "/customer/info 200": 32,
+        "/spend/logs/v2 200": 32,
+        "model 200": 14
+      },
+      "log_line_limit": 50000,
+      "log_lines": 97,
+      "start_to_last_ms": 18138
+    },
+    "image_ids": {
+      "app-0": "docker.io/library/python@sha256:2dafa4c95926379dcc636436837cce19e084c7c42cf65f141e011529febca06e",
+      "app-1": "docker.io/library/python@sha256:2dafa4c95926379dcc636436837cce19e084c7c42cf65f141e011529febca06e",
+      "check-0": "docker.io/library/import-2026-12-30@sha256:37ae9afe444649167b604fa4b326655b35ee26e812bfb922171c71bdb0027a4c",
+      "check-1": "docker.io/library/import-2026-12-30@sha256:37ae9afe444649167b604fa4b326655b35ee26e812bfb922171c71bdb0027a4c",
+      "controller-manager": "docker.io/library/import-2026-12-30@sha256:37ae9afe444649167b604fa4b326655b35ee26e812bfb922171c71bdb0027a4c",
+      "litellm": "ghcr.io/berriai/litellm-database@sha256:5a9ff0fd7177372f2ccd8949cb121f67e281f4d13d026af51f9c096c0626f50a",
+      "postgres": "docker.io/library/postgres@sha256:721873c34ceb9f8d8fc265984940dc982404c105f19ad51be9fdc5970a6080ea"
+    },
+    "limited": 2,
+    "limits_file_bytes": 170,
+    "measurement_start_utc": "2026-12-30T07:43:59.692370676Z",
+    "nodes": [
+      {
+        "architecture": "amd64",
+        "capacity": {
+          "cpu": "4",
+          "ephemeral-storage": "154894188544",
+          "hugepages-1Gi": "0",
+          "hugepages-2Mi": "0",
+          "memory": "16367496Ki",
+          "pods": "110"
+        },
+        "kubelet": "v1.37.0"
+      }
+    ],
+    "outcomes": {
+      "isolation/answer": 6,
+      "isolation/quota-refusal": 2,
+      "refusal-probe/answer": 64,
+      "refusal-probe/quota-refusal": 4,
+      "seed/answer": 8,
+      "warm-up/answer": 2,
+      "warm-up/transport-error": 1
+    },
+    "peak_sampled_memory_bytes": {
+      "check-0": 4960256,
+      "check-1": 5554176,
+      "controller-manager": 22138880,
+      "litellm": 584273920,
+      "postgres": 57835520
+    },
+    "planned_app_requests": 16,
+    "planned_gateway_model_calls": 14,
+    "planned_quota_refusals": 2,
+    "platform": "linux/amd64",
+    "ready_quotas": 8,
+    "refusal_delay_ms": {
+      "0/0": 75050,
+      "0/1": 85061,
+      "1/0": 75048,
+      "1/1": 85057
+    },
+    "resource_sample_count": 19,
+    "source_head": "6feb69df98361ff9a2b372c2aa410a96dbe29b1d",
+    "state": "complete",
+    "tenants": 8,
+    "usage_interval_ms": 30000,
+    "workers": 20
+  },
+  "workflow_attempt": 2,
+  "workflow_run": 52692169945,
+  "workspace_egress_job_id": 163109224963,
+  "workspace_egress_job_passed": true
+}
