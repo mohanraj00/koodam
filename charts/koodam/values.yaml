@@ -398,6 +398,13 @@ apps:
     # again, and then each AppVersion gets new pods.
     jwks: ""
 
+  # The Apps whose records have no identifying field, as namespace/name, for example "dev/shop".
+  # The claim check writes no caller and no tenant, and the egress proxy writes no address, host,
+  # pod, user or run. The manager writes no tenant label for a namespace with a protected App.
+  # The log and the records of the gateway do not change, and they can have the tenant label.
+  # docs/protected-records.md has each record and the data that stays.
+  protectedRecords: []
+
 # The zone of this install. One install is one zone: a workload, its model routes and its egress
 # stay in the zone of the install. docs/zones.md has the design, and the steps for 2 installs in
 # one cluster.

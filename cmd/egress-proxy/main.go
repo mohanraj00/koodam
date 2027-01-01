@@ -25,6 +25,8 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
+	"log"
 	"log/slog"
 	"net"
 	"net/http"
@@ -46,6 +48,7 @@ import (
 
 	"github.com/mohanraj00/koodam/internal/callerkey"
 	"github.com/mohanraj00/koodam/internal/egress"
+	"github.com/mohanraj00/koodam/internal/protect"
 )
 
 // maxConns is the limit of the open connections on each HTTP listener of the proxy.
@@ -131,6 +134,22 @@ func setGateway(p *egress.Proxy, gateway, relay string) error {
 	return nil
 }
 
+// newSink gives back the sink of the spans and the error log of the HTTP servers. The server writes
+// the address of a pod in some errors, so with a protected App, the error log writes nothing. With
+// no protected App, it is nil, which is the default log.
+func newSink(protectedApps string) (*egress.JSONSink, *log.Logger, error) {
+	apps, err := protect.Parse(protectedApps)
+	if err != nil {
+		return nil, nil, fmt.Errorf("--protected-apps: %w", err)
+	}
+	sink := egress.NewJSONSink(os.Stdout)
+	sink.Protected = apps
+	if !apps.Any() {
+		return sink, nil, nil
+	}
+	return sink, log.New(io.Discard, "", 0), nil
+}
+
 func run() error {
 	listen := flag.String("listen", ":3128", "the address of the proxy")
 	probe := flag.String("probe-address", ":8081", "the address of /healthz and /readyz")
@@ -176,11 +195,14 @@ func run() error {
 	replicas := flag.Int("replicas", 1,
 		"the count of the proxy replicas. For a run that divides its egress byte cap between the replicas, "+
 			"each replica applies the cap divided by this count")
+	protectedApps := flag.String("protected-apps", "",
+		"the Apps with the protected record, as namespace/name, separated by commas. Empty is none")
 	flag.Parse()
+	sink, errorLog, err := newSink(*protectedApps)
 	if *totalsListen != "" && (*totalsUser == "" || *totalsAudience == "") {
 		return errors.New("--totals-listen needs --totals-user and --totals-audience")
 	}
-	if err := checkLimits(*replicas, *perNamespace, *maxLife); err != nil {
+	if err := errors.Join(err, checkLimits(*replicas, *perNamespace, *maxLife)); err != nil {
 		return err
 	}
 
@@ -195,7 +217,7 @@ func run() error {
 
 	apiIP, _ := netip.ParseAddr(os.Getenv("KUBERNETES_SERVICE_HOST"))
 	p := &egress.Proxy{
-		Sink:         egress.NewJSONSink(os.Stdout),
+		Sink:         sink,
 		HTTPPorts:    list(*httpPorts),
 		ConnectPorts: list(*connectPorts),
 		Idle:         *idle,
@@ -296,9 +318,10 @@ func run() error {
 			}
 		}()
 	}
-	srv := &http.Server{Handler: p, ReadHeaderTimeout: 30 * time.Second, IdleTimeout: 90 * time.Second}
+	srv := &http.Server{Handler: p, ReadHeaderTimeout: 30 * time.Second, IdleTimeout: 90 * time.Second,
+		ErrorLog: errorLog}
 	transparent := &http.Server{Handler: p.Transparent(), ReadHeaderTimeout: 30 * time.Second,
-		IdleTimeout: 90 * time.Second}
+		IdleTimeout: 90 * time.Second, ErrorLog: errorLog}
 	go func() {
 		if err := transparent.Serve(limit(p, httpLn)); !errors.Is(err, http.ErrServerClosed) {
 			serveErr <- fmt.Errorf("the HTTP listener: %w", err)

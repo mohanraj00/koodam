@@ -115,7 +115,7 @@ A real model needs an upstream key, for example `ANTHROPIC_API_KEY` or `OPENAI_A
 
 Do not put a key value in `modelList`. Helm writes `modelList` into a ConfigMap and the release values. Use `os.environ/<NAME>` for each `api_key`.
 
-Each item of `extraEnvFromSecrets` needs `name`, `secretName` and `secretKey`. The chart has no field for a literal value. The `name` must not be `LITELLM_MASTER_KEY`, `POSTGRES_PASSWORD` or `DATABASE_URL`, because the chart sets these variables. If you change a key in the Secret, restart LiteLLM with `kubectl rollout restart deployment/<fullname>-litellm`.
+Each item of `extraEnvFromSecrets` needs `name`, `secretName` and `secretKey`. The chart has no field for a literal value. The `name` must not be `LITELLM_MASTER_KEY`, `POSTGRES_PASSWORD` or `DATABASE_URL`, because the chart sets these variables. It must also not be a variable with which the gateway can keep the body of a model call ([docs/records.md](../../docs/records.md#the-settings-that-can-store-a-body)). If you change a key in the Secret, restart LiteLLM with `kubectl rollout restart deployment/<fullname>-litellm`.
 
 ### Other bundled settings
 
@@ -268,6 +268,7 @@ connects in the pod network namespace. These connections work with an empty `ssh
 | `egressProxy.networkPolicy.apiServer` | empty | The egress rules (`NetworkPolicyEgressRule`) to the API server endpoint addresses, for the pod watch of the proxy and for the Agent and Workspace pods. They are necessary if `networkPolicy.enabled` is `true`. |
 | `egressProxy.networkPolicy.extraEgress` | empty | More egress rules for the proxy pods, for example for a gateway at a private address. |
 | `apps.apiServerEgress` | `[]` | Egress rules (`NetworkPolicyEgressRule`) to the API server endpoints for AppVersions with `template.rules`. A list with rules needs `apps.enabled`, `egressProxy.enabled` and `apps.sharedResources`. It also permits `template.rules` in the namespaces the manager watches: the release namespace and `zone.namespaces`, or each namespace if `zone.namespaces` is empty. Each peer must be an `ipBlock` with one address, and each rule needs a port. |
+| `apps.protectedRecords` | `[]` | The Apps, as `namespace/name`, whose records in the claim check, the egress proxy and the manager have no identifying field. The log of the gateway does not change. See [Protected records](../../docs/protected-records.md). |
 | `keyGrace` | `1m` | The time that the controller adds to `deadlineSeconds` for the key TTL. |
 | `jobTTLSeconds` | `86400` | The time in seconds that Kubernetes keeps a run Job and its pods (and the log) after the Job ends. The value must be from `60` to `2147483647`. |
 | `leaderElection` | `true` | Use leader election. |
