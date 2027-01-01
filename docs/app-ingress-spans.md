@@ -28,6 +28,7 @@ The claim check of an AppVersion writes 1 JSON line to its stdout for each reque
 | `tenant` | string | no | The tenant label of the claim. Only for the outcome `ok`, for a refused zone and for a refused tenant, and only if the claim check has a tenant claim. |
 | `zone` | string | no | The zone of the install (`zone.name`). It is not the zone of the caller. An install with no zone has no such field. |
 | `durationMs` | number | yes | The time of the request in milliseconds, with microsecond steps. |
+| `profile` | string | no | `protected` for an App with [protected records](protected-records.md). Such a span never has `caller` or `tenant`. |
 
 "Always" means that the field is in each span. A field that is not always there is not in the line when it is empty.
 
@@ -60,6 +61,8 @@ A reader must accept other outcome words. New outcomes can come in the same vers
 A span has no token, no path, no query string, no header and no body. Thus the `Authorization` header, the signed claim and the request data are never in a span. A request with a refused claim has no `caller` and no `tenant`, because the check does not trust a claim that it refused. A refused zone and a refused tenant have a valid claim, so their spans have the 2 labels. The zone of a refused caller is not in the span. [zones.md](zones.md) has the zone refusal, and [tenants.md](tenants.md) has the tenant refusals.
 
 `caller` and `tenant` are the labels of a valid claim, not the claim. The issuer chooses them, so they can identify a person. Give the spans the same protection as the logs of the App pods. The spans of all Apps are in the check namespace, so a person who can read the logs of that namespace can read the spans of each App. Only the operator has access to it by default.
+
+The operator can keep the 2 labels out of the spans of an App ([protected-records.md](protected-records.md)).
 
 ## Read the spans
 

@@ -9,10 +9,15 @@ This file records the changes for each Koodam version. The newest version is fir
 - The page [docs/app-https.md](docs/app-https.md) has the steps for an App with a public HTTPS address: the Gateway, the certificate and its renewal, the DNS record, and the controls that must be on before that. A kind test does the steps with a test certificate authority ([#643](https://github.com/mohanraj00/koodam/issues/643)).
 - The page [docs/app-signin.md](docs/app-signin.md) has the steps for a browser sign-in in front of the claim check, with the OIDC policy of Envoy Gateway. It says which part gives each control: the cookies, the session time, the refresh, the sign-out and the protection against a forged cross-site request. A kind test signs in, signs out and lets a session expire with a test issuer ([#656](https://github.com/mohanraj00/koodam/issues/656)).
 - The example [examples/app-monitor](examples/app-monitor) checks one synthetic operation of an App from outside its cluster. It also reads the claim-check metrics and the batch snapshot, and it sends one alert for each incident to a primary and an alternate route ([docs/app-monitor.md](docs/app-monitor.md), [#706](https://github.com/mohanraj00/koodam/issues/706)).
+- The operator can select Apps whose records have no identifying field, with the chart value `apps.protectedRecords`. The list is empty by default, and then each record stays the same. For an App in the list, the ingress span has no caller and no tenant. The egress record has a new version 3 with no address, host, pod or user. The manager log has no tenant label in the namespace of the App. The option does not change the gateway, so its log and its records can still have the tenant label ([docs/protected-records.md](docs/protected-records.md), [#707](https://github.com/mohanraj00/koodam/issues/707)).
 
 ### Gateway
 
 - The page [docs/records.md](docs/records.md) lists each record on the path of an App model call, and says if it can have the caller, the tenant or the namespace. No record has the body of a model call that succeeds. The page also names the records that can have the text of a provider error. A kind test makes a model call with markers and searches each record. The chart sets `store_prompts_in_spend_logs` to `false` and refuses the gateway variables that can keep a body ([#669](https://github.com/mohanraj00/koodam/issues/669)).
+
+### CLI
+
+- `koodam tunnel` gives the error of a failed stdin also when the remote side ends at the same time. Before, it could end with no error ([#653](https://github.com/mohanraj00/koodam/issues/653)).
 
 ### Egress proxy
 

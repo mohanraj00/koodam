@@ -177,6 +177,9 @@ func (c AppClaimCheck) deployment(av *corev1beta1.AppVersion, app *corev1.PodSpe
 	if c.Headers != "" {
 		args = append(args, "--claim-headers", c.Headers)
 	}
+	if c.Protected.Has(av.Namespace, av.Spec.AppRef.Name) {
+		args = append(args, "--protected-records")
+	}
 	for i, p := range ports {
 		args = append(args, "--route", fmt.Sprintf("%d=%d", listen[i].ContainerPort, p.ContainerPort))
 	}

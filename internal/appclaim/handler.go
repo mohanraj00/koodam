@@ -35,6 +35,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/mohanraj00/koodam/internal/protect"
 	"github.com/mohanraj00/koodam/internal/tenanttoken"
 )
 
@@ -72,6 +73,8 @@ type Span struct {
 	Tenant     string    `json:"tenant,omitempty"`
 	Zone       string    `json:"zone,omitempty"`
 	DurationMs float64   `json:"durationMs"`
+	// Profile is protect.Profile if the check never puts the caller and the tenant in the span.
+	Profile string `json:"profile,omitempty"`
 }
 
 // SpanWriter writes each span as one JSON line.
@@ -129,6 +132,8 @@ type Check struct {
 	Spans *SpanWriter
 	// Metrics observes the HTTP status and claim decision.
 	Metrics *Metrics
+	// Protected keeps the labels of the claim out of each span (docs/protected-records.md).
+	Protected bool
 	// App and Version are the names in each span.
 	App, Version string
 	// Now gives the time. It is time.Now if it is nil.
@@ -151,6 +156,9 @@ func (c *Check) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		Zone: c.Config.Zone}
 	if methods[r.Method] {
 		span.Method = r.Method
+	}
+	if c.Protected {
+		span.Profile = protect.Profile
 	}
 	// A defer writes the span, because the proxy stops an aborted answer with a panic.
 	var rec *statusWriter
@@ -189,7 +197,9 @@ func (c *Check) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	// The claim is valid, so a zone refusal or a tenant refusal has the labels of the claim in
 	// its span.
-	span.Caller, span.Tenant = id.Caller, id.Tenant
+	if !c.Protected {
+		span.Caller, span.Tenant = id.Caller, id.Tenant
+	}
 	if reason, status, wait := c.refusal(id, start); reason != "" {
 		span.Outcome, span.Status = reason, status
 		if wait > 0 {
