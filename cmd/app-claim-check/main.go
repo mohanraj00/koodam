@@ -157,6 +157,9 @@ func main() {
 				App: *app, Version: *version, Protected: *protected,
 				Anonymous: *anonymous, MaxBody: *maxBody},
 		}
+		if *anonymous {
+			srv.IdleTimeout = 90 * time.Second
+		}
 		if *protected || *anonymous {
 			// The server writes the address of the sender in some errors.
 			srv.ErrorLog = log.New(io.Discard, "", 0)

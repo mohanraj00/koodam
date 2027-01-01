@@ -17,6 +17,8 @@ limitations under the License.
 package appclaim
 
 import (
+	"cmp"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -42,6 +44,14 @@ const (
 	ReasonAppRateLimited = "AppRateLimited"
 	// ReasonBodyTooLarge tells that the body of a request to an anonymous App is too large.
 	ReasonBodyTooLarge = "BodyTooLarge"
+	// ReasonAppBusy tells that an anonymous App has too many requests that did not end.
+	ReasonAppBusy = "AppBusy"
+
+	// anonymousTime is the longest time of a request to an anonymous App, with its answer. The
+	// rate limit counts only the start of a request. Thus a slow sender must not keep it open.
+	anonymousTime = time.Minute
+	// anonymousActive is the largest number of open requests to an anonymous App for each Check.
+	anonymousActive = 200
 )
 
 // AnonymousApp is an App that gets requests with no claim (docs/anonymous-apps.md). Only the
@@ -117,6 +127,17 @@ func (c *Check) serveAnonymous(rec *statusWriter, r *http.Request, span *Span, n
 		rec.Header().Set(ReasonHeader, reason)
 		http.Error(rec, reason, status)
 	}
+	end := time.Now().Add(cmp.Or(c.maxTime, anonymousTime))
+	ctx, cancel := context.WithDeadline(r.Context(), end)
+	defer cancel()
+	r = r.WithContext(ctx)
+	// The context stops the App. The deadlines stop a sender that does not write or read. The
+	// write deadline is later, so that the sender can get the status.
+	conn := http.NewResponseController(rec)
+	if conn.SetReadDeadline(end) != nil || conn.SetWriteDeadline(end.Add(time.Second)) != nil {
+		refuse(ReasonAppBusy, http.StatusServiceUnavailable)
+		return
+	}
 	if ok, wait := c.Tenants.AllowApp(now); !ok {
 		rec.Header().Set("Retry-After", strconv.Itoa(int(math.Ceil(wait.Seconds()))))
 		refuse(ReasonAppRateLimited, http.StatusTooManyRequests)
@@ -124,6 +145,11 @@ func (c *Check) serveAnonymous(rec *statusWriter, r *http.Request, span *Span, n
 	}
 	if r.ContentLength > c.MaxBody {
 		refuse(ReasonBodyTooLarge, http.StatusRequestEntityTooLarge)
+		return
+	}
+	defer c.active.Add(-1)
+	if c.active.Add(1) > cmp.Or(c.maxActive, anonymousActive) {
+		refuse(ReasonAppBusy, http.StatusServiceUnavailable)
 		return
 	}
 	span.Outcome = OutcomeAnonymous
