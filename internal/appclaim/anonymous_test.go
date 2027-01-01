@@ -223,3 +223,98 @@ func TestAnonymousNeedsTheLimit(t *testing.T) {
 		t.Error("the bucket gets no token")
 	}
 }
+
+// A sender that does not end its body, or does not read the answer, cannot keep a request open.
+func TestAnonymousRequestEnds(t *testing.T) {
+	const long = 300 * time.Millisecond
+	ended := make(chan struct{}, 3)
+	srv, spans := anonymousCheck(t, `{"app":{"rate":1000,"burst":1000}}`, func(w http.ResponseWriter, r *http.Request) {
+		defer func() { ended <- struct{}{} }()
+		switch r.URL.Path {
+		case "/body":
+			_, _ = io.Copy(io.Discard, r.Body)
+		case "/answer":
+			data := make([]byte, 1<<20)
+			for r.Context().Err() == nil {
+				if _, err := w.Write(data); err != nil {
+					return
+				}
+			}
+		default:
+			<-r.Context().Done()
+		}
+	})
+	check := srv.Config.Handler.(*Check)
+	check.maxTime = long
+	for path, request := range map[string]string{
+		"/body":   "POST /body HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n1\r\nx\r\n",
+		"/answer": "GET /answer HTTP/1.1\r\nHost: a\r\n\r\n",
+		"/app":    "GET /app HTTP/1.1\r\nHost: a\r\n\r\n",
+	} {
+		conn, err := (&net.Dialer{}).DialContext(t.Context(), "tcp", srv.Listener.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := io.WriteString(conn, request); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case <-ended:
+		case <-time.After(10 * time.Second):
+			t.Errorf("%s: the request did not end", path)
+		}
+		for i := 0; check.active.Load() != 0; i++ {
+			if i == 1000 {
+				t.Fatalf("%s: %d open requests", path, check.active.Load())
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		_ = conn.Close()
+	}
+	srv.Close()
+	if n := strings.Count(spans.String(), `"outcome":"anonymous"`); n != 3 {
+		t.Errorf("%d spans, want 3: %s", n, spans)
+	}
+}
+
+func TestAnonymousOpenRequests(t *testing.T) {
+	started, release := make(chan struct{}), make(chan struct{})
+	srv, spans := anonymousCheck(t, `{"app":{"rate":1000,"burst":1000}}`, func(_ http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/wait" {
+			started <- struct{}{}
+			<-release
+		}
+	})
+	srv.Config.Handler.(*Check).maxActive = 1
+	get := func(path string) (int, string) {
+		r, err := http.NewRequestWithContext(t.Context(), http.MethodGet, srv.URL+path, nil)
+		if err != nil {
+			t.Error(err)
+			return 0, ""
+		}
+		resp, err := http.DefaultClient.Do(r)
+		if err != nil {
+			t.Error(err)
+			return 0, ""
+		}
+		_ = resp.Body.Close()
+		return resp.StatusCode, resp.Header.Get(ReasonHeader)
+	}
+	first := make(chan int)
+	go func() {
+		status, _ := get("/wait")
+		first <- status
+	}()
+	<-started
+	if status, reason := get("/"); status != http.StatusServiceUnavailable || reason != ReasonAppBusy {
+		t.Errorf("one more request: status %d, reason %q", status, reason)
+	}
+	close(release)
+	if status := <-first; status != http.StatusOK {
+		t.Errorf("the open request: status %d", status)
+	}
+	srv.Close()
+	if !strings.Contains(spans.String(), `"outcome":"AppBusy"`) {
+		t.Errorf("spans: %s", spans)
+	}
+}

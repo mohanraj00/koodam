@@ -131,6 +131,11 @@ type Check struct {
 	Anonymous bool
 	// MaxBody is the largest request body of an anonymous App in bytes.
 	MaxBody int64
+	// active is the number of open requests to the anonymous App. maxTime and maxActive replace
+	// anonymousTime and anonymousActive in a test.
+	active    atomic.Int64
+	maxTime   time.Duration
+	maxActive int64
 	// Next gets the request after the check. The request has no Authorization header.
 	Next http.Handler
 	// Spans gets one span for each request.

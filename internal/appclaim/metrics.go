@@ -33,7 +33,7 @@ var claimDecisions = []string{
 	string(RefusedSignature), string(RefusedIssuer), string(RefusedAudience), string(RefusedTime),
 	string(RefusedCaller), string(RefusedTenant), string(RefusedClaimMissing), string(RefusedClaimValue),
 	ReasonZoneMismatch, ReasonUnknownTenant, ReasonReservedTenant, ReasonTenantQuotaExceeded,
-	ReasonTenantRateLimited, OutcomeAnonymous, ReasonAppRateLimited, ReasonBodyTooLarge, unknownMetricValue,
+	ReasonTenantRateLimited, OutcomeAnonymous, ReasonAppRateLimited, ReasonBodyTooLarge, ReasonAppBusy, unknownMetricValue,
 }
 
 // Metrics belongs to one check process, and serves all the routes of that process. The names
