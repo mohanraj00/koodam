@@ -133,7 +133,7 @@ The quota for each period is in the gateway. The gateway uses the customer ID `<
 - The spend is the count of the gateway for the current period. The request count comes from the successful model calls for the customer ID in the spend log since the start of the period.
 - The gateway stops the count of the spend log at a maximum (`SPEND_LOGS_PAGINATION_COUNT_CAP` in LiteLLM), and then it sets the flag `total_is_capped`. The client gives this flag with the count. A count with the flag is a minimum, not an exact count.
 - Each customer has one managed budget. Its ID starts with `kd-tenant-` and ends with a hash of the customer ID. A customer that already exists keeps its spend when it gets this budget.
-- The customer ID is in the URL of 2 read calls to the gateway, so it can appear in the gateway access log.
+- The customer ID is in the URL of 2 read calls to the gateway, so it can appear in the gateway access log. Use an opaque ID for the label and for the namespace ([records.md](records.md#use-opaque-ids)).
 
 ## The controller
 
@@ -247,6 +247,7 @@ spec:
 | `CallerRateLimited` | `429` | The claim check. The token bucket of the caller is empty. `Retry-After` gives the seconds until the next token. |
 | `CallerQuotaExceeded` | `429` | The gateway refuses a model call of a caller at its limit. The claim check refuses each request of this caller after it reads the mark from the limits file. |
 | `CallerMissing` | `403` | The gateway. The tenant has `callers`, and the model call has no caller label. An old token of the time before the upgrade gives this refusal until it expires. |
+| `CallerUseNotAvailable` | `503` | The gateway. The hook cannot read the limits or the record of the caller from the database. It makes no model call. |
 | `CallerLabelNotASCII` | `403` | The egress proxy. The caller label cannot be the value of a header. |
 
 The claim check examines the caller first, and then the tenant. A request that the caller limit refuses uses no token of the tenant.
@@ -255,7 +256,7 @@ The claim check examines the caller first, and then the tenant. A request that t
 
 The record has the customer ID of the tenant, the caller label, the start of the period, the count of the requests and the spend. It has no model input, no model name and no time of a call. It is in its own schema `koodam` in the gateway database. The records that the gateway makes for each call have no caller label.
 
-- The record is for the current period only. The hook deletes the records of an old period at the start of the next period. If the gateway is down at that time, it deletes them when it starts.
+- The record is for the current period only. The hook deletes the records of an old period in the first minutes of the next period. If the gateway is down at that time, it deletes them after it starts, at the first read of the controller.
 - The controller reads the records at each `tenants.usageInterval`. It writes the callers with the highest spend to `status.callers`, with a maximum of 500, and the number of all callers to `status.callerCount`. At the first read after the end of a period, it removes the callers of that period from the status and from the limits file.
 - The totals of the tenant stay as they are now.
 - Select a claim with a random value for `apps.claimCheck.callerClaim`. Do not use an email address or a name.
