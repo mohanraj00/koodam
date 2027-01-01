@@ -11,6 +11,14 @@ This file records the changes for each Koodam version. The newest version is fir
 - The operator can select Apps whose records have no identifying field, with the chart value `apps.protectedRecords`. The list is empty by default, and then each record stays the same. For an App in the list, the ingress span has no caller and no tenant. The egress record has a new version 3 with no address, host, pod or user. The manager log has no tenant label in the namespace of the App. The option does not change the gateway, so its log and its records can still have the tenant label ([docs/protected-records.md](docs/protected-records.md), [#707](https://github.com/mohanraj00/koodam/issues/707)).
 - The operator can permit requests with no claim for selected Apps, with the chart value `apps.anonymous`. The list is empty by default, and each other App keeps its claim check. The check pods of an App in the list apply a body limit and a rate limit for the full App, and they remove the address of the sender. The span has the outcome `anonymous`, and a refusal has the reason `AppRateLimited` or `BodyTooLarge` ([docs/anonymous-apps.md](docs/anonymous-apps.md)).
 
+### Gateway
+
+- The page [docs/records.md](docs/records.md) lists each record on the path of an App model call, and says if it can have the caller, the tenant or the namespace. No record has the body of a model call that succeeds. The page also names the records that can have the text of a provider error. A kind test makes a model call with markers and searches each record. The chart sets `store_prompts_in_spend_logs` to `false` and refuses the gateway variables that can keep a body ([#669](https://github.com/mohanraj00/koodam/issues/669)).
+
+### CLI
+
+- `koodam tunnel` gives the error of a failed stdin also when the remote side ends at the same time. Before, it could end with no error ([#653](https://github.com/mohanraj00/koodam/issues/653)).
+
 ### Egress proxy
 
 - The DNS responder of the egress proxy sends a query for a name of the cluster domain again after 1 second if the cluster DNS does not answer. The total wait stays at 5 seconds. Before, one lost packet gave SERVFAIL, and the lookup of an outside name failed ([#519](https://github.com/mohanraj00/koodam/issues/519)).

@@ -168,9 +168,10 @@ spec:
         {{- with .Values.apps.ingressNamespaces }}
         - "--app-ingress-namespaces={{ join "," . }}"
         {{- end }}
-        {{- with include "koodam.protectedApps" . }}
-        - {{ printf "--protected-apps=%s" . | quote }}
         {{- end }}
+        {{- with include "koodam.protectedApps" . }}
+        # The manager writes tenant names to its log also with no egress proxy.
+        - {{ printf "--protected-apps=%s" . | quote }}
         {{- end }}
         {{- if $claim }}
         {{- with .Values.apps.claimCheck }}
