@@ -299,6 +299,9 @@ spec:
         {{- if $tenantTokens }}
         - --tenant-tokens
         {{- end }}
+        {{- if .Values.gateway.bundled.callerKeys.routes }}
+        - "--caller-key-relay=http://{{ include "koodam.fullname" . }}-key-relay.{{ .Release.Namespace }}.svc:8080"
+        {{- end }}
         {{- with .Values.zone.name }}
         - {{ printf "--zone=%s" . | quote }}
         {{- end }}
@@ -463,6 +466,16 @@ spec:
     ports:
     - protocol: TCP
       port: 4000
+  {{- end }}
+  {{- if .Values.gateway.bundled.callerKeys.routes }}
+  # The public key of the relay for the provider key of a caller.
+  - to:
+    - podSelector:
+        matchLabels:
+          {{- include "koodam.gatewaySelector" (list . "caller-key-relay") | nindent 10 }}
+    ports:
+    - protocol: TCP
+      port: 8080
   {{- end }}
   {{- if not $epnp.apiServer }}
   {{- fail "egressProxy.networkPolicy.apiServer is necessary if egressProxy.networkPolicy.enabled is true." }}

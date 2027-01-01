@@ -1,0 +1,156 @@
+{{- /* The relay for the provider key of a caller (docs/gateway.md). */ -}}
+{{- $keys := include "koodam.callerKeys" . | fromJson }}
+{{- if $keys.items }}
+{{- $c := .Values.gateway.bundled.callerKeys }}
+{{- $name := printf "%s-key-relay" (include "koodam.fullname" .) }}
+{{- $np := .Values.workspace.networkPolicy }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "koodam.labels" . | nindent 4 }}
+data:
+  providers.json: |
+    {{- toJson $c.providers | nindent 4 }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "koodam.labels" . | nindent 4 }}
+spec:
+  # Keep 1 replica. The private key and the record of the used values are only in its memory.
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "koodam.gatewaySelector" (list . "caller-key-relay") | nindent 6 }}
+  template:
+    metadata:
+      annotations:
+        checksum/config: {{ toJson $c.providers | sha256sum }}
+      labels:
+        {{- include "koodam.gatewaySelector" (list . "caller-key-relay") | nindent 8 }}
+    spec:
+      automountServiceAccountToken: false
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+      - name: relay
+        image: "{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
+        imagePullPolicy: {{ .Values.image.pullPolicy }}
+        command:
+        - /caller-key-relay
+        args:
+        - --listen=:8080
+        - --providers-file=/etc/caller-key-relay/providers.json
+        ports:
+        - containerPort: 8080
+          name: http
+        securityContext:
+          readOnlyRootFilesystem: true
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+            - ALL
+        readinessProbe:
+          httpGet:
+            path: /healthz
+            port: http
+          periodSeconds: 5
+        livenessProbe:
+          httpGet:
+            path: /healthz
+            port: http
+          periodSeconds: 20
+        resources:
+          {{- toYaml $c.resources | nindent 10 }}
+        volumeMounts:
+        - name: config
+          mountPath: /etc/caller-key-relay
+          readOnly: true
+      volumes:
+      - name: config
+        configMap:
+          name: {{ $name }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "koodam.labels" . | nindent 4 }}
+spec:
+  ports:
+  - name: http
+    port: 8080
+    targetPort: http
+  selector:
+    {{- include "koodam.gatewaySelector" (list . "caller-key-relay") | nindent 4 }}
+---
+# Only the gateway sends a model call to the relay, and only the egress proxy reads the public key.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "koodam.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "koodam.gatewaySelector" (list . "caller-key-relay") | nindent 6 }}
+  policyTypes:
+  - Ingress
+  - Egress
+  ingress:
+  - from:
+    - podSelector:
+        matchLabels:
+          {{- include "koodam.gatewaySelector" (list . "litellm") | nindent 10 }}
+    - podSelector:
+        matchLabels:
+          {{- include "koodam.gatewaySelector" (list . "egress-proxy") | nindent 10 }}
+    ports:
+    - protocol: TCP
+      port: 8080
+  egress:
+  - to:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: {{ $np.dns.namespace }}
+      podSelector:
+        matchLabels:
+          {{- toYaml $np.dns.podLabels | nindent 10 }}
+    ports:
+    - protocol: UDP
+      port: 53
+    - protocol: TCP
+      port: 53
+  # The ports of the providers. A provider can be in the cluster, so there is no address rule.
+  - ports:
+    {{- range $keys.ports }}
+    - protocol: TCP
+      port: {{ int . }}
+    {{- end }}
+{{- end }}
