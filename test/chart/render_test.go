@@ -189,6 +189,25 @@ func TestUpstreamKeysDefaultIsEmpty(t *testing.T) {
 	}
 }
 
+// TestGatewayKeepsNoBody checks that the gateway file turns off the store of the prompts. Without
+// the key, a value in the gateway database can turn it on.
+func TestGatewayKeepsNoBody(t *testing.T) {
+	out, err := helmTemplate(t, "")
+	if err != nil {
+		t.Fatal(err, out)
+	}
+	_, text := litellmObjects(t, out)
+	var config struct {
+		General map[string]any `json:"general_settings"`
+	}
+	if err := yaml.Unmarshal([]byte(text), &config); err != nil {
+		t.Fatal(err)
+	}
+	if got := config.General["store_prompts_in_spend_logs"]; got != false {
+		t.Errorf("store_prompts_in_spend_logs is %v, not false", got)
+	}
+}
+
 func TestUpstreamKeysRefuseBadItems(t *testing.T) {
 	item := "gateway.bundled.litellm.extraEnvFromSecrets[0]"
 	type badItem struct {
@@ -208,6 +227,14 @@ func TestUpstreamKeysRefuseBadItems(t *testing.T) {
 			set:  []string{item + ".secretName=upstream-keys", item + ".secretKey=anthropic"},
 			want: item + ".name is necessary.",
 		},
+	}
+	for _, name := range []string{"STORE_PROMPTS_IN_SPEND_LOGS", "LITELLM_LOG", "DEBUG", "DETAILED_DEBUG",
+		"LITELLM_PRINT_STANDARD_LOGGING_PAYLOAD"} {
+		cases["the body variable "+name] = badItem{
+			set: []string{item + ".name=" + name, item + ".secretName=upstream-keys",
+				item + ".secretKey=anthropic"},
+			want: item + ".name must not be " + name + ". With this variable, the gateway can keep the body",
+		}
 	}
 	for _, reserved := range []string{"LITELLM_MASTER_KEY", "POSTGRES_PASSWORD", "DATABASE_URL"} {
 		cases["the chart variable "+reserved] = badItem{

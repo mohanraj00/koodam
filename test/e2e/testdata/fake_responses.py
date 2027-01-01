@@ -3,11 +3,19 @@
 # because the LiteLLM mock_response cannot stream the Responses API. It reads no key and calls
 # no real model.
 import json
+import re
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse
 
 TEXT = "mock answer"
+MARKER = re.compile(r"marker-body-(\w+)")
+
+
+def answer(body):
+    """Give the fixed text, or for a marker in the request, the same marker in the reverse order."""
+    found = MARKER.search(json.dumps(body.get("input")))
+    return "marker-reply-" + found[1][::-1] if found else TEXT
 
 
 def response(model, status, output):
@@ -39,7 +47,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json({"error": {"message": "not found"}}, 404)
             return
         if not body.get("stream"):
-            self.send_json(response(model, "completed", [message("completed", TEXT)]))
+            self.send_json(response(model, "completed", [message("completed", answer(body))]))
             return
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
