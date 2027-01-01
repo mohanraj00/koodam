@@ -10,6 +10,10 @@ This file records the changes for each Koodam version. The newest version is fir
 - The page [docs/app-signin.md](docs/app-signin.md) has the steps for a browser sign-in in front of the claim check, with the OIDC policy of Envoy Gateway. It says which part gives each control: the cookies, the session time, the refresh, the sign-out and the protection against a forged cross-site request. A kind test signs in, signs out and lets a session expire with a test issuer ([#656](https://github.com/mohanraj00/koodam/issues/656)).
 - The operator can select Apps whose records have no identifying field, with the chart value `apps.protectedRecords`. The list is empty by default, and then each record stays the same. For an App in the list, the ingress span has no caller and no tenant. The egress record has a new version 3 with no address, host, pod or user. The manager log has no tenant label in the namespace of the App. The option does not change the gateway, so its log and its records can still have the tenant label ([docs/protected-records.md](docs/protected-records.md), [#707](https://github.com/mohanraj00/koodam/issues/707)).
 
+### Gateway
+
+- The page [docs/records.md](docs/records.md) lists each record on the path of an App model call, and says if it can have the caller, the tenant or the namespace. No record has the body of a model call that succeeds. The page also names the records that can have the text of a provider error. A kind test makes a model call with markers and searches each record. The chart sets `store_prompts_in_spend_logs` to `false` and refuses the gateway variables that can keep a body ([#669](https://github.com/mohanraj00/koodam/issues/669)).
+
 ### Egress proxy
 
 - The DNS responder of the egress proxy sends a query for a name of the cluster domain again after 1 second if the cluster DNS does not answer. The total wait stays at 5 seconds. Before, one lost packet gave SERVFAIL, and the lookup of an outside name failed ([#519](https://github.com/mohanraj00/koodam/issues/519)).
