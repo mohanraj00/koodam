@@ -154,7 +154,8 @@ func main() {
 		srv := &http.Server{
 			Addr: ":" + strconv.Itoa(p[0]), ReadHeaderTimeout: 10 * time.Second, MaxHeaderBytes: 64 << 10,
 			Handler: &appclaim.Check{Config: cfg, Keys: keys, Next: appclaim.Upstream(*host, p[1], *anonymous),
-				Spans: spans, Metrics: metrics, Tenants: tenants, TokenKey: tokenKey, TokenLife: *tokenLife, SignCaller: *signCaller,
+				Spans: spans, Metrics: metrics, Tenants: tenants,
+				TokenKey: tokenKey, TokenLife: *tokenLife, SignCaller: *signCaller,
 				App: *app, Version: *version, Protected: *protected,
 				Anonymous: *anonymous, MaxBody: *maxBody},
 		}
