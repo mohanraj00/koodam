@@ -71,6 +71,8 @@ The check examines a request after it verified the signed claim:
 | `TenantQuotaExceeded` | `429` | The file marks the tenant at its limit of the current period. |
 | `TenantRateLimited` | `429` | The token bucket of the tenant is empty. The header `Retry-After` gives the seconds until the next token. |
 | `ReservedTenant` | `403` | The claim has the reserved label `koodam-no-tenant`. The check refuses it also with no limits file. |
+| `CallerQuotaExceeded` | `429` | The file marks the caller at its limit of the current period. |
+| `CallerRateLimited` | `429` | The token bucket of the caller is empty. `Retry-After` has the same meaning. |
 
 - The answer has the reason in the header `Koodam-Reason` and in the body. The app container does not get a refused request.
 - The ingress span of the request has the reason as its `outcome`, with the caller label and the tenant label ([app-ingress-spans.md](app-ingress-spans.md)).
@@ -91,7 +93,7 @@ With `apps.claimCheck.tenantClaim`, the controller writes one ConfigMap for each
 - The file has the mark of the condition `QuotaExceeded`. While the mark is set, the claim check refuses each request of the tenant with `TenantQuotaExceeded`. Only the status `True` sets the mark. The status `Unknown` (the reason `RequestCountCapped`) sets no mark.
 - A change of a `TenantQuota`, of its mark, of the weights of the App or of `spec.replicas` of a version of the App changes the ConfigMap. The kubelet then updates the file in the check pods, and the check reads it again. This can take more than 1 minute. The pods do not start again.
   - The pods do not read a new file at the same time. A new pod starts with the new, smaller rate. A pod that runs keeps its old rate until it reads the new file. Thus, after a new version gets a weight or a version gets more replicas, a tenant can get more than its rate for this time. Only a change of the App or of a version starts this time, and a tenant cannot make such a change. [#428](https://github.com/mohanraj00/koodam/issues/428) has the work for a limit that the pods share. See "How exact the limits are".
-- A ConfigMap has a maximum of 1 MiB. This is space for some thousand tenants of one App.
+- A ConfigMap has a maximum of 1 MiB. This is space for some thousand tenants of one App. The labels of the callers at their limit can use 256 KiB of it. If there are more, the claim check does not refuse the requests of the other callers, and the gateway refuses their model calls.
 - The mark comes from the gateway count of the tenant, so the mark is only as correct as that count:
   - With the tenant token, the gateway counts a model call of an App pod only for the tenant of a token. An app can use the token of a tenant for a model call of a different request until the token ends. Thus an app can add to the count of a tenant that sent a request in that time, and to no other count.
   - With `apps.claimCheck.tenantToken=false`, the code in the pod selects the customer ID of each model call. An app can then fill the quota of a tenant with the calls of a different tenant, and the claim check refuses the requests of the first tenant.
@@ -238,8 +240,8 @@ spec:
 
 ### The path of a call
 
-1. The claim check puts the caller label in the signed tenant token, together with the tenant label.
-2. The egress proxy examines the token. It removes the header `Koodam-Caller` of the pod, and it sets this header from the token. Thus the code in the pod cannot select the caller.
+1. The claim check puts the caller label in the signed tenant token, together with the tenant label. It does this only if the install has the hook of step 3. An egress proxy of an old version refuses a token with a caller label.
+2. The egress proxy examines the token. It removes the header `Koodam-Caller` of the pod, and it sets this header from the token. Thus the code in the pod cannot select the caller. The proxy sets the header only if the gateway has the hook of step 3.
 3. A hook of the gateway reads the header and removes it before the gateway makes its own records. It refuses a caller at its limit.
 4. After a model call that succeeds, the hook adds 1 request and the cost of the call to the record of the caller.
 
@@ -249,9 +251,8 @@ spec:
 |---|---|---|
 | `CallerRateLimited` | `429` | The claim check. The token bucket of the caller is empty. `Retry-After` gives the seconds until the next token. |
 | `CallerQuotaExceeded` | `429` | The gateway refuses a model call of a caller at its limit. The claim check refuses each request of this caller after it reads the mark from the limits file. |
-| `CallerMissing` | `403` | The gateway. The tenant has `callers`, and the model call has no caller label. An old token of the time before the upgrade gives this refusal until it expires. |
+| `CallerMissing` | `403` | The gateway. The tenant has `callers`, and the model call has no caller label. An old token of the time before the upgrade gives this refusal until it expires. A label that cannot be the value of a header also gives this refusal: use only visible ASCII characters in the caller claim. |
 | `CallerUseNotAvailable` | `503` | The gateway. The hook cannot read the limits or the record of the caller from the database. It makes no model call. |
-| `CallerLabelNotASCII` | `403` | The egress proxy. The caller label cannot be the value of a header. |
 
 The claim check examines the caller first, and then the tenant. A request that the caller limit refuses uses no token of the tenant.
 
@@ -318,6 +319,7 @@ If the token is not valid, the app gets the status `403` from the proxy. The hea
   - It examines each header value, each query value and the path of the call. These include `Authorization`, `x-litellm-api-key`, `API-Key`, `x-api-key`, `x-goog-api-key`, `Ocp-Apim-Subscription-Key`, `litellm_user_api_key`, `Sec-WebSocket-Protocol` and the query value `key`.
   - It examines each value in the forms that the gateway reads: with no change, with a word (`Bearer`, `bearer` or `Basic`) removed at each position, and as base64 text. For base64 text, it uses the 2 behaviors that the Python decoder of a gateway can have for a pad character.
   - The scan of one call has 2 limits, so a call with much text cannot use much memory or time of the proxy. One limit is for the number of key texts. The other limit is for the total length of the headers, the query and the path. A call of a client has one short key. The proxy refuses a call over a limit (`KeyScanLimit`), because a key can be in the part that it did not examine. It also refuses a call with a query value that has an escape that is not valid.
+- The egress proxy removes the header `Koodam-Caller` of the pod from each model call.
 - The gateway does not get the token, and no span has the token or the tenant label.
 
 With a tenant claim, the app must send the header `Koodam-Tenant-Token` with each model call. To turn this off, set `apps.claimCheck.tenantToken=false`.

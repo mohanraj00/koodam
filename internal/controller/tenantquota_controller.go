@@ -171,7 +171,7 @@ func (r *TenantQuotaReconciler) reconcile(ctx context.Context, req ctrl.Request)
 		r.setReady(q, metav1.ConditionTrue, reasonTenantSynced, "The gateway has the customer of the tenant with the limits of the spec.")
 	} else {
 		r.setReady(q, metav1.ConditionFalse, reasonTenantCallers,
-			"The limits of the callers have no effect, because this part is missing: "+missing+". The limits of the tenant have effect.")
+			"The quota of each caller has no effect, because this part is missing: "+missing+". The limits of the tenant have effect.")
 	}
 	if err := r.writeStatus(ctx, q, old); err != nil {
 		return ctrl.Result{}, err

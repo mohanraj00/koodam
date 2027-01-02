@@ -137,7 +137,7 @@ The gateway must know the tenant to count its quota. Thus these records keep the
 | The gateway customer and its daily totals | The database of the gateway | The customer ID, `<namespace>/<tenant>`. |
 | The spend record of a model call that succeeded | The database of the gateway | The customer ID, and the data of the next list. |
 | `TenantQuota` | The Kubernetes API | The tenant label, in the spec and possibly in the name. With `spec.callers`, the status also has the [caller labels](tenants.md#the-record-of-a-caller) of the current period. |
-| The [limits file](tenants.md#the-limits-file) | A ConfigMap in the namespace of the check pods | The tenant labels. |
+| The [limits file](tenants.md#the-limits-file) | A ConfigMap in the namespace of the check pods | The tenant labels, and the label of each caller at its limit. |
 | The [record of a caller](tenants.md#the-record-of-a-caller) | The table `koodam.caller_use` in the database of the gateway | The customer ID and the caller label. |
 | The [spend report](tenants.md#the-spend-report) | The output of `koodam usage --by tenant` and `koodam usage --by caller` | The tenant labels and the caller labels. |
 
@@ -203,4 +203,14 @@ The gateway check is not a part of CI. It needs docker and helm, and it starts t
 python3 -B hack/protected-gateway-check/check.py
 ```
 
-No test runs all parts together in a cluster. No test has a trace collector, because Koodam has no exporter.
+The kind test `test/e2e/records_test.go` runs all parts together in a cluster. It adds an App to the list and then sends these calls:
+
+- a call that succeeds;
+- a call of a tenant at its quota;
+- a call with a wrong signature, and a call with a malformed token;
+- a model call that the gateway refuses;
+- a call to a host that the egress proxy cannot reach.
+
+The calls have markers in the caller, the tenant, the body, the path, the query, the sender address, the trace ID, the baggage, the host and the model name. The test then searches each record of [records.md](records.md). Only the restricted quota records can have the tenant, and no record can have a different marker. The namespace is a name that the operator gives.
+
+No test has a trace collector, because Koodam has no exporter.
