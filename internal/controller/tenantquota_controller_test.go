@@ -44,6 +44,10 @@ type fakeCustomers struct {
 	sets    int
 	deletes []string
 	err     error
+	// limits and callers are the caller hook. If limits is nil, the gateway has no hook.
+	limits     map[string]gateway.CallerLimits
+	callers    map[string]gateway.CallersUsage
+	callersErr error
 }
 
 func newFakeCustomers() *fakeCustomers {
@@ -75,6 +79,29 @@ func (f *fakeCustomers) DeleteCustomer(_ context.Context, id string) error {
 	}
 	f.deletes = append(f.deletes, id)
 	delete(f.specs, id)
+	return nil
+}
+
+func (f *fakeCustomers) SetCallers(_ context.Context, id string, l gateway.CallerLimits) error {
+	if f.limits == nil {
+		return gateway.ErrNoCallerHook
+	}
+	f.limits[id] = l
+	return f.callersErr
+}
+
+func (f *fakeCustomers) CallersUsage(_ context.Context, id string) (gateway.CallersUsage, error) {
+	if _, ok := f.limits[id]; !ok {
+		return gateway.CallersUsage{}, gateway.ErrCallersNotFound
+	}
+	return f.callers[id], f.callersErr
+}
+
+func (f *fakeCustomers) DeleteCallers(_ context.Context, id string) error {
+	if f.err != nil {
+		return f.err
+	}
+	delete(f.limits, id)
 	return nil
 }
 
