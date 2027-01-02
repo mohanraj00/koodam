@@ -252,6 +252,7 @@ To use `callers`, set the chart value `tenants.callerLimits` to `true`. It adds 
 | `CallerRateLimited` | `429` | The claim check. The token bucket of the caller is empty. `Retry-After` gives the seconds until the next token. |
 | `CallerQuotaExceeded` | `429` | The gateway refuses a model call of a caller at its limit. The claim check refuses each request of this caller after it reads the mark from the limits file. |
 | `CallerMissing` | `403` | The gateway. The tenant has `callers`, and the model call has no caller label. An old token of the time before the upgrade gives this refusal until it expires. A label that cannot be the value of a header also gives this refusal: use only visible ASCII characters in the caller claim. |
+| `CallerCallsOpen` | `429` | The gateway. The tenant has 1000 model calls with no result. This limit protects the memory of the gateway. A cancelled call can count for a maximum of one hour. |
 | `CallerUseNotAvailable` | `503` | The gateway. The hook cannot read the limits or the record of the caller from the database. It makes no model call. |
 
 The claim check examines the caller first, and then the tenant. A request that the caller limit refuses uses no token of the tenant.
