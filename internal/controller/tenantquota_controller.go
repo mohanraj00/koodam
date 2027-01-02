@@ -73,6 +73,10 @@ const (
 	reasonTenantGateway   = "GatewayError"
 	reasonTenantWithin    = "WithinQuota"
 	reasonTenantCapped    = "RequestCountCapped"
+	reasonTenantCallers   = "CallersNotAvailable"
+
+	// maxStatusCallers is the maximum count of callers in the status.
+	maxStatusCallers = 500
 )
 
 // TenantQuotaReconciler makes the gateway customer for each namespace and tenant label. It
@@ -93,6 +97,9 @@ type TenantQuotaReconciler struct {
 	Workers int
 	// Now is the clock. If it is nil, the controller uses time.Now.
 	Now func() time.Time
+	// CallersMissing names the part of the install that the limits of a caller need and that is not
+	// there. If it is empty, the install has each part that the manager knows.
+	CallersMissing string
 	// Protected has the Apps with protected records.
 	Protected protect.Apps
 	// busy has the ID of each customer that is in a reconcile.
@@ -143,8 +150,15 @@ func (r *TenantQuotaReconciler) reconcile(ctx context.Context, req ctrl.Request)
 			"An older TenantQuota in the namespace has this tenant label. This TenantQuota has no effect.")
 	}
 	old := q.Status.DeepCopy()
+	synced := tenantSynced(q)
 	usage, err := r.sync(ctx, q)
+	missing := ""
+	if err == nil {
+		r.setUsage(ctx, q, usage)
+		missing, err = r.syncCallers(ctx, q, synced)
+	}
 	if err != nil {
+		r.dropOldCallers(q, old)
 		// The message is fixed text, because a gateway error can have data of the gateway. The
 		// condition QuotaExceeded keeps its last value.
 		r.setReady(q, metav1.ConditionFalse, reasonTenantGateway, "A call to the gateway failed. The controller tries again.")
@@ -153,8 +167,12 @@ func (r *TenantQuotaReconciler) reconcile(ctx context.Context, req ctrl.Request)
 		}
 		return ctrl.Result{}, tenantGatewayError(err)
 	}
-	r.setUsage(ctx, q, usage)
-	r.setReady(q, metav1.ConditionTrue, reasonTenantSynced, "The gateway has the customer of the tenant with the limits of the spec.")
+	if missing == "" {
+		r.setReady(q, metav1.ConditionTrue, reasonTenantSynced, "The gateway has the customer of the tenant with the limits of the spec.")
+	} else {
+		r.setReady(q, metav1.ConditionFalse, reasonTenantCallers,
+			"The limits of the callers have no effect, because this part is missing: "+missing+". The limits of the tenant have effect.")
+	}
 	if err := r.writeStatus(ctx, q, old); err != nil {
 		return ctrl.Result{}, err
 	}
@@ -243,7 +261,11 @@ func (r *TenantQuotaReconciler) release(ctx context.Context, q, owner *corev1bet
 		return nil
 	}
 	if owner == nil {
-		if err := r.Customers.DeleteCustomer(ctx, gateway.TenantCustomerID(q.Namespace, q.Spec.Tenant)); err != nil {
+		id := gateway.TenantCustomerID(q.Namespace, q.Spec.Tenant)
+		if err := r.Customers.DeleteCallers(ctx, id); err != nil {
+			return tenantGatewayError(err)
+		}
+		if err := r.Customers.DeleteCustomer(ctx, id); err != nil {
 			return tenantGatewayError(err)
 		}
 		r.logTenant(ctx, q, "Deleted the gateway customer of a tenant")
@@ -257,8 +279,7 @@ func (r *TenantQuotaReconciler) release(ctx context.Context, q, owner *corev1bet
 // gateway then has no customer, the controller makes the customer again.
 func (r *TenantQuotaReconciler) sync(ctx context.Context, q *corev1beta1.TenantQuota) (gateway.CustomerUsage, error) {
 	spec := tenantCustomer(q)
-	ready := meta.FindStatusCondition(q.Status.Conditions, corev1beta1.TenantQuotaReady)
-	if ready != nil && ready.Status == metav1.ConditionTrue && ready.ObservedGeneration == q.Generation {
+	if tenantSynced(q) {
 		usage, err := r.Customers.CustomerUsage(ctx, spec.ID)
 		if !errors.Is(err, gateway.ErrCustomerNotFound) {
 			return usage, err
@@ -268,6 +289,70 @@ func (r *TenantQuotaReconciler) sync(ctx context.Context, q *corev1beta1.TenantQ
 		return gateway.CustomerUsage{}, err
 	}
 	return r.Customers.CustomerUsage(ctx, spec.ID)
+}
+
+// tenantSynced tells if the gateway accepted the limits of the current generation.
+func tenantSynced(q *corev1beta1.TenantQuota) bool {
+	ready := meta.FindStatusCondition(q.Status.Conditions, corev1beta1.TenantQuotaReady)
+	return ready != nil && ready.Status == metav1.ConditionTrue && ready.ObservedGeneration == q.Generation
+}
+
+// syncCallers makes the limits of the callers in the gateway equal to the spec, and writes the use
+// of the callers to the status. synced tells if the gateway has the limits of the generation. The
+// result names the part of the install that is missing, or is empty.
+func (r *TenantQuotaReconciler) syncCallers(ctx context.Context, q *corev1beta1.TenantQuota, synced bool) (string, error) {
+	id := gateway.TenantCustomerID(q.Namespace, q.Spec.Tenant)
+	if q.Spec.Callers == nil || r.CallersMissing != "" {
+		q.Status.Callers, q.Status.CallerCount = nil, 0
+		if !synced {
+			if err := r.Customers.DeleteCallers(ctx, id); err != nil {
+				return "", err
+			}
+		}
+		if q.Spec.Callers == nil {
+			return "", nil
+		}
+		return r.CallersMissing, nil
+	}
+	var usage gateway.CallersUsage
+	err := gateway.ErrCallersNotFound
+	if synced {
+		usage, err = r.Customers.CallersUsage(ctx, id)
+	}
+	if errors.Is(err, gateway.ErrCallersNotFound) {
+		limits := gateway.CallerLimits{Period: tenantPeriod(q)}
+		if q.Spec.Callers.Requests != nil {
+			limits.Requests = *q.Spec.Callers.Requests
+		}
+		if q.Spec.Callers.Spend != nil {
+			limits.Spend = q.Spec.Callers.Spend.AsApproximateFloat64()
+		}
+		err = r.Customers.SetCallers(ctx, id, limits)
+		if errors.Is(err, gateway.ErrNoCallerHook) {
+			q.Status.Callers, q.Status.CallerCount = nil, 0
+			return "the caller hook of the bundled gateway", nil
+		}
+		if err == nil {
+			usage, err = r.Customers.CallersUsage(ctx, id)
+		}
+	}
+	if err != nil {
+		return "", err
+	}
+	q.Status.Callers, q.Status.CallerCount = nil, usage.Count
+	for _, c := range usage.Callers[:min(len(usage.Callers), maxStatusCallers)] {
+		q.Status.Callers = append(q.Status.Callers, corev1beta1.TenantCallerUse{Caller: c.Caller,
+			Requests: c.Requests, Spend: tenantSpend(c.Spend), Exceeded: c.Exceeded})
+	}
+	return "", nil
+}
+
+// dropOldCallers removes the callers of a period that ended from the status, for a reconcile that
+// cannot read the gateway. old is the status before the reconcile.
+func (r *TenantQuotaReconciler) dropOldCallers(q *corev1beta1.TenantQuota, old *corev1beta1.TenantQuotaStatus) {
+	if q.Spec.Callers == nil || old.PeriodEnd == nil || !r.now().Before(old.PeriodEnd.Time) {
+		q.Status.Callers, q.Status.CallerCount = nil, 0
+	}
 }
 
 // errTenantGateway is the error of a gateway call that failed, with no text of the gateway.
@@ -285,10 +370,7 @@ func tenantGatewayError(err error) error {
 
 // tenantCustomer gives back the gateway customer of a TenantQuota.
 func tenantCustomer(q *corev1beta1.TenantQuota) gateway.CustomerSpec {
-	spec := gateway.CustomerSpec{ID: gateway.TenantCustomerID(q.Namespace, q.Spec.Tenant), Period: 24 * time.Hour}
-	if q.Spec.Period == corev1beta1.TenantQuotaPeriodHour {
-		spec.Period = time.Hour
-	}
+	spec := gateway.CustomerSpec{ID: gateway.TenantCustomerID(q.Namespace, q.Spec.Tenant), Period: tenantPeriod(q)}
 	if q.Spec.Spend != nil {
 		spec.Budget = q.Spec.Spend.AsApproximateFloat64()
 	}
@@ -300,12 +382,24 @@ func tenantCustomer(q *corev1beta1.TenantQuota) gateway.CustomerSpec {
 	return spec
 }
 
+func tenantPeriod(q *corev1beta1.TenantQuota) time.Duration {
+	if q.Spec.Period == corev1beta1.TenantQuotaPeriodHour {
+		return time.Hour
+	}
+	return 24 * time.Hour
+}
+
+// tenantSpend gives back a spend for the status. The gateway adds small float values, and 6 decimal
+// places keep the status stable.
+func tenantSpend(v float64) string {
+	return strconv.FormatFloat(math.Round(v*1e6)/1e6, 'f', -1, 64)
+}
+
 // setUsage writes the use to the status and sets the condition QuotaExceeded. A change of this
 // condition goes to the log with the typed reason.
 func (r *TenantQuotaReconciler) setUsage(ctx context.Context, q *corev1beta1.TenantQuota, u gateway.CustomerUsage) {
 	q.Status.Requests = u.Requests
-	// The gateway adds small float values. 6 decimal places keep the status stable.
-	q.Status.Spend = strconv.FormatFloat(math.Round(u.Spend*1e6)/1e6, 'f', -1, 64)
+	q.Status.Spend = tenantSpend(u.Spend)
 	q.Status.PeriodEnd = &metav1.Time{Time: u.PeriodEnd.Truncate(time.Second)}
 	var limits []string
 	// A count that the gateway stopped at its maximum is a minimum. At the limit or above it, the
@@ -388,12 +482,15 @@ func (r *TenantQuotaReconciler) writeStatus(ctx context.Context, q *corev1beta1.
 	if equality.Semantic.DeepEqual(*old, q.Status) {
 		return nil
 	}
-	now := time.Now
-	if r.Now != nil {
-		now = r.Now
-	}
-	q.Status.ObservedTime = &metav1.Time{Time: now().Truncate(time.Second)}
+	q.Status.ObservedTime = &metav1.Time{Time: r.now().Truncate(time.Second)}
 	return r.Status().Update(ctx, q)
+}
+
+func (r *TenantQuotaReconciler) now() time.Time {
+	if r.Now != nil {
+		return r.Now()
+	}
+	return time.Now()
 }
 
 // sameTenant returns the other TenantQuotas with the same tenant label in the namespace.

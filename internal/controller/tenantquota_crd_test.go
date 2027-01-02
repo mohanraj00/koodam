@@ -72,6 +72,8 @@ var _ = Describe("TenantQuota CRD", func() {
 			s.Requests = new(int64(100))
 			s.Spend = new(resource.MustParse("2500m"))
 			s.RateLimit = rate("500m", new(int32(3)))
+			s.Callers = &corev1beta1.TenantCallerLimits{Requests: new(int64(5)), Spend: new(resource.MustParse("200m")),
+				RateLimit: rate("1", nil)}
 		})
 		Expect(create(q)).To(Succeed())
 	})
@@ -104,6 +106,15 @@ var _ = Describe("TenantQuota CRD", func() {
 			"requestsPerSecond must be more than zero"),
 		Entry("a rate above the maximum", func(s *corev1beta1.TenantQuotaSpec) { s.RateLimit = rate("1000001", nil) },
 			"requestsPerSecond must be 1000000 or less"),
+		Entry("a caller request limit of 0", func(s *corev1beta1.TenantQuotaSpec) {
+			s.Callers = &corev1beta1.TenantCallerLimits{Requests: new(int64(0))}
+		}, "spec.callers.requests"),
+		Entry("a caller spend limit of 0", func(s *corev1beta1.TenantQuotaSpec) {
+			s.Callers = &corev1beta1.TenantCallerLimits{Spend: new(resource.MustParse("0"))}
+		}, "spend must be more than zero"),
+		Entry("a caller rate of 0", func(s *corev1beta1.TenantQuotaSpec) {
+			s.Callers = &corev1beta1.TenantCallerLimits{RateLimit: rate("0", nil)}
+		}, "requestsPerSecond must be more than zero"),
 		Entry("a burst of 0", func(s *corev1beta1.TenantQuotaSpec) { s.RateLimit = rate("1", new(int32(0))) },
 			"spec.rateLimit.burst"),
 	)
