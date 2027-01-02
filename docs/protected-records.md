@@ -139,7 +139,7 @@ The gateway must know the tenant to count its quota. Thus these records keep the
 | `TenantQuota` | The Kubernetes API | The tenant label, in the spec and possibly in the name. With `spec.callers`, the status also has the [caller labels](tenants.md#the-record-of-a-caller) of the current period. |
 | The [limits file](tenants.md#the-limits-file) | A ConfigMap in the namespace of the check pods | The tenant labels, and the label of each caller at its limit. |
 | The [record of a caller](tenants.md#the-record-of-a-caller) | The table `koodam.caller_use` in the database of the gateway | The customer ID and the caller label. |
-| The [spend report](tenants.md#the-spend-report) | The output of `koodam usage --by tenant` | The tenant labels. |
+| The [spend report](tenants.md#the-spend-report) | The output of `koodam usage --by tenant` and `koodam usage --by caller` | The tenant labels and the caller labels. |
 
 A spend record also has data that the App sends with the model call:
 

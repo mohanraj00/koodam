@@ -43,6 +43,9 @@ func tenantText(s string) string {
 	return s
 }
 
+// exceededYes is the text of the column EXCEEDED for a tenant or a caller at a limit.
+const exceededYes = "yes"
+
 // exceededUnknown is the text of the column EXCEEDED for a TenantQuota with no known quota state.
 const exceededUnknown = "unknown"
 
@@ -53,7 +56,7 @@ func exceededText(conditions []metav1.Condition) string {
 	c := meta.FindStatusCondition(conditions, corev1beta1.TenantQuotaExceeded)
 	switch {
 	case c != nil && c.Status == metav1.ConditionTrue:
-		return "yes"
+		return exceededYes
 	case c != nil && c.Status == metav1.ConditionFalse:
 		return "no"
 	}

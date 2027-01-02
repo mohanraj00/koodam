@@ -57,13 +57,14 @@ const usageGatewayNote = "note: this Workspace has a gateway key. The gateway sp
 const (
 	byCostGroup = "cost-group"
 	byTenant    = "tenant"
+	byCaller    = "caller"
 )
 
 func usageCmd(conn connect) *cobra.Command {
 	var by string
 	cmd := &cobra.Command{
-		Use:   "usage [WORKSPACE] [--by cost-group|tenant]",
-		Short: "Show the projected Workspace cost, or the gateway spend by cost group or by tenant",
+		Use:   "usage [WORKSPACE] [--by cost-group|tenant|caller]",
+		Short: "Show the projected Workspace cost, or the gateway spend by cost group, tenant or caller",
 		Long: "Show the tokens and the projected API cost of the Claude Code and Codex sessions in a Workspace.\n" +
 			"koodam connects with SSH, as koodam ssh test does, and runs a fixed script in the pod. The\n" +
 			"script reads ~/.claude/projects and ~/.codex/sessions and prints only the model names and the\n" +
@@ -75,13 +76,15 @@ func usageCmd(conn connect) *cobra.Command {
 			"With --by cost-group, take no WORKSPACE argument. Read the Agent gateway usage in the\n" +
 			"namespace from the Kubernetes API and group it by status.costGroup. This mode uses no SSH.\n\n" +
 			"With --by tenant, take no WORKSPACE argument. Read the use of each tenant of the Apps in\n" +
-			"the namespace from the status of the TenantQuotas. This mode uses no SSH.",
+			"the namespace from the status of the TenantQuotas. This mode uses no SSH.\n\n" +
+			"With --by caller, take no WORKSPACE argument. Read the use of each caller of the tenants\n" +
+			"with spec.callers from the status of the TenantQuotas. This mode uses no SSH.",
 		Args: func(cmd *cobra.Command, args []string) error {
 			if !cmd.Flags().Changed("by") {
 				return cobra.ExactArgs(1)(cmd, args)
 			}
-			if by != byCostGroup && by != byTenant {
-				return fmt.Errorf("--by %q is not known: the keys are cost-group and tenant", by)
+			if by != byCostGroup && by != byTenant && by != byCaller {
+				return fmt.Errorf("--by %q is not known: the keys are cost-group, tenant and caller", by)
 			}
 			if len(args) != 0 {
 				return fmt.Errorf("koodam usage --by takes no WORKSPACE argument")
@@ -89,7 +92,7 @@ func usageCmd(conn connect) *cobra.Command {
 			return nil
 		},
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if by == byTenant {
+			if by == byTenant || by == byCaller {
 				e, err := conn()
 				if err != nil {
 					return err
@@ -97,6 +100,9 @@ func usageCmd(conn connect) *cobra.Command {
 				quotas := &corev1beta1.TenantQuotaList{}
 				if err := e.kube.List(cmd.Context(), quotas, client.InNamespace(e.namespace)); err != nil {
 					return apiError("list the TenantQuotas", err)
+				}
+				if by == byCaller {
+					return printCallerUsage(cmd.OutOrStdout(), cmd.ErrOrStderr(), quotas.Items, e.namespace)
 				}
 				return printTenantUsage(cmd.OutOrStdout(), cmd.ErrOrStderr(), quotas.Items, e.namespace)
 			}
@@ -149,7 +155,7 @@ func usageCmd(conn connect) *cobra.Command {
 			return printUsage(cmd.OutOrStdout(), rows, prices)
 		},
 	}
-	cmd.Flags().StringVar(&by, "by", "", "group the gateway usage: cost-group (Agents) or tenant (Apps)")
+	cmd.Flags().StringVar(&by, "by", "", "group the gateway usage: cost-group (Agents), tenant (Apps) or caller (Apps)")
 	return cmd
 }
 
