@@ -224,6 +224,14 @@ State: design for [#666](https://github.com/mohanraj00/koodam/issues/666). No re
 - **Control.** The signed tenant token has the caller label, and the egress proxy sets the caller of a model call only from this token. The gateway refuses a caller at its limit. The record of a caller has only a count and a spend, and it goes at the end of the period. [tenants.md](tenants.md#the-limits-of-a-caller) has the rules.
 - **Residual risk.** An App can use the token of one caller for a different caller until the token expires. Calls at the same time can go above the limit. A backup, the audit log and the App ingress spans can keep a caller label after the period. A person who can read the status of a `TenantQuota` can see the use of each caller in the current period.
 
+## T20. A person or an alert stops an App, or a stopped App gets a request
+
+State: design for [#665](https://github.com/mohanraj00/koodam/issues/665). No release has this function.
+
+- **Threat.** A person with the stop Role gets more access to the App. Or a false alert stops an App. Or a stopped App continues to get requests.
+- **Control.** The stop is a separate object, so its Role has no access to the App, the pods, the logs or the Secrets. An admission policy makes sure that the sender in the object is the real user. The receiver needs a token, and only the operator list gives the App for an alert name. A route of a stopped App goes only to the responder. [app-stop.md](app-stop.md) has the rules.
+- **Residual risk.** A person with the Role can stop or start each App in the namespace. A person with the token of the receiver can stop each App in the list. With no claim check, an open connection can continue. The App pods continue to run, and they can make model calls.
+
 ## Out of scope
 
 - The security of LiteLLM, PostgreSQL, Kubernetes and the model providers.
