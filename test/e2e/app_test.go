@@ -71,6 +71,8 @@ const resultsEnv = "KOODAM_E2E_RESULTS"
 // answers with the text of the model. For the path /claims, it answers with each request header that has
 // "claim" in its name.
 // The path /lookup is the synthetic operation of examples/app-monitor, and /lookup-wrong has a wrong result.
+// With the header X-Test-Caller-Key, the model call has this value in Koodam-Provider-Key, and the
+// answer also has the text of the model call. X-Test-Model selects a different model.
 // The app also listens on 15080, the port of the claim check in its own pod, and it writes
 // the path of each request with the text "marker" to its log, with the port.
 const appServer = `
@@ -93,12 +95,13 @@ class H(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
     def model(self):
+        model = self.headers.get("X-Test-Model") or os.environ["KOODAM_GATEWAY_MODEL"]
         text = self.headers.get("Koodam-Test-Input")
         # The tool reply gives the gateway guard a block to examine.
         content = [{"role": "user", "content": text},
             {"type": "function_call", "call_id": "c1", "name": "read", "arguments": "{}"},
             {"type": "function_call_output", "call_id": "c1", "output": text}] if text else "hi"
-        data = json.dumps({"model": os.environ["KOODAM_GATEWAY_MODEL"], "input": content, "user": OTHER,
+        data = json.dumps({"model": model, "input": content, "user": OTHER,
             "metadata": {"user_id": OTHER}, "litellm_metadata": {"user": OTHER},
             "safety_identifier": OTHER}).encode()
         with open(os.environ["KOODAM_GATEWAY_KEY_FILE"]) as f:
@@ -107,6 +110,9 @@ class H(http.server.BaseHTTPRequestHandler):
             "x-litellm-customer-id": OTHER, "x-litellm-end-user-id": OTHER}
         if "token" in self.path:
             headers["Koodam-Tenant-Token"] = self.headers.get("Koodam-Tenant-Token", "")
+        caller = self.headers.get("X-Test-Caller-Key")
+        if caller:
+            headers["Koodam-Provider-Key"] = caller
         req = urllib.request.Request(os.environ["KOODAM_GATEWAY_URL"] + "/v1/responses", data=data, headers=headers)
         # The gateway address is the egress proxy. The call uses no proxy variable.
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
@@ -114,9 +120,10 @@ class H(http.server.BaseHTTPRequestHandler):
             with opener.open(req, timeout=30) as r:
                 if text:
                     return json.load(r)["output"][0]["content"][0]["text"]
-                return str(r.status)
+                return str(r.status) + (" " + r.read().decode() if caller else "")
         except urllib.error.HTTPError as e:
-            return (str(e.code) + " " + (e.headers.get("Koodam-Reason") or "")).strip()
+            return (str(e.code) + " " + (e.headers.get("Koodam-Reason") or "") +
+                (" " + e.read().decode() if caller else "")).strip()
         except Exception as e:
             return "error " + type(e).__name__
     def log_message(self, *args):
@@ -219,6 +226,7 @@ var _ = Describe("Thin App", Ordered, Label("app"), func() {
 		DeferCleanup(func() {
 			By("installing the chart of the suite again")
 			installChart()
+			forwardGateway()
 		})
 		// The chart makes a Role of the proxy in the namespace of the App, so the namespace is first.
 		Expect(client.IgnoreAlreadyExists(k8s.Create(ctx, &corev1.Namespace{
@@ -227,10 +235,11 @@ var _ = Describe("Thin App", Ordered, Label("app"), func() {
 		Expect(os.WriteFile(proxy, []byte(egressProxyValues()+fmt.Sprintf(
 			"workspace:\n  networkPolicy:\n    namespaces: [%s]\napps:\n  ingressNamespaces: [%s]\n"+
 				"  claimCheck:\n    claimHeaders: [{claim: roles, header: Koodam-Claim-Roles}]\n", appNS, egNS)+
-			anonymousValues(appNS)),
+			anonymousValues(appNS)+callerKeyValues()),
 			0o600)).To(Succeed())
 		By("upgrading the chart with the egress proxy and the claim check")
 		installChart("-f", proxy, "-f", claimValues())
+		forwardGateway()
 		DeferCleanup(func() {
 			if fwd != nil && fwd.Process != nil {
 				_ = fwd.Process.Kill()
@@ -757,6 +766,10 @@ for a in sys.argv[1:]:
 
 	It("keeps no body of a model call in a record, and each label only in the records of the page", func() {
 		expectNoBodyInRecords(appNS, v1, localURL)
+	})
+
+	It("uses the provider key of a caller for one call, and keeps it out of the gateway", func() {
+		expectCallerKey(appNS, v1, v2, localURL, token)
 	})
 
 	It("drains a retiring version and then revokes its key", func() {

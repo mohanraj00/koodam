@@ -369,7 +369,7 @@ Each item of `extraEnvFromSecrets` needs `name`, `secretName` and `secretKey`. T
 
 ### A provider key of the caller
 
-State: design for [#667](https://github.com/mohanraj00/koodam/issues/667). No release has this function.
+State: in `main` ([#667](https://github.com/mohanraj00/koodam/issues/667)). No release has this function.
 
 An App can send the provider key of its caller with one model call. Koodam uses the key for this call only. This function is only for the bundled gateway and for the key of an AppVersion. The key of an Agent run or of a Workspace cannot use it.
 
