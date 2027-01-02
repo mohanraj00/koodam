@@ -20,6 +20,7 @@ docs/tenants.md has the rules. The records of LiteLLM must not get the caller la
 import asyncio
 import time
 import uuid
+from collections import Counter
 from datetime import datetime, timedelta, timezone
 
 from fastapi import Depends, HTTPException, Request
@@ -31,6 +32,9 @@ PERIODS = {"Hour": timedelta(hours=1), "Day": timedelta(days=1)}
 # TOP is the maximum number of callers in one answer. CLEAN is the time between 2 deletes of the
 # records of an old period, in seconds. LOST is the age at which a call with no result goes.
 TOP, CLEAN, LOST = 500, 60, 3600
+# OPEN is the maximum number of calls with no result for one customer. LATE is the time for which a
+# failed call stays, in seconds, and FAILED is the maximum number of failed calls.
+OPEN, LATE, FAILED = 1000, 60, 10000
 
 SCHEMA = (
     "CREATE SCHEMA IF NOT EXISTS koodam",
@@ -145,8 +149,23 @@ class CallerHook(CustomLogger):
         super().__init__()
         self.store = store or Store()
         # calls has the customer, the caller and the start time of each call that has no result yet. The
-        # oldest call is first.
-        self.calls = {}
+        # oldest call is first. open has the number of these calls for each customer. failed has the
+        # calls that failed a short time ago.
+        self.calls, self.open, self.failed = {}, Counter(), {}
+
+    def take(self, call_id):
+        call = self.calls.pop(call_id, None)
+        if call:
+            self.open[call[0]] -= 1
+            if not self.open[call[0]]:
+                del self.open[call[0]]
+        return call
+
+    def clean(self, now):
+        while self.calls and now - self.calls[old := next(iter(self.calls))][2] > LOST:
+            self.take(old)
+        while self.failed and (len(self.failed) > FAILED or now - self.failed[next(iter(self.failed))][2] > LATE):
+            del self.failed[next(iter(self.failed))]
 
     async def async_pre_call_hook(self, user_api_key_dict, cache, data, call_type):
         if not isinstance(data, dict):
@@ -175,15 +194,27 @@ class CallerHook(CustomLogger):
         if full:
             refuse(429, "CallerQuotaExceeded", "the caller is at a limit of the current period.")
         now = time.monotonic()
-        while self.calls and now - self.calls[old := next(iter(self.calls))][2] > LOST:
-            del self.calls[old]
+        self.clean(now)
+        if self.open[customer] >= OPEN:
+            refuse(429, "CallerCallsOpen", "the customer has too many model calls with no result.")
         self.calls[new_call_id(data)] = (customer, callers[0], now)
+        self.open[customer] += 1
         return data
+
+    async def async_post_call_failure_hook(self, request_data, original_exception, user_api_key_dict, traceback_str=None):
+        # LiteLLM calls this one time, after the last attempt. The model can have given a reply before
+        # the failure, and the event of this success can come later. Thus the call stays for LATE.
+        call = self.take(request_data.get("litellm_call_id"))
+        if call:
+            now = time.monotonic()
+            self.failed[request_data["litellm_call_id"]] = (*call[:2], now)
+            self.clean(now)
 
     async def async_log_success_event(self, kwargs, response_obj, start_time, end_time):
         # There is no failure event here. LiteLLM sends one for each attempt, and a retry with the same
-        # ID can be successful. A call that failed goes after the time LOST.
-        call = self.calls.pop(kwargs.get("litellm_call_id"), None)
+        # ID can be successful. A call with no result and no failure goes after the time LOST.
+        call_id = kwargs.get("litellm_call_id")
+        call = self.take(call_id) or self.failed.pop(call_id, None)
         if not call:
             return
         try:
