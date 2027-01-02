@@ -89,7 +89,7 @@ func TestClaimCheckProtectedRecords(t *testing.T) {
 // line of the manager and no error has one of them. controller-runtime writes the returned error
 // with the logger of the reconcile, and the test does the same.
 func TestTenantQuotaProtectedLog(t *testing.T) {
-	const name, label, other = "marker-name", "marker-label", "team-c"
+	const name, label, caller, other = "marker-name", "marker-label", "marker-caller", "team-c"
 	conflict := apierrors.NewConflict(schema.GroupResource{Resource: "tenantquotas"}, name, errors.New(label))
 	for _, c := range []struct {
 		name       string
@@ -107,7 +107,9 @@ func TestTenantQuotaProtectedLog(t *testing.T) {
 		{name: "a different namespace", namespace: other, want: "The quota state of a tenant changed"},
 		{name: "an API error in a different namespace", namespace: other, apiErr: conflict, want: "Operation cannot be fulfilled"},
 	} {
-		q := limitsQuota(name, c.namespace, label, nil)
+		q := limitsQuota(name, c.namespace, label, func(q *corev1beta1.TenantQuota) {
+			q.Spec.Callers = &corev1beta1.TenantCallerLimits{}
+		})
 		q.Finalizers = []string{tenantQuotaFinalizer}
 		cl := fake.NewClientBuilder().WithScheme(ingWorld(t).Scheme()).WithObjects(&q).WithStatusSubresource(&q).
 			WithIndex(&corev1beta1.TenantQuota{}, tenantQuotaIndex, tenantQuotaLabel).
@@ -125,7 +127,11 @@ func TestTenantQuotaProtectedLog(t *testing.T) {
 		}
 		gw := newFakeCustomers()
 		gw.err = c.gatewayErr
-		gw.usage[gateway.TenantCustomerID(c.namespace, label)] = gateway.CustomerUsage{Requests: 7, PeriodEnd: time.Now()}
+		id, end := gateway.TenantCustomerID(c.namespace, label), time.Now().Add(time.Hour)
+		gw.usage[id] = gateway.CustomerUsage{Requests: 7, PeriodEnd: end}
+		gw.limits = map[string]gateway.CallerLimits{id: {}}
+		gw.callers = map[string]gateway.CallersUsage{id: {PeriodEnd: end, Count: 1,
+			Callers: []gateway.CallerUse{{Caller: caller, Requests: 7, Exceeded: true}}}}
 		r := &TenantQuotaReconciler{Client: cl, Customers: gw, Protected: protectShop(t)}
 		var lines []string
 		base := funcr.New(func(_, args string) { lines = append(lines, args) }, funcr.Options{})
@@ -137,6 +143,15 @@ func TestTenantQuotaProtectedLog(t *testing.T) {
 		text := strings.Join(lines, "\n")
 		if !strings.Contains(text, c.want) || !strings.Contains(text, `"namespace"="`+c.namespace+`"`) {
 			t.Errorf("%s: the log does not have %q and the namespace: %s", c.name, c.want, text)
+		}
+		if strings.Contains(text, caller) {
+			t.Errorf("%s: the log has the caller: %s", c.name, text)
+		}
+		// The caller is in the status, so the test examines a reconcile that read it.
+		if c.gatewayErr == nil && c.apiErr == nil && !c.remove {
+			if err := cl.Get(t.Context(), req.NamespacedName, &q); err != nil || len(q.Status.Callers) != 1 {
+				t.Errorf("%s: the status has the callers %v, %v", c.name, q.Status.Callers, err)
+			}
 		}
 		protected := c.namespace == checkTestApp
 		if protected && strings.Contains(text, "marker") {
