@@ -60,8 +60,9 @@ func TestCallerLimits(t *testing.T) {
 	if strings.Index(out, "- koodam_callers.handler") > strings.Index(out, "- koodam_guard.handler") {
 		t.Error("the caller hook is not the first hook")
 	}
-	for _, missing := range []string{"gateway.mode=existing,gateway.url=http://gateway.example.com", "egressProxy.enabled=false", "apps.enabled=false",
-		"apps.claimCheck.issuer=", "apps.claimCheck.tenantClaim=", "apps.claimCheck.tenantToken=false"} {
+	for _, missing := range []string{"gateway.mode=existing,gateway.url=http://gateway.example.com",
+		"egressProxy.enabled=false", "apps.enabled=false", "apps.claimCheck.issuer=",
+		"apps.claimCheck.tenantClaim=", "apps.claimCheck.tenantToken=false"} {
 		if out, err := helmTemplate(t, callerLimitsValues, on, missing); err == nil ||
 			!strings.Contains(out, "tenants.callerLimits needs") {
 			t.Errorf("with %s: got the error %v: %s", missing, err, out)
