@@ -65,6 +65,9 @@ func TestParseTenantLimits(t *testing.T) {
 		`{"tenants":{"a":{"rate":1,"burst":0}}}`,
 		`{"tenants":{"a":{"rate":1000001,"burst":1}}}`,
 		`{"tenants":{"a":{"rate":1,"burst":1000001}}}`,
+		`{"tenants":{"a":{"callers":{"rate":1}}}}`,
+		`{"tenants":{"a":{"callers":{"rate":-1,"burst":1}}}}`,
+		`{"tenants":{"a":{"callers":{"more":1}}}}`,
 		`{"tenants":{"":{}}}`,
 		`{"tenants":{"` + strings.Repeat("a", maxLabel+1) + `":{}}}`,
 		`{"tenants":{"a":{"rate":1,"burst":1,"more":1}}}`,
@@ -282,6 +285,42 @@ func TestTenantsRemovalKeepsTheTime(t *testing.T) {
 	}
 }
 
+func TestTenantsAllowCaller(t *testing.T) {
+	tenants := mustLimits(t, `{"tenants":{
+		"a":{"rate":1,"burst":9,"callers":{"rate":1,"burst":2,"exceeded":["full"]}},
+		"b":{"callers":{"rate":1,"burst":1}}, "free":{"callers":{}}, "none":{}}}`)
+	start := time.Unix(100, 0)
+	for i, c := range []struct {
+		tenant, caller, want string
+		after                time.Duration
+	}{
+		{"a", "x", "", 0}, {"a", "x", "", 0}, {"a", "x", ReasonCallerRateLimited, 0},
+		// A different caller, and the same label in a different tenant, have their own buckets.
+		{"a", "y", "", 0}, {"b", "x", "", 0}, {"b", "x", ReasonCallerRateLimited, 0},
+		{"a", "x", "", time.Second}, {"a", "x", ReasonCallerRateLimited, time.Second},
+		{"a", "full", ReasonCallerQuotaExceeded, 0}, {"b", "full", "", 0},
+		{"free", "x", "", 0}, {"free", "x", "", 0}, {"none", "x", "", 0}, {"unknown", "x", "", 0},
+	} {
+		if reason, _ := tenants.AllowCaller(c.tenant, c.caller, start.Add(c.after)); reason != c.want {
+			t.Errorf("request %d of %s/%s: %q, want %q", i, c.tenant, c.caller, reason, c.want)
+		}
+	}
+	// The requests of the callers used no token of the tenant.
+	if tenants.buckets["a"] != nil {
+		t.Error("AllowCaller used a token of the tenant.")
+	}
+	// A removal keeps the bucket of a caller that is in use, and removes the other buckets.
+	tenants.removeIdle(tenants.limits.Load(), start.Add(time.Second))
+	if len(tenants.buckets) != 1 || tenants.buckets["a"+callerMark+"x"] == nil {
+		t.Errorf("got %d buckets after the removal", len(tenants.buckets))
+	}
+	// After a reload with no limits for the callers, their buckets go.
+	tenants.removeIdle(&TenantLimits{Tenants: map[string]TenantLimit{"a": {Rate: 1, Burst: 9}}}, start)
+	if len(tenants.buckets) != 0 {
+		t.Errorf("got %d buckets with no limits for the callers", len(tenants.buckets))
+	}
+}
+
 // The handler refuses a tenant with a typed reason, and the app does not get the request.
 func TestCheckTenantRefusals(t *testing.T) {
 	f := newFixture(t)
@@ -314,6 +353,10 @@ func TestCheckTenantRefusals(t *testing.T) {
 			status: http.StatusTooManyRequests, retry: "2", passed: 1},
 		{limits: `{"tenants":{"` + testTenant + `":{"exceeded":true}}}`, reason: ReasonTenantQuotaExceeded,
 			status: http.StatusTooManyRequests},
+		{limits: `{"tenants":{"` + testTenant + `":{"callers":{"rate":0.5,"burst":1}}}}`, reason: ReasonCallerRateLimited,
+			status: http.StatusTooManyRequests, retry: "2", passed: 1},
+		{limits: `{"tenants":{"` + testTenant + `":{"callers":{"exceeded":["` + testCaller + `"]}}}}`,
+			reason: ReasonCallerQuotaExceeded, status: http.StatusTooManyRequests},
 		{limits: `{"refuseUnknown":true,"tenants":{"other":{}}}`, reason: ReasonUnknownTenant,
 			status: http.StatusForbidden},
 	} {
