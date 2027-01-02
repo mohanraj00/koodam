@@ -236,11 +236,14 @@ func expectHTTPSEndpoint(v *corev1beta1.AppVersion, class, proxyNS string) {
 	_, err := utils.Run(exec.Command("kubectl", "-n", proxyNS, "wait", "--for=condition=Available", "deployment",
 		"-l", "gateway.envoyproxy.io/owning-gateway-namespace="+httpsGatewayNS, "--timeout", "5m"))
 	Expect(err).NotTo(HaveOccurred(), "The proxy of the Gateway did not start.")
-	fwd := exec.Command("kubectl", "-n", proxyNS, "port-forward", "svc/"+services.Items[0].Name,
-		httpsPort+":443", redirectPort+":80")
-	fwd.Stdout, fwd.Stderr = GinkgoWriter, GinkgoWriter
-	Expect(fwd.Start()).To(Succeed())
-	DeferCleanup(func() { _ = fwd.Process.Kill() })
+	keepForward(proxyNS, "svc/"+services.Items[0].Name, httpsPort+":443")
+	keepForward(proxyNS, "svc/"+services.Items[0].Name, redirectPort+":80")
+	// answer sends a request again only if it got no HTTP answer, because the forward can start again.
+	answer := func(c *http.Client, url, token string) (a httpsAnswer) {
+		Eventually(func() int { a = get(c, url, token); return a.status }, 30*time.Second, time.Second).
+			ShouldNot(BeZero(), "The Gateway gave no answer.")
+		return a
+	}
 
 	const url = "https://" + httpsHost + "/"
 	token, secure := claimToken("e2e-reader"), ca.client(httpsPort)
@@ -249,12 +252,12 @@ func expectHTTPSEndpoint(v *corev1beta1.AppVersion, class, proxyNS string) {
 		Should(Equal(httpsAnswer{status: http.StatusOK, body: v.Name, serial: 100}))
 
 	By("calling the App through HTTPS with no token")
-	refused := get(secure, url, "")
+	refused := answer(secure, url, "")
 	Expect(refused.status).To(Equal(http.StatusUnauthorized))
 	Expect(refused.body).NotTo(ContainSubstring(v.Name))
 
 	By("calling port 80")
-	plain := get(ca.client(redirectPort), "http://"+httpsHost+"/", token)
+	plain := answer(ca.client(redirectPort), "http://"+httpsHost+"/", token)
 	Expect(plain.status).To(Equal(http.StatusMovedPermanently), plain.body)
 	Expect(strings.TrimSuffix(plain.location, "/")).To(Equal("https://" + httpsHost))
 
@@ -262,7 +265,7 @@ func expectHTTPSEndpoint(v *corev1beta1.AppVersion, class, proxyNS string) {
 	Eventually(func() string { return routeAccepted(foreign) }, time.Minute, time.Second).
 		Should(Equal("False NotAllowedByListeners"))
 	for range 10 {
-		Expect(get(secure, url, token).status).To(Equal(http.StatusOK), "The route of the other namespace has an effect.")
+		Expect(answer(secure, url, token).status).To(Equal(http.StatusOK), "The route of the other namespace has an effect.")
 	}
 
 	By("replacing the certificate")
@@ -276,7 +279,7 @@ func expectHTTPSEndpoint(v *corev1beta1.AppVersion, class, proxyNS string) {
 	}, time.Minute, time.Second).Should(Succeed())
 	Eventually(func() int64 { return get(secure, url, token).serial }, 2*time.Minute, time.Second).
 		Should(Equal(int64(200)))
-	Expect(get(secure, url, token)).To(Equal(httpsAnswer{status: http.StatusOK, body: v.Name, serial: 200}))
+	Expect(answer(secure, url, token)).To(Equal(httpsAnswer{status: http.StatusOK, body: v.Name, serial: 200}))
 	Expect(podStarts(appNS, checks, v.Name)).To(Equal(before), "A pod of the App started again.")
 }
 
