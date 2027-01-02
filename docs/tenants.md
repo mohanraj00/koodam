@@ -74,8 +74,6 @@ The check examines a request after it verified the signed claim:
 | `CallerQuotaExceeded` | `429` | The file marks the caller at its limit of the current period. |
 | `CallerRateLimited` | `429` | The token bucket of the caller is empty. `Retry-After` has the same meaning. |
 
-The controller does not write limits for the callers to the file yet. See [The limits of a caller](#the-limits-of-a-caller).
-
 - The answer has the reason in the header `Koodam-Reason` and in the body. The app container does not get a refused request.
 - The ingress span of the request has the reason as its `outcome`, with the caller label and the tenant label ([app-ingress-spans.md](app-ingress-spans.md)).
 - Each pod has its own token bucket for each tenant. A refused request uses no token, and the limit of one tenant has no effect on a different tenant.
@@ -95,7 +93,7 @@ With `apps.claimCheck.tenantClaim`, the controller writes one ConfigMap for each
 - The file has the mark of the condition `QuotaExceeded`. While the mark is set, the claim check refuses each request of the tenant with `TenantQuotaExceeded`. Only the status `True` sets the mark. The status `Unknown` (the reason `RequestCountCapped`) sets no mark.
 - A change of a `TenantQuota`, of its mark, of the weights of the App or of `spec.replicas` of a version of the App changes the ConfigMap. The kubelet then updates the file in the check pods, and the check reads it again. This can take more than 1 minute. The pods do not start again.
   - The pods do not read a new file at the same time. A new pod starts with the new, smaller rate. A pod that runs keeps its old rate until it reads the new file. Thus, after a new version gets a weight or a version gets more replicas, a tenant can get more than its rate for this time. Only a change of the App or of a version starts this time, and a tenant cannot make such a change. [#428](https://github.com/mohanraj00/koodam/issues/428) has the work for a limit that the pods share. See "How exact the limits are".
-- A ConfigMap has a maximum of 1 MiB. This is space for some thousand tenants of one App.
+- A ConfigMap has a maximum of 1 MiB. This is space for some thousand tenants of one App. The labels of the callers at their limit can use 256 KiB of it. If there are more, the claim check does not refuse the requests of the other callers, and the gateway refuses their model calls.
 - The mark comes from the gateway count of the tenant, so the mark is only as correct as that count:
   - With the tenant token, the gateway counts a model call of an App pod only for the tenant of a token. An app can use the token of a tenant for a model call of a different request until the token ends. Thus an app can add to the count of a tenant that sent a request in that time, and to no other count.
   - With `apps.claimCheck.tenantToken=false`, the code in the pod selects the customer ID of each model call. An app can then fill the quota of a tenant with the calls of a different tenant, and the claim check refuses the requests of the first tenant.
