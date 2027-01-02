@@ -77,6 +77,7 @@ func main() {
 		"The file with the seed of the tenant token key. Empty: the app gets no tenant token.")
 	tokenLife := flag.Duration("tenant-token-life", 10*time.Minute,
 		"The time from the start of a request to the end time of its tenant token.")
+	signCaller := flag.Bool("tenant-token-caller", false, "Put the caller label in the tenant token.")
 	namespace := flag.String("namespace", "", "The namespace of the App in each metric.")
 	metricsPort := flag.Int("metrics-port", 0, "The loopback metrics port. Zero disables metrics.")
 	app := flag.String("app", "", "The App name in each span.")
@@ -153,7 +154,8 @@ func main() {
 		srv := &http.Server{
 			Addr: ":" + strconv.Itoa(p[0]), ReadHeaderTimeout: 10 * time.Second, MaxHeaderBytes: 64 << 10,
 			Handler: &appclaim.Check{Config: cfg, Keys: keys, Next: appclaim.Upstream(*host, p[1], *anonymous),
-				Spans: spans, Metrics: metrics, Tenants: tenants, TokenKey: tokenKey, TokenLife: *tokenLife,
+				Spans: spans, Metrics: metrics, Tenants: tenants,
+				TokenKey: tokenKey, TokenLife: *tokenLife, SignCaller: *signCaller,
 				App: *app, Version: *version, Protected: *protected,
 				Anonymous: *anonymous, MaxBody: *maxBody},
 		}

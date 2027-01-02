@@ -115,6 +115,15 @@ func checkLimits(replicas, perNamespace int, maxLife time.Duration) error {
 	return nil
 }
 
+// checkCaller refuses to send the caller label with no check of the tenant tokens. The label comes
+// from the token.
+func checkCaller(sendCaller, tenantTokens bool) error {
+	if sendCaller && !tenantTokens {
+		return errors.New("--send-caller needs --tenant-tokens")
+	}
+	return nil
+}
+
 // setGateway sets the gateway, and the relay for the provider key of a caller. Each can be empty.
 func setGateway(p *egress.Proxy, gateway, relay string) error {
 	if gateway != "" {
@@ -175,6 +184,9 @@ func run() error {
 			"model call of a different pod the reserved customer. Refuse the gateway key of an "+
 			"AppVersion from a pod of a different owner. The proxy then reads the AppVersions of the "+
 			"named namespaces")
+	sendCaller := flag.Bool("send-caller", false,
+		"give the caller label of the tenant token to the gateway. It needs --tenant-tokens and a gateway "+
+			"with the caller hook")
 	keyRelay := flag.String("caller-key-relay", "",
 		"the URL of the relay for the provider key of a caller. Empty: the proxy refuses a call with such a key")
 	idle := flag.Duration("idle-timeout", egress.DefaultIdle,
@@ -202,7 +214,8 @@ func run() error {
 	if *totalsListen != "" && (*totalsUser == "" || *totalsAudience == "") {
 		return errors.New("--totals-listen needs --totals-user and --totals-audience")
 	}
-	if err := errors.Join(err, checkLimits(*replicas, *perNamespace, *maxLife)); err != nil {
+	if err := errors.Join(err, checkLimits(*replicas, *perNamespace, *maxLife),
+		checkCaller(*sendCaller, *tenantTokens)); err != nil {
 		return err
 	}
 
@@ -217,6 +230,7 @@ func run() error {
 
 	apiIP, _ := netip.ParseAddr(os.Getenv("KUBERNETES_SERVICE_HOST"))
 	p := &egress.Proxy{
+		SendCaller:   *sendCaller,
 		Sink:         sink,
 		HTTPPorts:    list(*httpPorts),
 		ConnectPorts: list(*connectPorts),

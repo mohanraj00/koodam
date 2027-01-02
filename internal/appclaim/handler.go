@@ -126,6 +126,9 @@ type Check struct {
 	TokenKey ed25519.PrivateKey
 	// TokenLife is the time from the start of a request to the end time of its tenant token.
 	TokenLife time.Duration
+	// SignCaller puts the caller label in the tenant token. An egress proxy of a version before
+	// this label refuses such a token. Thus it is off if no tenant has limits for its callers.
+	SignCaller bool
 	// Anonymous permits requests with no claim (docs/anonymous-apps.md). The check then reads no
 	// token, and it uses the limit of the App in Tenants and MaxBody.
 	Anonymous bool
@@ -234,7 +237,11 @@ func (c *Check) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			// The egress proxy accepts a model call of the pod only with this token. Thus the
 			// app cannot make a model call for a tenant that sent no request to it.
 			if c.TokenKey != nil {
-				r.Header.Set(tenanttoken.Header, tenanttoken.Sign(c.TokenKey, id.Tenant, start.Add(c.TokenLife)))
+				caller := ""
+				if c.SignCaller {
+					caller = id.Caller
+				}
+				r.Header.Set(tenanttoken.Header, tenanttoken.Sign(c.TokenKey, id.Tenant, caller, start.Add(c.TokenLife)))
 			}
 		}
 		rec = &statusWriter{ResponseWriter: w, status: http.StatusOK}

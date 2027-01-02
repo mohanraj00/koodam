@@ -15,7 +15,7 @@ limitations under the License.
 */
 
 // Package tenanttoken has the signed token that binds a model call of an App pod to the tenant
-// of a request. The claim check container signs the token. The egress proxy examines it.
+// of a request and to its caller. The claim check container signs the token. The egress proxy examines it.
 package tenanttoken
 
 import (
@@ -42,10 +42,10 @@ const (
 
 	// version starts each token. The signature includes it.
 	version = "v1."
-	// maxToken is the largest token. A token of the largest tenant label is smaller.
-	maxToken = 4096
-	// maxTenant is the largest tenant label, as in the claim check.
-	maxTenant = 253
+	// maxToken is the largest token. A token of the largest labels is smaller.
+	maxToken = 8192
+	// maxLabel is the largest tenant label and the largest caller label, as in the claim check.
+	maxLabel = 253
 )
 
 // The errors of Verify.
@@ -62,6 +62,8 @@ var (
 type body struct {
 	// Tenant is the tenant label of the request.
 	Tenant string `json:"tenant"`
+	// Caller is the caller label of the request. A token of an old claim check has none.
+	Caller string `json:"caller,omitempty"`
 	// End is the end time of the token, in seconds of Unix time.
 	End int64 `json:"end"`
 }
@@ -91,43 +93,43 @@ func PublicKey(text string) (ed25519.PublicKey, error) {
 	return pub, nil
 }
 
-// Sign gives back the token of a tenant label with an end time.
-func Sign(key ed25519.PrivateKey, tenant string, end time.Time) string {
-	// The data has a string and an integer only, so Marshal gives no error.
-	data, _ := json.Marshal(body{Tenant: tenant, End: end.Unix()})
+// Sign gives back the token of a tenant label and a caller label with an end time.
+func Sign(key ed25519.PrivateKey, tenant, caller string, end time.Time) string {
+	// The data has strings and an integer only, so Marshal gives no error.
+	data, _ := json.Marshal(body{Tenant: tenant, Caller: caller, End: end.Unix()})
 	signed := version + base64.RawURLEncoding.EncodeToString(data)
 	return signed + "." + base64.RawURLEncoding.EncodeToString(ed25519.Sign(key, []byte(signed)))
 }
 
-// Verify gives back the tenant label of a token that the key signed and that is before its end
-// time. It examines the signature before it reads the data.
-func Verify(key ed25519.PublicKey, token string, now time.Time) (string, error) {
+// Verify gives back the tenant label and the caller label of a token that the key signed and that
+// is before its end time. It examines the signature before it reads the data.
+func Verify(key ed25519.PublicKey, token string, now time.Time) (tenant, caller string, err error) {
 	dot := strings.LastIndexByte(token, '.')
 	if len(token) > maxToken || !strings.HasPrefix(token, version) || dot < len(version) {
-		return "", ErrSyntax
+		return "", "", ErrSyntax
 	}
 	sig, err := base64.RawURLEncoding.DecodeString(token[dot+1:])
 	if err != nil {
-		return "", ErrSyntax
+		return "", "", ErrSyntax
 	}
 	if len(key) != ed25519.PublicKeySize || !ed25519.Verify(key, []byte(token[:dot]), sig) {
-		return "", ErrSignature
+		return "", "", ErrSignature
 	}
 	data, err := base64.RawURLEncoding.DecodeString(token[len(version):dot])
 	if err != nil {
-		return "", ErrSyntax
+		return "", "", ErrSyntax
 	}
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()
 	var b body
-	if err := dec.Decode(&b); err != nil || b.Tenant == "" || len(b.Tenant) > maxTenant {
-		return "", ErrSyntax
+	if err := dec.Decode(&b); err != nil || b.Tenant == "" || len(b.Tenant) > maxLabel || len(b.Caller) > maxLabel {
+		return "", "", ErrSyntax
 	}
 	if _, err := dec.Token(); err != io.EOF {
-		return "", ErrSyntax
+		return "", "", ErrSyntax
 	}
 	if !now.Before(time.Unix(b.End, 0)) {
-		return "", ErrExpired
+		return "", "", ErrExpired
 	}
-	return b.Tenant, nil
+	return b.Tenant, b.Caller, nil
 }
