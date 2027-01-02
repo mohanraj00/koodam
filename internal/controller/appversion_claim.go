@@ -82,6 +82,9 @@ type AppClaimCheck struct {
 	// TenantToken makes the check container sign a tenant token for the tenant of each request.
 	// It has an effect only with a tenant claim.
 	TenantToken bool
+	// CallerLimits makes the check container put the caller label in the tenant token. The gateway
+	// and the egress proxy must have the same option.
+	CallerLimits bool
 	// Tenants is the configuration for a tenant label with no TenantQuota.
 	Tenants AppTenantLimits
 	// Protected has the Apps whose spans have no caller and no tenant.

@@ -118,6 +118,14 @@ func TestTenantTokenKeyOfAVersion(t *testing.T) {
 		check.Args[slices.Index(check.Args, file)-1] != "--tenant-token-key-file" {
 		t.Errorf("The check container must get the key file: %v", check.Args)
 	}
+	// The caller label is in the token only with the option of the install.
+	limits := tokenClaim
+	limits.CallerLimits = true
+	with, err := limits.deployment(av, &av.Spec.Template.PodTemplate.Spec, testEgress.ClusterDomain, av.Status.TenantTokenKey)
+	if flag := "--tenant-token-caller"; err != nil || slices.Contains(check.Args, flag) ||
+		!slices.Contains(with.Spec.Template.Spec.Containers[0].Args, flag) {
+		t.Errorf("The check container must get %s only with the caller limits: %v", flag, err)
+	}
 	if pod.Annotations[tokenKeyIDAnnotation] != tokenKeyID(av.Status.TenantTokenKey) {
 		t.Error("The pod template must have the ID of the public key.")
 	}

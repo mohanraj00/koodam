@@ -379,15 +379,17 @@ func TestLoadTenantDefaults(t *testing.T) {
 }
 
 func TestCallersMissing(t *testing.T) {
-	claim := controller.AppClaimCheck{Issuer: "https://tenants.example.com", TenantClaim: "group", TenantToken: true}
+	claim := controller.AppClaimCheck{Issuer: "https://tenants.example.com", TenantClaim: "group", TenantToken: true,
+		CallerLimits: true}
 	proxy := controller.EgressProxy{IP: "10.96.0.10"}
-	noTenant, noToken := claim, claim
-	noTenant.TenantClaim, noToken.TenantToken = "", false
+	noTenant, noToken, noLimits := claim, claim, claim
+	noTenant.TenantClaim, noToken.TenantToken, noLimits.CallerLimits = "", false, false
 	for want, got := range map[string]string{
 		"":                            callersMissing(claim, proxy),
 		"apps.claimCheck.tenantClaim": callersMissing(noTenant, proxy),
 		"apps.claimCheck.tenantToken": callersMissing(noToken, proxy),
 		"egressProxy.enabled":         callersMissing(claim, controller.EgressProxy{}),
+		"tenants.callerLimits":        callersMissing(noLimits, proxy),
 	} {
 		if (want == "") != (got == "") || !strings.Contains(got, want) {
 			t.Errorf("got %q, want %q", got, want)

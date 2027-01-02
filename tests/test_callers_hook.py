@@ -201,6 +201,45 @@ class CallerHookTest(unittest.TestCase):
             self.before(hook, request(call="new"))
         self.assertEqual(list(hook.calls), [self.ids["new"]])
 
+    def fails(self, hook, call="c1"):
+        asyncio.run(hook.async_post_call_failure_hook({"litellm_call_id": self.ids[call]}, RuntimeError(), None))
+
+    def test_failed_calls_do_not_stay(self):
+        hook = self.hook()
+        with mock.patch.multiple(self.module, OPEN=2, FAILED=3):
+            for n in range(20):
+                self.assertIsInstance(self.before(hook, request(call=str(n))), dict)
+                self.fails(hook, str(n))
+                self.assertEqual((hook.calls, dict(hook.open)), ({}, {}))
+                self.assertLessEqual(len(hook.failed), 3)
+        with mock.patch.object(self.module.time, "monotonic", return_value=self.module.time.monotonic() + 61):
+            self.before(hook, request(call="new"))
+        self.assertEqual(hook.failed, {})
+        self.assertEqual(hook.store.uses, {})
+
+    def test_counts_a_success_that_comes_after_the_failure_hook(self):
+        hook = self.hook(requests=1)
+        self.before(hook, request())
+        self.fails(hook)
+        self.after(hook, 1)
+        self.assertEqual(hook.failed, {})
+        self.refused(self.before(hook, request(call="c2")), 429, "CallerQuotaExceeded")
+
+    def test_a_customer_has_a_maximum_of_calls_with_no_result(self):
+        hook = self.hook()
+        hook.store.limits["library/branch-south"] = hook.store.limits[CUSTOMER]
+        with mock.patch.object(self.module, "OPEN", 2):
+            for n in range(2):
+                self.before(hook, request(call=str(n)))
+            self.refused(self.before(hook, request(call="2")), 429, "CallerCallsOpen")
+            self.assertEqual(len(hook.calls), 2)
+            self.assertIsInstance(self.before(hook, request(customer="library/branch-south", call="south")), dict)
+            self.after(hook, 1, "0")
+            self.assertIsInstance(self.before(hook, request(call="3")), dict)
+            with mock.patch.object(self.module.time, "monotonic", return_value=self.module.time.monotonic() + 3601):
+                self.assertIsInstance(self.before(hook, request(call="4")), dict)
+            self.assertEqual(dict(hook.open), {CUSTOMER: 1})
+
     def test_the_end_of_a_period_is_a_full_hour_or_midnight(self):
         now = datetime(2026, 12, 31, 23, 59, 59, tzinfo=timezone.utc)
         for period in ("Hour", "Day"):

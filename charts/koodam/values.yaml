@@ -472,6 +472,11 @@ tenants:
   # The maximum count of tenants that the controller reads from the gateway at one time, from 1 to
   # 64. A larger value gives the gateway and its database more load.
   usageWorkers: 8
+  # If true, a TenantQuota can have limits for each caller of its tenant, in spec.callers. The
+  # gateway then has a hook that counts the model calls of each caller. It needs gateway.mode
+  # "bundled", egressProxy.enabled, apps.claimCheck.tenantClaim and apps.claimCheck.tenantToken
+  # (docs/tenants.md).
+  callerLimits: false
 
 # The 7 core CRDs and their conversion webhook. The API server calls the webhook to convert an
 # Agent, a Workspace or a TestKey between v1alpha1 and v1beta1. The webhook is a separate

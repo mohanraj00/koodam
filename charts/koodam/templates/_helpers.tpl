@@ -156,3 +156,15 @@ thus the rules use the target ports of the proxy pods. The API server traffic ha
 {{- join "," .Values.apps.protectedRecords -}}
 {{- end -}}
 {{- end -}}
+
+{{/* The word "true" if the install has the limits for each caller (docs/tenants.md). The parts of the
+path of the caller label must all be there: without the hook, the records of the gateway get it. */}}
+{{- define "koodam.callerLimits" -}}
+{{- if .Values.tenants.callerLimits -}}
+{{- $claim := .Values.apps.claimCheck -}}
+{{- if not (and (eq .Values.gateway.mode "bundled") .Values.egressProxy.enabled .Values.apps.enabled $claim.issuer $claim.tenantClaim $claim.tenantToken) -}}
+{{- fail "tenants.callerLimits needs gateway.mode \"bundled\", egressProxy.enabled, apps.enabled, apps.claimCheck.issuer, apps.claimCheck.tenantClaim and apps.claimCheck.tenantToken." -}}
+{{- end -}}
+true
+{{- end -}}
+{{- end -}}

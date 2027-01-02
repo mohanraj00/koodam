@@ -302,6 +302,9 @@ spec:
         {{- if $tenantTokens }}
         - --tenant-tokens
         {{- end }}
+        {{- if include "koodam.callerLimits" . }}
+        - --send-caller
+        {{- end }}
         {{- if .Values.gateway.bundled.callerKeys.routes }}
         - "--caller-key-relay=http://{{ include "koodam.fullname" . }}-key-relay.{{ .Release.Namespace }}.svc:8080"
         {{- end }}

@@ -253,6 +253,8 @@ func callersMissing(c controller.AppClaimCheck, e controller.EgressProxy) string
 		return "the tenant token (apps.claimCheck.tenantToken)"
 	case e.IP == "":
 		return "the egress proxy (egressProxy.enabled)"
+	case !c.CallerLimits:
+		return "the caller limits of the install (tenants.callerLimits)"
 	}
 	return ""
 }
@@ -586,6 +588,9 @@ func main() {
 	flag.BoolVar(&claim.TenantToken, "app-claim-tenant-token", true,
 		"With a tenant claim, the check container signs a tenant token for the tenant of each request. "+
 			"The egress proxy then needs --tenant-tokens.")
+	flag.BoolVar(&claim.CallerLimits, "app-claim-caller-limits", false,
+		"Put the caller label in the tenant token, for the limits of each caller. The egress proxy then needs "+
+			"--send-caller, and the gateway needs the caller hook.")
 	flag.StringVar(&claim.ZoneClaim, "app-claim-zone-claim", "",
 		"The claim with the zone of the caller. With it, the check refuses a caller of a zone that is not --zone.")
 	flag.BoolVar(&claim.RequireZoneClaim, "app-claim-require-zone", false,
