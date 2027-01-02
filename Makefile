@@ -274,6 +274,8 @@ generated-check: ## Fail if a generated file is not the same as the generator ou
 # HELM_GATEWAY_URL is a gateway address for the render checks of the existing mode.
 HELM_GATEWAY_URL ?= http://litellm.example.svc:4000
 
+# A check keeps the output of helm in a variable before it searches the output. In a pipe, grep -q stops
+# at the first match, and then helm can fail because the pipe is closed.
 .PHONY: helm-check
 helm-check: helm-sync ## Fail if the Helm chart is not in sync with config/, then lint and render the chart.
 	@git diff --exit-code -- $(CHART) || { echo "The chart is not in sync with config/. Run 'make helm-sync'."; exit 1; }
@@ -281,10 +283,11 @@ helm-check: helm-sync ## Fail if the Helm chart is not in sync with config/, the
 	"$(HELM)" lint --strict $(CHART) --set gateway.url=$(HELM_GATEWAY_URL)
 	"$(HELM)" lint --strict $(CHART) -f $(CHART)/values-ollama.yaml
 	"$(HELM)" lint --strict $(CHART) -f $(CHART)/values-bundled.yaml
-	"$(HELM)" template koodam $(CHART) --namespace koodam-system --set gateway.url=$(HELM_GATEWAY_URL) | \
-		grep -q -- "--job-ttl-seconds=86400$$" || { echo "The Deployment does not have --job-ttl-seconds=86400."; exit 1; }
-	"$(HELM)" template koodam $(CHART) --namespace koodam-system --set gateway.url=$(HELM_GATEWAY_URL) \
-		--set jobTTLSeconds=3600 | grep -q -- "--job-ttl-seconds=3600$$" || { echo "The chart ignores jobTTLSeconds."; exit 1; }
+	@out="$$( "$(HELM)" template koodam $(CHART) --namespace koodam-system --set gateway.url=$(HELM_GATEWAY_URL) )" || exit 1; \
+		grep -q -- "--job-ttl-seconds=86400$$" <<< "$$out" || { echo "The Deployment does not have --job-ttl-seconds=86400."; exit 1; }
+	@out="$$( "$(HELM)" template koodam $(CHART) --namespace koodam-system --set gateway.url=$(HELM_GATEWAY_URL) \
+		--set jobTTLSeconds=3600 )" || exit 1; \
+		grep -q -- "--job-ttl-seconds=3600$$" <<< "$$out" || { echo "The chart ignores jobTTLSeconds."; exit 1; }
 	@for v in 0 2147483648; do \
 		out="$$( "$(HELM)" template koodam $(CHART) --namespace koodam-system --set gateway.url=$(HELM_GATEWAY_URL) \
 		--set jobTTLSeconds=$$v 2>&1 )" && { echo "The chart must refuse jobTTLSeconds=$$v."; exit 1; }; \
@@ -295,12 +298,14 @@ helm-check: helm-sync ## Fail if the Helm chart is not in sync with config/, the
 		echo "$$out" | grep -q "gateway.url is necessary" || { echo "$$out"; exit 1; }
 	"$(HELM)" template koodam $(CHART) --namespace koodam-system -f $(CHART)/values-ollama.yaml > /dev/null
 	"$(HELM)" template koodam $(CHART) --namespace koodam-system --set metrics.enabled=true --set gateway.url=$(HELM_GATEWAY_URL) > /dev/null
-	@if "$(HELM)" template koodam $(CHART) --namespace koodam-system --set metrics.enabled=true \
-		--set gateway.url=$(HELM_GATEWAY_URL) | grep -q "^kind: ServiceMonitor$$"; then \
+	@out="$$( "$(HELM)" template koodam $(CHART) --namespace koodam-system --set metrics.enabled=true \
+		--set gateway.url=$(HELM_GATEWAY_URL) )" || exit 1; \
+		if grep -q "^kind: ServiceMonitor$$" <<< "$$out"; then \
 		echo "The ServiceMonitor must be off by default."; exit 1; fi
-	"$(HELM)" template koodam $(CHART) --namespace koodam-system --set metrics.enabled=true \
+	@out="$$( "$(HELM)" template koodam $(CHART) --namespace koodam-system --set metrics.enabled=true \
 		--set metrics.serviceMonitor.enabled=true --set metrics.serviceMonitor.interval=30s \
-		--set gateway.url=$(HELM_GATEWAY_URL) | grep -q "^kind: ServiceMonitor$$" || \
+		--set gateway.url=$(HELM_GATEWAY_URL) )" || exit 1; \
+		grep -q "^kind: ServiceMonitor$$" <<< "$$out" || \
 		{ echo "The chart has no ServiceMonitor with metrics.serviceMonitor.enabled."; exit 1; }
 	@n="$$( "$(HELM)" template koodam $(CHART) --namespace koodam-system --set metrics.enabled=true \
 		--set metrics.serviceMonitor.enabled=true -f $(CHART)/values-bundled.yaml | \
