@@ -8,6 +8,8 @@ An App can send personal text of its users to a model. This page lists each reco
 
 A test makes an App model call on kind with a different marker in the request body, the answer, the caller label, the tenant label and the namespace. Then it searches each record of this page. The test fails if a body marker is in a record, or if a label is in a record that this page does not permit. The test reads the permitted labels from the tables below.
 
+The tables show the default records. For selected Apps, the operator can use [protected records](protected-records.md), which have fewer fields.
+
 ## The records
 
 "yes" means that the record can have the data. The caller and the tenant are the labels of the signed claim ([apps.md](apps.md#the-signed-claim-check)).
