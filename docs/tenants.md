@@ -208,7 +208,7 @@ The use of a tenant includes its model calls through each App in the namespace, 
 
 ## The limits of a caller
 
-State: design for [#666](https://github.com/mohanraj00/koodam/issues/666). No release has this function.
+State: in `main` ([#666](https://github.com/mohanraj00/koodam/issues/666)). No release has this function. It is off by default.
 
 A caller is the caller label of the signed claim (`apps.claimCheck.callerClaim`). A `TenantQuota` can give each caller of its tenant the same limits. Thus one caller cannot use the full quota of the tenant.
 
@@ -236,7 +236,7 @@ spec:
 - The limits of the tenant stay. Each call counts for the caller and for the tenant.
 - There is no object for one caller. Each caller of a tenant has the same limits.
 
-`callers` needs the bundled gateway, the egress proxy, `apps.claimCheck.tenantClaim` and the tenant token. Without one of these, `Ready` is `False` with the reason `CallersNotAvailable`, and the message names the missing part.
+To use `callers`, set the chart value `tenants.callerLimits` to `true`. It adds the hook to the gateway, and it lets the claim check and the egress proxy send the caller label. It needs the bundled gateway, the egress proxy, `apps.claimCheck.tenantClaim` and the tenant token, and the chart refuses an install without them. If a `TenantQuota` has `callers` and the value is `false`, `Ready` is `False` with the reason `CallersNotAvailable`, and the message names the missing part.
 
 ### The path of a call
 
@@ -252,6 +252,7 @@ spec:
 | `CallerRateLimited` | `429` | The claim check. The token bucket of the caller is empty. `Retry-After` gives the seconds until the next token. |
 | `CallerQuotaExceeded` | `429` | The gateway refuses a model call of a caller at its limit. The claim check refuses each request of this caller after it reads the mark from the limits file. |
 | `CallerMissing` | `403` | The gateway. The tenant has `callers`, and the model call has no caller label. An old token of the time before the upgrade gives this refusal until it expires. A label that cannot be the value of a header also gives this refusal: use only visible ASCII characters in the caller claim. |
+| `CallerCallsOpen` | `429` | The gateway. The tenant has 1000 model calls with no result. This limit protects the memory of the gateway. A cancelled call can count for a maximum of one hour. |
 | `CallerUseNotAvailable` | `503` | The gateway. The hook cannot read the limits or the record of the caller from the database. It makes no model call. |
 
 The claim check examines the caller first, and then the tenant. A request that the caller limit refuses uses no token of the tenant.

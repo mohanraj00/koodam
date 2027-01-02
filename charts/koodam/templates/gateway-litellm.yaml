@@ -150,14 +150,20 @@ model_list:
 model_list: []
 {{- end }}
 {{- $protected := include "koodam.protectedApps" . }}
-{{- if or $routes.out $b.guard.enabled $callerKeys.items $protected }}
+{{- $callerLimits := include "koodam.callerLimits" . }}
+{{- if or $routes.out $b.guard.enabled $callerKeys.items $callerLimits $protected }}
 litellm_settings:
   {{- if $protected }}
   # The User-Agent header of a call does not become a tag of the spend records.
   disable_add_user_agent_to_request_tags: true
   {{- end }}
-  {{- if or $routes.out $b.guard.enabled $callerKeys.items }}
+  {{- if or $routes.out $b.guard.enabled $callerKeys.items $callerLimits }}
   callbacks:
+  {{- end }}
+  {{- if $callerLimits }}
+  # koodam_callers.py counts the calls of each caller (docs/tenants.md). It is the first hook,
+  # because it removes the caller label from the request before a different hook can refuse it.
+  - koodam_callers.handler
   {{- end }}
   {{- if $routes.out }}
   # koodam_zone.py refuses a call for a model route of a different zone (RouteOutOfZone).
@@ -172,7 +178,7 @@ litellm_settings:
   # it changes the model name.
   - koodam_caller_key.handler
   {{- end }}
-  {{- if or $b.guard.enabled $callerKeys.items }}
+  {{- if or $b.guard.enabled $callerKeys.items $callerLimits }}
   # A request or a key must not turn off a hook of the operator.
   allow_dynamic_callback_disabling: false
   {{- end }}
@@ -219,6 +225,10 @@ the loggers of the gateway write no line. */ -}}
 {{- if $callerKeys.items }}
 {{- $callerKeyHook = .Files.Get "files/litellm-caller-key-hook.py" }}
 {{- end }}
+{{- $callersHook := "" }}
+{{- if include "koodam.callerLimits" . }}
+{{- $callersHook = .Files.Get "files/litellm-callers-hook.py" }}
+{{- end }}
 {{- $guardHook := "" }}
 {{- $guardPolicy := "" }}
 {{- if $b.guard.enabled }}
@@ -264,6 +274,11 @@ data:
   koodam_guard.py: |
     {{- . | nindent 4 }}
   {{- end }}
+  {{- with $callersHook }}
+  # The source is config/gateway/koodam_callers.py.
+  koodam_callers.py: |
+    {{- . | nindent 4 }}
+  {{- end }}
   {{- with $callerKeyHook }}
   # The source is config/gateway/koodam_caller_key.py.
   koodam_caller_key.py: |
@@ -290,7 +305,7 @@ spec:
     metadata:
       annotations:
         # Restart LiteLLM when the config changes.
-        checksum/config: {{ printf "%s%s%s%s%s%s%s%s%s" (include "koodam.litellmConfig" .) $zoneHook (join "," $outOfZone) $guardHook $guardPolicy $callerKeyHook (toJson $callerKeys.routes) $protectedLog $protected | sha256sum }}
+        checksum/config: {{ printf "%s%s%s%s%s%s%s%s%s%s" (include "koodam.litellmConfig" .) $zoneHook (join "," $outOfZone) $guardHook $guardPolicy $callerKeyHook $callersHook (toJson $callerKeys.routes) $protectedLog $protected | sha256sum }}
       labels:
         {{- include "koodam.gatewaySelector" (list . "litellm") | nindent 8 }}
     spec:

@@ -50,7 +50,7 @@ The chart gives the gateway no Redis and no response cache, so the gateway cache
 
 ### The record of a caller
 
-State: design for [#666](https://github.com/mohanraj00/koodam/issues/666). No release has this function.
+State: in `main` ([#666](https://github.com/mohanraj00/koodam/issues/666)). No release has this function. It is off by default.
 
 With `spec.callers` in a `TenantQuota`, these records also have the caller label, for the current period only ([tenants.md](tenants.md#the-record-of-a-caller)):
 

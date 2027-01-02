@@ -218,7 +218,7 @@ State: in `main` ([#667](https://github.com/mohanraj00/koodam/issues/667)). No r
 
 ## T19. One caller uses the quota of its tenant, or its record stays too long
 
-State: design for [#666](https://github.com/mohanraj00/koodam/issues/666). No release has this function.
+State: in `main` ([#666](https://github.com/mohanraj00/koodam/issues/666)). No release has this function. It is off by default.
 
 - **Threat.** One caller uses the full quota of a tenant, so the other callers get refusals. Or the code in an App pod makes the gateway count a call for a different caller. Or a record shows the activity of a caller after the period.
 - **Control.** The signed tenant token has the caller label, and the egress proxy sets the caller of a model call only from this token. The gateway refuses a caller at its limit. The record of a caller has only a count and a spend, and it goes at the end of the period. [tenants.md](tenants.md#the-limits-of-a-caller) has the rules.
