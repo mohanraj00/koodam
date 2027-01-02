@@ -250,7 +250,7 @@ func (c *Check) refusal(id Identity, now time.Time) (reason string, status int, 
 	if id.ZoneMismatch {
 		return ReasonZoneMismatch, http.StatusForbidden, 0
 	}
-	reason, wait = c.tenantRefusal(id.Tenant, now)
+	reason, wait = c.tenantRefusal(id, now)
 	switch reason {
 	case "":
 		return "", 0, 0
@@ -260,17 +260,21 @@ func (c *Check) refusal(id Identity, now time.Time) (reason string, status int, 
 	return reason, http.StatusTooManyRequests, wait
 }
 
-// tenantRefusal gives back the typed reason if the limits refuse the request of the tenant. A
+// tenantRefusal gives back the typed reason if the limits refuse the request of the caller or
+// of the tenant. A
 // request with no tenant label has no tenant limit. It always refuses the reserved label, also
 // with no limits: a request of an App must not share the customer of the calls with no tenant.
-func (c *Check) tenantRefusal(tenant string, now time.Time) (string, time.Duration) {
-	if tenant == tenanttoken.NoTenant {
+func (c *Check) tenantRefusal(id Identity, now time.Time) (string, time.Duration) {
+	if id.Tenant == tenanttoken.NoTenant {
 		return ReasonReservedTenant, 0
 	}
-	if c.Tenants == nil || tenant == "" {
+	if c.Tenants == nil || id.Tenant == "" {
 		return "", 0
 	}
-	return c.Tenants.Allow(tenant, now)
+	if reason, wait := c.Tenants.AllowCaller(id.Tenant, id.Caller, now); reason != "" {
+		return reason, wait
+	}
+	return c.Tenants.Allow(id.Tenant, now)
 }
 
 const (

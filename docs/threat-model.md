@@ -209,10 +209,11 @@ An App can send personal text of its users to a model. A log, a span or a table 
 
 ## T18. A provider key of a caller leaks or pays for a different call
 
-State: design for [#667](https://github.com/mohanraj00/koodam/issues/667). No release has this function.
+State: in `main` ([#667](https://github.com/mohanraj00/koodam/issues/667)). No release has this function.
 
 - **Threat.** The provider key of a caller goes into the gateway, a log or a record. Or a call uses the key of a different caller or of the operator.
 - **Control.** The egress proxy seals the key before the gateway gets the call. Only the relay can open it, one time and for one provider with one URL. The model entry for caller keys has no operator key, so a call with no correct sealed value fails. The gateway refuses a model call that names this entry, because only the gateway hook selects it. The gateway does not use the hook for a token count, and the relay refuses such a request. The relay gives a typed reason and no text of the provider. [gateway.md](gateway.md#a-provider-key-of-the-caller) has the full path.
+- **Test.** `internal/callerkey/callerkey_test.go` and `internal/egress/callerkey_test.go`. `tests/test_caller_key_hook.py`. `test/e2e/caller_key_test.go` makes the calls on a kind cluster with a random key for each call. Then it searches the pod logs, the egress spans and the gateway database for each key and its hash.
 - **Residual risk.** The key is in the memory of the App, the egress proxy and the relay during the call. A person who controls one of them can read it. The App can send the key of one caller with the call of a different caller, and Koodam cannot find this.
 
 ## T19. One caller uses the quota of its tenant, or its record stays too long

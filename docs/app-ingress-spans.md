@@ -51,6 +51,8 @@ The claim check of an AppVersion writes 1 JSON line to its stdout for each reque
 | `ZoneMismatch` | `403` | The claim is valid, and its zone claim is not the zone of the install. With `zone.requireClaim`, a claim with no zone claim gets this outcome too. |
 | `TenantRateLimited` | `429` | The claim is valid, and the tenant sent more requests than its rate limit. |
 | `TenantQuotaExceeded` | `429` | The claim is valid, and the tenant is at its quota of the current period. |
+| `CallerRateLimited` | `429` | The claim is valid, and the caller sent more requests than the limit of each caller of its tenant. |
+| `CallerQuotaExceeded` | `429` | The claim is valid, and the caller is at its limit of the current period. |
 | `UnknownTenant` | `403` | The claim is valid, no `TenantQuota` names the tenant label, and the install refuses such a tenant. |
 | `ReservedTenant` | `403` | The claim is valid, and its tenant label is the reserved label `koodam-no-tenant`. |
 | `anonymous` | the status of the app | The App is an [anonymous App](anonymous-apps.md), and the request is in its limits. The check verified no claim. |

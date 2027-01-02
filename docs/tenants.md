@@ -71,6 +71,10 @@ The check examines a request after it verified the signed claim:
 | `TenantQuotaExceeded` | `429` | The file marks the tenant at its limit of the current period. |
 | `TenantRateLimited` | `429` | The token bucket of the tenant is empty. The header `Retry-After` gives the seconds until the next token. |
 | `ReservedTenant` | `403` | The claim has the reserved label `koodam-no-tenant`. The check refuses it also with no limits file. |
+| `CallerQuotaExceeded` | `429` | The file marks the caller at its limit of the current period. |
+| `CallerRateLimited` | `429` | The token bucket of the caller is empty. `Retry-After` has the same meaning. |
+
+The controller does not write limits for the callers to the file yet. See [The limits of a caller](#the-limits-of-a-caller).
 
 - The answer has the reason in the header `Koodam-Reason` and in the body. The app container does not get a refused request.
 - The ingress span of the request has the reason as its `outcome`, with the caller label and the tenant label ([app-ingress-spans.md](app-ingress-spans.md)).
@@ -136,7 +140,7 @@ The quota for each period is in the gateway. The gateway uses the customer ID `<
 - The gateway stops the count of the spend log at a maximum (`SPEND_LOGS_PAGINATION_COUNT_CAP` in LiteLLM), and then it sets the flag `total_is_capped`. The client gives this flag with the count. A count with the flag is a minimum, not an exact count.
 - Each customer has one managed budget. Its ID starts with `kd-tenant-` and ends with a hash of the customer ID. A customer that already exists keeps its spend when it gets this budget.
 - The controller reads the spend of all customers in one call, `/customer/list`, which is at most 10 seconds old. It counts the requests with one call for each customer. After a write to a customer, or if the list fails, it reads that customer alone.
-- The customer ID is in the URL of 2 read calls to the gateway, so it can appear in the gateway access log. Use an opaque ID for the label and for the namespace ([records.md](records.md#use-opaque-ids)).
+- The customer ID is in the URL of 2 read calls to the gateway, so it can appear in the gateway access log. Use an opaque ID for the label and for the namespace ([records.md](records.md#use-opaque-ids)). With [protected records](protected-records.md), the bundled gateway writes no access log.
 
 ## The controller
 

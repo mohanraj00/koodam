@@ -23,6 +23,8 @@ import (
 	"io"
 	"math"
 	"os"
+	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -36,6 +38,12 @@ const (
 	// ReasonTenantQuotaExceeded tells that the controller marked the tenant at its limit of the
 	// current period.
 	ReasonTenantQuotaExceeded = "TenantQuotaExceeded"
+	// ReasonCallerRateLimited tells that the caller sent more requests than the rate limit of each
+	// caller of its tenant.
+	ReasonCallerRateLimited = "CallerRateLimited"
+	// ReasonCallerQuotaExceeded tells that the controller marked the caller at its limit of the
+	// current period.
+	ReasonCallerQuotaExceeded = "CallerQuotaExceeded"
 	// ReasonUnknownTenant tells that the limits do not name the tenant label, and the install
 	// refuses such a tenant.
 	ReasonUnknownTenant = "UnknownTenant"
@@ -65,6 +73,19 @@ type TenantLimit struct {
 	Burst int `json:"burst,omitempty"`
 	// Exceeded shows that the tenant is at its limit of the current period.
 	Exceeded bool `json:"exceeded,omitempty"`
+	// Callers has the limits of each caller of the tenant. With no value, a caller has no limit.
+	Callers *CallerLimits `json:"callers,omitempty"`
+}
+
+// CallerLimits has the rate limit of each caller of one tenant in one pod, and the callers at
+// their limit of the current period.
+type CallerLimits struct {
+	// Rate is the count of requests of one caller for each second. 0 gives no rate limit.
+	Rate float64 `json:"rate,omitempty"`
+	// Burst is the size of the token bucket of one caller. It is 1 or more if Rate is more than 0.
+	Burst int `json:"burst,omitempty"`
+	// Exceeded has the labels of the callers at their limit of the current period.
+	Exceeded []string `json:"exceeded,omitempty"`
 }
 
 // TenantLimits is the limits file of the check container. The controller writes it.
@@ -97,14 +118,17 @@ func ParseTenantLimits(data []byte) (*TenantLimits, error) {
 	if _, err := dec.Token(); err != io.EOF {
 		return nil, errors.New("the tenant limits are not one JSON object of the known fields")
 	}
-	valid := func(t TenantLimit) bool {
-		if math.IsNaN(t.Rate) || t.Rate < 0 || t.Rate > maxTenantRate {
+	validRate := func(rate float64, burst int) bool {
+		if math.IsNaN(rate) || rate < 0 || rate > maxTenantRate {
 			return false
 		}
-		if t.Rate == 0 {
-			return t.Burst == 0
+		if rate == 0 {
+			return burst == 0
 		}
-		return t.Burst >= 1 && t.Burst <= maxTenantRate
+		return burst >= 1 && burst <= maxTenantRate
+	}
+	valid := func(t TenantLimit) bool {
+		return validRate(t.Rate, t.Burst) && (t.Callers == nil || validRate(t.Callers.Rate, t.Callers.Burst))
 	}
 	if l.Default != nil && !valid(*l.Default) {
 		return nil, errors.New("the default tenant limit is not valid")
@@ -120,13 +144,13 @@ func ParseTenantLimits(data []byte) (*TenantLimits, error) {
 	return &l, nil
 }
 
-// bucket is the token bucket of one tenant.
+// bucket is the token bucket of one tenant or of one caller.
 type bucket struct {
 	tokens float64
 	last   time.Time
 }
 
-// Tenants has the current limits and the token bucket of each tenant. A reload changes the
+// Tenants has the current limits and the token bucket of each tenant and each caller. A reload changes the
 // limits with no restart, and it keeps the buckets.
 type Tenants struct {
 	// NeedApp refuses a limits file with no limit of the App.
@@ -189,11 +213,38 @@ func (t *Tenants) Allow(tenant string, now time.Time) (reason string, wait time.
 	if limit.Rate <= 0 {
 		return "", 0
 	}
-	if ok, wait := t.take(limits, tenant, limit, now); !ok {
+	if ok, wait := t.take(limits, tenant, limit.Rate, limit.Burst, now); !ok {
 		return ReasonTenantRateLimited, wait
 	}
 	return "", 0
 }
+
+// AllowCaller examines one request of a caller of a tenant, before Allow. It gives back the same
+// values as Allow. Thus a request that it refuses uses no token of the tenant.
+func (t *Tenants) AllowCaller(tenant, caller string, now time.Time) (reason string, wait time.Duration) {
+	limits := t.limits.Load()
+	if limits == nil {
+		return "", 0
+	}
+	limit := limits.Tenants[tenant].Callers
+	if limit == nil {
+		return "", 0
+	}
+	if slices.Contains(limit.Exceeded, caller) {
+		return ReasonCallerQuotaExceeded, 0
+	}
+	if limit.Rate <= 0 {
+		return "", 0
+	}
+	if ok, wait := t.take(limits, tenant+callerMark+caller, limit.Rate, limit.Burst, now); !ok {
+		return ReasonCallerRateLimited, wait
+	}
+	return "", 0
+}
+
+// callerMark is between the tenant and the caller in the name of the bucket of a caller. A label
+// of a claim has printable characters only, so no label has this mark.
+const callerMark = "\x00"
 
 // appBucket is the name of the bucket of the App. No tenant can have an empty name.
 const appBucket = ""
@@ -208,16 +259,16 @@ func (t *Tenants) AllowApp(now time.Time) (ok bool, wait time.Duration) {
 	if limits == nil || limits.App == nil {
 		return false, time.Second
 	}
-	return t.take(limits, appBucket, *limits.App, now)
+	return t.take(limits, appBucket, limits.App.Rate, limits.App.Burst, now)
 }
 
 // take uses one token of a bucket. If the bucket has none, it gives back the time until the next
 // token.
-func (t *Tenants) take(limits *TenantLimits, tenant string, limit TenantLimit, now time.Time) (bool, time.Duration) {
+func (t *Tenants) take(limits *TenantLimits, name string, rate float64, burst int, now time.Time) (bool, time.Duration) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	size := float64(limit.Burst)
-	b := t.buckets[tenant]
+	size := float64(burst)
+	b := t.buckets[name]
 	if b == nil {
 		if t.buckets == nil {
 			t.buckets = map[string]*bucket{}
@@ -235,33 +286,37 @@ func (t *Tenants) take(limits *TenantLimits, tenant string, limit TenantLimit, n
 		if t.removed.After(now) {
 			b.last = t.removed
 		}
-		t.buckets[tenant] = b
+		t.buckets[name] = b
 	}
 	// The requests of one tenant can come with times that are not in order, and a clock can go
 	// back. An older time adds no token, and it does not move the time of the bucket back. Thus
 	// the bucket adds the tokens of a time range one time only.
 	if d := now.Sub(b.last); d > 0 {
-		b.tokens += d.Seconds() * limit.Rate
+		b.tokens += d.Seconds() * rate
 		b.last = now
 	}
 	// A smaller burst after a reload also makes the bucket smaller.
 	b.tokens = math.Min(b.tokens, size)
 	if b.tokens < 1 {
 		// The limit keeps the wait in the range of a duration for a very small rate.
-		seconds := math.Min((1-b.tokens)/limit.Rate, maxTenantWait.Seconds())
+		seconds := math.Min((1-b.tokens)/rate, maxTenantWait.Seconds())
 		return false, time.Duration(seconds * float64(time.Second))
 	}
 	b.tokens--
 	return true, 0
 }
 
-// removeIdle removes each bucket that is full at this time, and each bucket of a tenant with no
-// rate limit. A full bucket has the same state as a new bucket that starts at the time of the
+// removeIdle removes each bucket that is full at this time, and each bucket with no rate limit. A full bucket has the same state as a new bucket that starts at the time of the
 // removal, so the removal changes no answer. The caller holds the lock.
 func (t *Tenants) removeIdle(limits *TenantLimits, now time.Time) {
 	for name, b := range t.buckets {
-		limit, known := limits.Tenants[name]
+		tenant, _, caller := strings.Cut(name, callerMark)
+		limit, known := limits.Tenants[tenant]
 		switch {
+		case caller && limit.Callers == nil:
+			limit = TenantLimit{}
+		case caller:
+			limit.Rate, limit.Burst = limit.Callers.Rate, limit.Callers.Burst
 		case name == appBucket && limits.App != nil:
 			limit = *limits.App
 		case !known && limits.Default != nil:
