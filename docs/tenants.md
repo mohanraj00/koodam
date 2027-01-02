@@ -238,8 +238,8 @@ spec:
 
 ### The path of a call
 
-1. The claim check puts the caller label in the signed tenant token, together with the tenant label.
-2. The egress proxy examines the token. It removes the header `Koodam-Caller` of the pod, and it sets this header from the token. Thus the code in the pod cannot select the caller.
+1. The claim check puts the caller label in the signed tenant token, together with the tenant label. It does this only if the install has the hook of step 3. An egress proxy of an old version refuses a token with a caller label.
+2. The egress proxy examines the token. It removes the header `Koodam-Caller` of the pod, and it sets this header from the token. Thus the code in the pod cannot select the caller. The proxy sets the header only if the gateway has the hook of step 3.
 3. A hook of the gateway reads the header and removes it before the gateway makes its own records. It refuses a caller at its limit.
 4. After a model call that succeeds, the hook adds 1 request and the cost of the call to the record of the caller.
 
@@ -249,9 +249,8 @@ spec:
 |---|---|---|
 | `CallerRateLimited` | `429` | The claim check. The token bucket of the caller is empty. `Retry-After` gives the seconds until the next token. |
 | `CallerQuotaExceeded` | `429` | The gateway refuses a model call of a caller at its limit. The claim check refuses each request of this caller after it reads the mark from the limits file. |
-| `CallerMissing` | `403` | The gateway. The tenant has `callers`, and the model call has no caller label. An old token of the time before the upgrade gives this refusal until it expires. |
+| `CallerMissing` | `403` | The gateway. The tenant has `callers`, and the model call has no caller label. An old token of the time before the upgrade gives this refusal until it expires. A label that cannot be the value of a header also gives this refusal: use only visible ASCII characters in the caller claim. |
 | `CallerUseNotAvailable` | `503` | The gateway. The hook cannot read the limits or the record of the caller from the database. It makes no model call. |
-| `CallerLabelNotASCII` | `403` | The egress proxy. The caller label cannot be the value of a header. |
 
 The claim check examines the caller first, and then the tenant. A request that the caller limit refuses uses no token of the tenant.
 
@@ -318,6 +317,7 @@ If the token is not valid, the app gets the status `403` from the proxy. The hea
   - It examines each header value, each query value and the path of the call. These include `Authorization`, `x-litellm-api-key`, `API-Key`, `x-api-key`, `x-goog-api-key`, `Ocp-Apim-Subscription-Key`, `litellm_user_api_key`, `Sec-WebSocket-Protocol` and the query value `key`.
   - It examines each value in the forms that the gateway reads: with no change, with a word (`Bearer`, `bearer` or `Basic`) removed at each position, and as base64 text. For base64 text, it uses the 2 behaviors that the Python decoder of a gateway can have for a pad character.
   - The scan of one call has 2 limits, so a call with much text cannot use much memory or time of the proxy. One limit is for the number of key texts. The other limit is for the total length of the headers, the query and the path. A call of a client has one short key. The proxy refuses a call over a limit (`KeyScanLimit`), because a key can be in the part that it did not examine. It also refuses a call with a query value that has an escape that is not valid.
+- The egress proxy removes the header `Koodam-Caller` of the pod from each model call.
 - The gateway does not get the token, and no span has the token or the tenant label.
 
 With a tenant claim, the app must send the header `Koodam-Tenant-Token` with each model call. To turn this off, set `apps.claimCheck.tenantToken=false`.

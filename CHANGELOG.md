@@ -24,6 +24,7 @@ This file records the changes for each Koodam version. The newest version is fir
 
 ### Egress proxy
 
+- The egress proxy removes the header `Koodam-Caller` of the pod from each model call, so the gateway gets no caller label from an App ([#666](https://github.com/mohanraj00/koodam/issues/666)).
 - The DNS responder of the egress proxy sends a query for a name of the cluster domain again after 1 second if the cluster DNS does not answer. The total wait stays at 5 seconds. Before, one lost packet gave SERVFAIL, and the lookup of an outside name failed ([#519](https://github.com/mohanraj00/koodam/issues/519)).
 
 ## v0.8.0 (2026-12-13)

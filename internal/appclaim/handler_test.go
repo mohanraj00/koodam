@@ -253,7 +253,7 @@ func TestCheckGivesTheTenantToken(t *testing.T) {
 	var got http.Header
 	spans := &bytes.Buffer{}
 	check := &Check{Config: testCfg, Keys: keys, Spans: NewSpanWriter(spans), Now: func() time.Time { return now },
-		TokenKey: key, TokenLife: time.Minute,
+		TokenKey: key, TokenLife: time.Minute, SignCaller: true,
 		Next: http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { got = r.Header.Clone() })}
 	call := func(claim string) {
 		r := httptest.NewRequest(http.MethodGet, "/", nil)
@@ -266,14 +266,22 @@ func TestCheckGivesTheTenantToken(t *testing.T) {
 
 	call(f.sign(t, header(algES256, "e1"), claims(nil)))
 	token := got.Get(tenanttoken.Header)
-	if tenant, err := tenanttoken.Verify(pub, token, now.Add(59*time.Second)); err != nil || tenant != testTenant {
-		t.Fatalf("The token of the app: tenant %q, %v", tenant, err)
+	if tenant, caller, err := tenanttoken.Verify(pub, token, now.Add(59*time.Second)); err != nil ||
+		tenant != testTenant || caller != got.Get(CallerHeader) || caller == "" {
+		t.Fatalf("The token of the app: tenant %q, caller %q, %v", tenant, caller, err)
 	}
-	if _, err := tenanttoken.Verify(pub, token, now.Add(time.Minute)); !errors.Is(err, tenanttoken.ErrExpired) {
+	if _, _, err := tenanttoken.Verify(pub, token, now.Add(time.Minute)); !errors.Is(err, tenanttoken.ErrExpired) {
 		t.Errorf("The token must end after TokenLife: %v", err)
 	}
 	if strings.Contains(spans.String(), token) || strings.Contains(spans.String(), strings.Split(token, ".")[2]) {
 		t.Error("A span has the tenant token.")
+	}
+
+	// Without SignCaller, the token is the same as before the caller label. An old proxy accepts it.
+	check.SignCaller = false
+	call(f.sign(t, header(algES256, "e1"), claims(nil)))
+	if got.Get(tenanttoken.Header) != tenanttoken.Sign(key, testTenant, "", now.Add(time.Minute)) {
+		t.Error("Without SignCaller, the token must have the tenant label only.")
 	}
 
 	// A claim with no tenant label gets no token, and a check with no key gives no token.
