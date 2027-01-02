@@ -21,6 +21,7 @@ Release: v0.8.0.
 | `koodam spend [NAME]` | Show the budget and the gateway usage: the spend, the calls, the failed calls and the tokens. |
 | `koodam usage --by cost-group` | Show the Agent gateway usage for each cost group in the namespace. |
 | `koodam usage --by tenant` | Show the gateway usage of each tenant of the Apps in the namespace. |
+| `koodam usage --by caller` | Show the gateway usage of each caller of the tenants with `spec.callers`. |
 | `koodam logs NAME` | Show the pod log of the Job of the Agent. |
 | `koodam delete NAME` | Delete an Agent. The controller revokes the key before it deletes the Agent. |
 
@@ -110,6 +111,7 @@ kubectl get workspace main -n dev-sample -o jsonpath='{.status.usage}'
 
 - `--by cost-group` needs `list` on Agents. The columns are `COST-GROUP`, `RUNS`, `CALLS`, `FAILED`, `INPUT`, `OUTPUT`, `SPEND` and `SOURCE`. An empty group shows as `(none)`. The table has only Agent usage.
 - `--by tenant` needs `list` on `tenantquotas`. The columns are `TENANT`, `APP`, `REQUESTS`, `SPEND`, `EXCEEDED`, `PERIOD-END` and `SOURCE`. `EXCEEDED` is `unknown` for the reason `RequestCountCapped`, and then `REQUESTS` is a minimum. [tenants.md](tenants.md) has the rules.
+- `--by caller` needs `list` on `tenantquotas`. The columns are `TENANT`, `CALLER`, `REQUESTS`, `SPEND`, `EXCEEDED`, `PERIOD-END` and `SOURCE`. The status of a `TenantQuota` has a maximum of 500 callers, those with the highest spend. A note on stderr gives the count of the others. The table has no total. [tenants.md](tenants.md#the-limits-of-a-caller) has the rules.
 - A row with no valid usage is not in the table. A note on stderr gives the count. With `--by`, give no WORKSPACE argument.
 
 **The projected cost is not a bill.** A Workspace with a subscription login has no gateway spend. `koodam usage WORKSPACE` shows the API price of the tokens of its sessions:
