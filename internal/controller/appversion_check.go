@@ -219,6 +219,9 @@ func (c AppClaimCheck) deployment(av *corev1beta1.AppVersion, app *corev1.PodSpe
 	if public != "" && !isAnonymous {
 		tmpl.Annotations[tokenKeyIDAnnotation] = tokenKeyID(public)
 		args = append(args, "--tenant-token-key-file", tokenDir+"/"+tokenSeedField)
+		if c.CallerLimits {
+			args = append(args, "--tenant-token-caller")
+		}
 		tmpl.Spec.Volumes = append(tmpl.Spec.Volumes, corev1.Volume{Name: tokenVolume, VolumeSource: corev1.VolumeSource{
 			Secret: &corev1.SecretVolumeSource{SecretName: m.Name, DefaultMode: new(int32(0o440)),
 				Items: []corev1.KeyToPath{{Key: tokenSeedField, Path: tokenSeedField}}}}})

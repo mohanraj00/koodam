@@ -208,7 +208,7 @@ The use of a tenant includes its model calls through each App in the namespace, 
 
 ## The limits of a caller
 
-State: design for [#666](https://github.com/mohanraj00/koodam/issues/666). No release has this function.
+State: in `main` ([#666](https://github.com/mohanraj00/koodam/issues/666)). No release has this function. It is off by default.
 
 A caller is the caller label of the signed claim (`apps.claimCheck.callerClaim`). A `TenantQuota` can give each caller of its tenant the same limits. Thus one caller cannot use the full quota of the tenant.
 
@@ -236,7 +236,7 @@ spec:
 - The limits of the tenant stay. Each call counts for the caller and for the tenant.
 - There is no object for one caller. Each caller of a tenant has the same limits.
 
-`callers` needs the bundled gateway, the egress proxy, `apps.claimCheck.tenantClaim` and the tenant token. Without one of these, `Ready` is `False` with the reason `CallersNotAvailable`, and the message names the missing part.
+To use `callers`, set the chart value `tenants.callerLimits` to `true`. It adds the hook to the gateway, and it lets the claim check and the egress proxy send the caller label. It needs the bundled gateway, the egress proxy, `apps.claimCheck.tenantClaim` and the tenant token, and the chart refuses an install without them. If a `TenantQuota` has `callers` and the value is `false`, `Ready` is `False` with the reason `CallersNotAvailable`, and the message names the missing part.
 
 ### The path of a call
 

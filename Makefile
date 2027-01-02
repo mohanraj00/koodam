@@ -241,6 +241,7 @@ helm-sync: manifests ## Copy the CRD and the RBAC rules from config/ into the He
 	cp config/gateway/koodam_zone.py $(CHART)/files/litellm-zone-hook.py
 	cp config/gateway/koodam_guard.py $(CHART)/files/litellm-guard-hook.py
 	cp config/gateway/koodam_caller_key.py $(CHART)/files/litellm-caller-key-hook.py
+	cp config/gateway/koodam_callers.py $(CHART)/files/litellm-callers-hook.py
 
 # LITELLM_COMMIT pins the LiteLLM price file for koodam usage. Change it, then run make prices.
 LITELLM_COMMIT ?= 191967c20781877d606885f03f50721ab825ba0a

@@ -1,3 +1,4 @@
+{{- $_ := include "koodam.callerLimits" . -}}
 {{- if not (has .Values.gateway.mode (list "existing" "bundled")) }}
 {{- fail "gateway.mode must be \"existing\" or \"bundled\"." }}
 {{- end }}
@@ -182,6 +183,9 @@ spec:
         - {{ printf "--app-claim-caller-claim=%s" .callerClaim | quote }}
         - {{ printf "--app-claim-tenant-claim=%s" .tenantClaim | quote }}
         - "--app-claim-tenant-token={{ if and .tenantClaim .tenantToken }}true{{ else }}false{{ end }}"
+        {{- if include "koodam.callerLimits" $ }}
+        - --app-claim-caller-limits
+        {{- end }}
         {{- with .zoneClaim }}
         {{- if not $.Values.zone.name }}
         {{- fail "apps.claimCheck.zoneClaim needs zone.name, because the claim check compares the claim with the zone of the install." }}
