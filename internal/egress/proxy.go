@@ -102,6 +102,10 @@ const NoTenantCustomer = tenanttoken.NoTenant
 // The gateway reads them before each field of the body. The proxy sets the first one.
 var customerHeaders = []string{"X-Litellm-Customer-Id", "X-Litellm-End-User-Id"}
 
+// callerHeader is the header with the caller label of a model call. The hook of the gateway
+// reads it and removes it.
+const callerHeader = "Koodam-Caller"
+
 // SpanVersion is the version of the span contract in docs/egress-spans.md. An added field keeps
 // the version. A removed field, a renamed field or a new meaning of a field changes it.
 const SpanVersion = 2
@@ -242,6 +246,9 @@ type Proxy struct {
 	// the pod and the users of its namespace cannot write. If it is nil, the proxy examines no
 	// tenant token.
 	TenantKey func(namespace, appVersion string) (ed25519.PublicKey, bool)
+	// SendCaller gives the caller label of the tenant token to the gateway. Set it only if the
+	// gateway has the hook that removes the label before the gateway makes its records.
+	SendCaller bool
 	// AppKeyOwner gives the AppVersion that has the gateway key with this hash. If it is not
 	// nil, the proxy refuses a model call with the key of an AppVersion from a pod that is not a
 	// pod of that AppVersion. The hash must come from the same source as the key of TenantKey.
@@ -510,7 +517,7 @@ func (p *Proxy) llm(w http.ResponseWriter, r *http.Request, sp *Span) {
 		p.deny(w, sp, reason)
 		return
 	}
-	customer, ok := p.customerOf(w, r, sp)
+	customer, caller, ok := p.customerOf(w, r, sp)
 	if !ok {
 		return
 	}
@@ -526,6 +533,11 @@ func (p *Proxy) llm(w http.ResponseWriter, r *http.Request, sp *Span) {
 		pr.SetURL(p.Gateway)
 		// The gateway never gets the token.
 		pr.Out.Header.Del(tenanttoken.Header)
+		// The pod cannot select the caller.
+		pr.Out.Header.Del(callerHeader)
+		if caller != "" {
+			pr.Out.Header.Set(callerHeader, caller)
+		}
 		setCallerKey(pr.Out.Header, sealed, provider)
 		// A Connection header of the pod can name the customer header, and ReverseProxy removes
 		// such a header before this function. Thus the header of the proxy is set here, after
@@ -540,14 +552,15 @@ func (p *Proxy) llm(w http.ResponseWriter, r *http.Request, sp *Span) {
 }
 
 // customerOf returns the customer ID from the namespace of the App pod and the tenant label of
-// the verified token. A refusal returns false. Other pods get NoTenantCustomer. When token
-// checks are off, the empty ID lets the customer headers pass through.
-func (p *Proxy) customerOf(w http.ResponseWriter, r *http.Request, sp *Span) (string, bool) {
+// the verified token, and the caller label for the gateway. A refusal returns false. Other pods
+// get NoTenantCustomer. When token checks are off, the empty ID lets the customer headers pass
+// through.
+func (p *Proxy) customerOf(w http.ResponseWriter, r *http.Request, sp *Span) (customer, caller string, ok bool) {
 	if p.TenantKey == nil {
-		return "", true
+		return "", "", true
 	}
 	if sp.App == "" {
-		return NoTenantCustomer, true
+		return NoTenantCustomer, "", true
 	}
 	token := r.Header.Get(tenanttoken.Header)
 	var tenant string
@@ -558,7 +571,7 @@ func (p *Proxy) customerOf(w http.ResponseWriter, r *http.Request, sp *Span) (st
 		reason = ReasonTenantTokenMissing
 	} else {
 		var err error
-		tenant, err = tenanttoken.Verify(key, token, time.Now())
+		tenant, caller, err = tenanttoken.Verify(key, token, time.Now())
 		switch {
 		case errors.Is(err, tenanttoken.ErrExpired):
 			reason = ReasonTenantTokenExpired
@@ -574,9 +587,14 @@ func (p *Proxy) customerOf(w http.ResponseWriter, r *http.Request, sp *Span) (st
 	if reason != "" {
 		w.Header().Set(ReasonHeader, reason)
 		p.deny(w, sp, reason)
-		return "", false
+		return "", "", false
 	}
-	return gateway.TenantCustomerID(sp.Namespace, tenant), true
+	// The gateway gets no label that a header would change. Then the hook refuses the call if the
+	// tenant has limits for its callers.
+	if !p.SendCaller || !headerText(caller) {
+		caller = ""
+	}
+	return gateway.TenantCustomerID(sp.Namespace, tenant), caller, true
 }
 
 // headerText is true for a label that a header can hold with no change: visible ASCII

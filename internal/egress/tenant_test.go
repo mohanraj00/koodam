@@ -39,7 +39,8 @@ func tokenKey(t *testing.T, fill byte) ed25519.PrivateKey {
 }
 
 const (
-	testTenant = "acme"
+	testTenant       = "acme"
+	connectionHeader = "Connection"
 	// victim is the label of a tenant that sent no request to the pod.
 	victim   = "victim"
 	tenantNS = "team-a"
@@ -48,7 +49,8 @@ const (
 // tenantProxy runs a proxy with a gateway that records the headers of each call. The source pod
 // is a pod of the AppVersion appV1 of tenantNS. If app is false, it is an Agent pod. keys has
 // the token key of each AppVersion. If it is nil, the proxy examines no tenant token.
-func tenantProxy(t *testing.T, app bool, keys map[string]ed25519.PrivateKey) (pu *url.URL, sink chanSink, calls *[]http.Header) {
+func tenantProxy(t *testing.T, app bool, keys map[string]ed25519.PrivateKey,
+	edits ...func(*Proxy)) (pu *url.URL, sink chanSink, calls *[]http.Header) {
 	t.Helper()
 	calls = &[]http.Header{}
 	gw := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
@@ -73,6 +75,9 @@ func tenantProxy(t *testing.T, app bool, keys map[string]ed25519.PrivateKey) (pu
 				pub, _ := key.Public().(ed25519.PublicKey)
 				return pub, true
 			}
+		}
+		for _, edit := range edits {
+			edit(p)
 		}
 	})
 	return pu, sink, calls
@@ -125,7 +130,7 @@ func TestTenantTokenBindsTheModelCall(t *testing.T) {
 		p.ServeHTTP(w, req)
 		return w.Code
 	}
-	token := tenanttoken.Sign(key, label, time.Now().Add(time.Minute))
+	token := tenanttoken.Sign(key, label, "", time.Now().Add(time.Minute))
 	// The pod sends the token of one tenant and the customer headers of a different tenant.
 	status := call(map[string]string{tenanttoken.Header: token,
 		"x-litellm-customer-id": victim, "X-LiteLLM-End-User-Id": victim})
@@ -143,7 +148,7 @@ func TestTenantTokenBindsTheModelCall(t *testing.T) {
 	// A Connection header that names the customer header and the token header cannot remove the
 	// header of the proxy, and it cannot remove the token before the proxy reads it.
 	status = call(map[string]string{tenanttoken.Header: token, customerHeaders[1]: victim,
-		"Connection": customerHeaders[0] + ", " + tenanttoken.Header})
+		connectionHeader: customerHeaders[0] + ", " + tenanttoken.Header})
 	if got = calls[len(calls)-1]; status != http.StatusOK || sink.next(t).Result != ResultOK ||
 		len(calls) != 2 || got.Get(customerHeaders[0]) != customer || got.Get(customerHeaders[1]) != "" ||
 		got.Get(tenanttoken.Header) != "" {
@@ -163,22 +168,22 @@ func TestTenantTokenRefusals(t *testing.T) {
 		// The same AppVersion name in a different namespace, and a different version of the App.
 		"team-b/" + appV1: tokenKey(t, 2), tenantNS + "/" + appV2: tokenKey(t, 3)}
 	end := time.Now().Add(time.Minute)
-	good := tenanttoken.Sign(key, testTenant, end)
+	good := tenanttoken.Sign(key, testTenant, "", end)
 	dot := strings.LastIndexByte(good, '.')
-	other := tenanttoken.Sign(key, "other", end)
+	other := tenanttoken.Sign(key, "other", "", end)
 	cases := []struct{ name, token, reason string }{
 		{"no token", "", ReasonTenantTokenMissing},
 		{"a token of the same version name in a different namespace",
-			tenanttoken.Sign(keys["team-b/"+appV1], testTenant, end), ReasonTenantTokenInvalid},
-		{"a token of a different version", tenanttoken.Sign(keys[tenantNS+"/"+appV2], testTenant, end), ReasonTenantTokenInvalid},
+			tenanttoken.Sign(keys["team-b/"+appV1], testTenant, "", end), ReasonTenantTokenInvalid},
+		{"a token of a different version", tenanttoken.Sign(keys[tenantNS+"/"+appV2], testTenant, "", end), ReasonTenantTokenInvalid},
 		{"a different tenant with the signature of a token", other[:strings.LastIndexByte(other, '.')] + good[dot:],
 			ReasonTenantTokenInvalid},
 		{"a forged signature", good[:dot+1] + strings.Repeat("A", len(good)-dot-1), ReasonTenantTokenInvalid},
 		{"text that is not a token", testTenant, ReasonTenantTokenInvalid},
-		{"a token after its end time", tenanttoken.Sign(key, testTenant, time.Now().Add(-time.Second)), ReasonTenantTokenExpired},
-		{"a label that is not ASCII", tenanttoken.Sign(key, "tenant-ü", end), ReasonTenantLabelNotASCII},
-		{"a label with a space at its end", tenanttoken.Sign(key, testTenant+" ", end), ReasonTenantLabelNotASCII},
-		{"the reserved label", tenanttoken.Sign(key, NoTenantCustomer, end), ReasonTenantTokenInvalid},
+		{"a token after its end time", tenanttoken.Sign(key, testTenant, "", time.Now().Add(-time.Second)), ReasonTenantTokenExpired},
+		{"a label that is not ASCII", tenanttoken.Sign(key, "tenant-ü", "", end), ReasonTenantLabelNotASCII},
+		{"a label with a space at its end", tenanttoken.Sign(key, testTenant+" ", "", end), ReasonTenantLabelNotASCII},
+		{"the reserved label", tenanttoken.Sign(key, NoTenantCustomer, "", end), ReasonTenantTokenInvalid},
 	}
 	refused := func(t *testing.T, keys map[string]ed25519.PrivateKey, token, reason string) {
 		t.Helper()
@@ -214,7 +219,7 @@ func TestPodWithNoTenantGetsTheReservedCustomer(t *testing.T) {
 		"no header of the pod": {},
 		"the customer headers of a tenant": {customerHeaders[0]: victim, customerHeaders[1]: victim,
 			tenanttoken.Header: "x"},
-		"a Connection header that names the customer header": {customerHeaders[1]: victim, "Connection": customerHeaders[0]},
+		"a Connection header that names the customer header": {customerHeaders[1]: victim, connectionHeader: customerHeaders[0]},
 	} {
 		resp := modelCall(t, pu, header)
 		got := (*calls)[len(*calls)-1]
@@ -240,6 +245,45 @@ func TestProxyWithNoTenantKeysChangesNoCall(t *testing.T) {
 		if got := (*calls)[0]; got.Get(tenanttoken.Header) != "" || got.Get(customerHeaders[0]) != run1 {
 			t.Errorf("The gateway call: %v", got)
 		}
+	}
+}
+
+// The gateway gets the caller only from the token, and only if SendCaller is on.
+func TestCallerOfTheModelCall(t *testing.T) {
+	key := tokenKey(t, 1)
+	end := time.Now().Add(time.Minute)
+	token := func(caller string) string { return tenanttoken.Sign(key, testTenant, caller, end) }
+	for _, c := range []struct {
+		name        string
+		app, tokens bool
+		send        bool
+		token, want string
+	}{
+		{"the caller of the token", true, true, true, token("user-1"), "user-1"},
+		{"a token with no caller", true, true, true, token(""), ""},
+		{"a caller that a header would change", true, true, true, token("user-ü"), ""},
+		{"no SendCaller", true, true, false, token("user-1"), ""},
+		{"a pod that is not an App pod", false, true, true, token("user-1"), ""},
+		{"no check of the tenant tokens", true, false, true, token("user-1"), ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var keys map[string]ed25519.PrivateKey
+			if c.tokens {
+				keys = map[string]ed25519.PrivateKey{tenantNS + "/" + appV1: key}
+			}
+			pu, sink, calls := tenantProxy(t, c.app, keys, func(p *Proxy) { p.SendCaller = c.send })
+			for _, connection := range []string{"", callerHeader} {
+				resp := modelCall(t, pu, map[string]string{tenanttoken.Header: c.token,
+					callerHeader: victim, connectionHeader: connection})
+				if sp := sink.next(t); resp.StatusCode != http.StatusOK || sp.Result != ResultOK {
+					t.Fatalf("status %d, span %+v", resp.StatusCode, sp)
+				}
+				got := (*calls)[len(*calls)-1].Values(callerHeader)
+				if strings.Join(got, ",") != c.want {
+					t.Errorf("With the Connection header %q, the gateway gets the caller %q, not %q.", connection, got, c.want)
+				}
+			}
+		})
 	}
 }
 

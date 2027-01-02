@@ -48,14 +48,16 @@ func public(t *testing.T, key ed25519.PrivateKey) ed25519.PublicKey {
 
 func TestSignAndVerify(t *testing.T) {
 	key := testKey(t, 1)
-	for _, tenant := range []string{"acme", "a b", "tenant-ü", strings.Repeat("<", maxTenant)} {
-		token := Sign(key, tenant, now.Add(time.Minute))
+	for _, c := range [][2]string{{"acme", ""}, {"a b", "c d"}, {"tenant-ü", "caller-ü"},
+		{strings.Repeat("<", maxLabel), strings.Repeat("<", maxLabel)}} {
+		tenant, caller := c[0], c[1]
+		token := Sign(key, tenant, caller, now.Add(time.Minute))
 		if len(token) > maxToken {
 			t.Fatalf("The token of %q has %d bytes.", tenant, len(token))
 		}
-		got, err := Verify(public(t, key), token, now)
-		if err != nil || got != tenant {
-			t.Fatalf("Verify(%q) = %q, %v", tenant, got, err)
+		got, gotCaller, err := Verify(public(t, key), token, now)
+		if err != nil || got != tenant || gotCaller != caller {
+			t.Fatalf("Verify(%q, %q) = %q, %q, %v", tenant, caller, got, gotCaller, err)
 		}
 	}
 }
@@ -63,10 +65,10 @@ func TestSignAndVerify(t *testing.T) {
 func TestVerifyRefuses(t *testing.T) {
 	key, other := testKey(t, 1), testKey(t, 2)
 	pub := public(t, key)
-	good := Sign(key, "acme", now.Add(time.Minute))
+	good := Sign(key, "acme", "", now.Add(time.Minute))
 	dot := strings.LastIndexByte(good, '.')
 	// The data of a different tenant with the signature of the token for "acme".
-	swapped := Sign(key, "other", now.Add(time.Minute))
+	swapped := Sign(key, "other", "", now.Add(time.Minute))
 	swapped = swapped[:strings.LastIndexByte(swapped, '.')] + good[dot:]
 	sign := func(data string) string {
 		signed := version + base64.RawURLEncoding.EncodeToString([]byte(data))
@@ -83,21 +85,22 @@ func TestVerifyRefuses(t *testing.T) {
 		{"no signature part", good[:dot], pub, ErrSyntax},
 		{"a signature that is not base64", good[:dot] + ".*", pub, ErrSyntax},
 		{"a token that is too large", good + strings.Repeat("A", maxToken), pub, ErrSyntax},
-		{"the key of a different pod", Sign(other, "acme", now.Add(time.Minute)), pub, ErrSignature},
+		{"the key of a different pod", Sign(other, "acme", "", now.Add(time.Minute)), pub, ErrSignature},
 		{"a changed tenant label", swapped, pub, ErrSignature},
 		{"a cut signature", good[:len(good)-2], pub, ErrSignature},
 		{"a public key that is not valid", good, pub[:8], ErrSignature},
-		{"the end time", Sign(key, "acme", now), pub, ErrExpired},
-		{"a time after the end time", Sign(key, "acme", now.Add(-time.Second)), pub, ErrExpired},
-		{"no tenant label", Sign(key, "", now.Add(time.Minute)), pub, ErrSyntax},
-		{"a tenant label that is too long", Sign(key, strings.Repeat("a", maxTenant+1), now.Add(time.Minute)), pub, ErrSyntax},
+		{"the end time", Sign(key, "acme", "", now), pub, ErrExpired},
+		{"a time after the end time", Sign(key, "acme", "", now.Add(-time.Second)), pub, ErrExpired},
+		{"no tenant label", Sign(key, "", "", now.Add(time.Minute)), pub, ErrSyntax},
+		{"a tenant label that is too long", Sign(key, strings.Repeat("a", maxLabel+1), "", now.Add(time.Minute)), pub, ErrSyntax},
+		{"a caller label that is too long", Sign(key, "acme", strings.Repeat("a", maxLabel+1), now.Add(time.Minute)), pub, ErrSyntax},
 		{"an unknown field", sign(`{"tenant":"acme","end":1900000000,"x":1}`), pub, ErrSyntax},
 		{"data after the object", sign(`{"tenant":"acme","end":1900000000}{}`), pub, ErrSyntax},
 		{"data that is not an object", sign(`"acme"`), pub, ErrSyntax},
 	}
 	for _, c := range cases {
-		if got, err := Verify(c.key, c.token, now); !errors.Is(err, c.want) || got != "" {
-			t.Errorf("%s: Verify = %q, %v; the error must be %v", c.name, got, err, c.want)
+		if got, caller, err := Verify(c.key, c.token, now); !errors.Is(err, c.want) || got+caller != "" {
+			t.Errorf("%s: Verify = %q, %q, %v; the error must be %v", c.name, got, caller, err, c.want)
 		}
 	}
 }
