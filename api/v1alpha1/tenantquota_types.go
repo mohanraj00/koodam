@@ -98,6 +98,32 @@ type TenantQuotaSpec struct {
 	// tenant has no rate limit.
 	// +optional
 	RateLimit *TenantRateLimit `json:"rateLimit,omitempty"`
+
+	// Callers has the limits of each caller of the tenant. A caller is the caller label of the
+	// signed claim. An empty value sets no limit, and it counts the use of each caller. With no
+	// value, Koodam keeps no record of a caller.
+	// +optional
+	Callers *TenantCallerLimits `json:"callers,omitempty"`
+}
+
+// TenantCallerLimits has the limits of one caller. Each caller of the tenant has the same limits.
+type TenantCallerLimits struct {
+	// Requests is the maximum count of model calls of one caller in one period of the tenant.
+	// With no value, the count has no limit.
+	// +optional
+	// +kubebuilder:validation:Minimum=1
+	Requests *int64 `json:"requests,omitempty"`
+
+	// Spend is the maximum spend of one caller in one period of the tenant, in the currency of
+	// the gateway price table. It must be more than zero. With no value, the spend has no limit.
+	// +optional
+	// +kubebuilder:validation:XValidation:rule="quantity(string(self)).isGreaterThan(quantity('0'))",message="spend must be more than zero"
+	Spend *resource.Quantity `json:"spend,omitempty"`
+
+	// RateLimit is the rate limit of one caller at the ingress of the App. With no value, a
+	// caller has no rate limit.
+	// +optional
+	RateLimit *TenantRateLimit `json:"rateLimit,omitempty"`
 }
 
 // TenantRateLimit is a token bucket. Each pod of an AppVersion has its own bucket, with the
@@ -138,9 +164,39 @@ type TenantQuotaStatus struct {
 	// +optional
 	Spend string `json:"spend,omitempty"`
 
+	// Callers has the callers with the highest spend in the current period, with a maximum of
+	// 500. It is empty if the spec has no callers.
+	// +listType=atomic
+	// +kubebuilder:validation:MaxItems=500
+	// +optional
+	Callers []TenantCallerUse `json:"callers,omitempty"`
+
+	// CallerCount is the number of all callers with a model call in the current period.
+	// +optional
+	CallerCount int64 `json:"callerCount,omitempty"`
+
 	// ObservedTime is the time when the controller last wrote a change of the status.
 	// +optional
 	ObservedTime *metav1.Time `json:"observedTime,omitempty"`
+}
+
+// TenantCallerUse is the use of one caller in the current period.
+type TenantCallerUse struct {
+	// Caller is the caller label.
+	// +required
+	Caller string `json:"caller"`
+
+	// Requests is the count of model calls of the caller.
+	// +optional
+	Requests int64 `json:"requests,omitempty"`
+
+	// Spend is the spend of the caller, as a decimal number.
+	// +optional
+	Spend string `json:"spend,omitempty"`
+
+	// Exceeded shows that the caller is at a limit of the current period.
+	// +optional
+	Exceeded bool `json:"exceeded,omitempty"`
 }
 
 // +kubebuilder:object:root=true

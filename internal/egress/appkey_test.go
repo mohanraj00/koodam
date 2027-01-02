@@ -182,7 +182,7 @@ func TestAppKeyOutOfPodIsRefused(t *testing.T) {
 // no change.
 func TestAppKeyInItsPodPasses(t *testing.T) {
 	key, hash := newKey(t)
-	token := tenanttoken.Sign(tokenKey(t, 1), testTenant, time.Now().Add(time.Minute))
+	token := tenanttoken.Sign(tokenKey(t, 1), testTenant, "", time.Now().Add(time.Minute))
 	for location, c := range keyLocations(key) {
 		t.Run(location, func(t *testing.T) {
 			pu, sink, calls := keyProxy(t, hash, fromApp(tenantNS, appV1))

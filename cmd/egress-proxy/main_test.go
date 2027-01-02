@@ -236,6 +236,16 @@ func TestCheckLimits(t *testing.T) {
 	}
 }
 
+func TestCheckCaller(t *testing.T) {
+	for _, send := range []bool{false, true} {
+		for _, tokens := range []bool{false, true} {
+			if err := checkCaller(send, tokens); (err != nil) != (send && !tokens) {
+				t.Errorf("send %v, tokens %v: got the error %v", send, tokens, err)
+			}
+		}
+	}
+}
+
 // TestMain runs main in place of the tests if runMain is set. Then a test can start the
 // binary with flags.
 func TestMain(m *testing.M) {

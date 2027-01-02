@@ -80,6 +80,14 @@ type Customers interface {
 	CustomerUsage(ctx context.Context, id string) (CustomerUsage, error)
 	// DeleteCustomer removes the customer and its limits. A missing customer returns nil.
 	DeleteCustomer(ctx context.Context, id string) error
+	// SetCallers sets the limits for each caller of the customer. From then on, the gateway counts
+	// each caller. If the gateway cannot do this, it returns ErrNoCallerHook.
+	SetCallers(ctx context.Context, id string, limits CallerLimits) error
+	// CallersUsage returns the use of the callers in the current period. If the customer has no
+	// limits for its callers, it returns ErrCallersNotFound.
+	CallersUsage(ctx context.Context, id string) (CallersUsage, error)
+	// DeleteCallers removes the limits and the use of the callers. Missing limits return nil.
+	DeleteCallers(ctx context.Context, id string) error
 }
 
 // customerBudgetID returns the ID of the budget for a customer. The hash lets the customer ID

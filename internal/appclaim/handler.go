@@ -126,6 +126,9 @@ type Check struct {
 	TokenKey ed25519.PrivateKey
 	// TokenLife is the time from the start of a request to the end time of its tenant token.
 	TokenLife time.Duration
+	// SignCaller puts the caller label in the tenant token. An egress proxy of a version before
+	// this label refuses such a token. Thus it is off if no tenant has limits for its callers.
+	SignCaller bool
 	// Anonymous permits requests with no claim (docs/anonymous-apps.md). The check then reads no
 	// token, and it uses the limit of the App in Tenants and MaxBody.
 	Anonymous bool
@@ -234,7 +237,11 @@ func (c *Check) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			// The egress proxy accepts a model call of the pod only with this token. Thus the
 			// app cannot make a model call for a tenant that sent no request to it.
 			if c.TokenKey != nil {
-				r.Header.Set(tenanttoken.Header, tenanttoken.Sign(c.TokenKey, id.Tenant, start.Add(c.TokenLife)))
+				caller := ""
+				if c.SignCaller {
+					caller = id.Caller
+				}
+				r.Header.Set(tenanttoken.Header, tenanttoken.Sign(c.TokenKey, id.Tenant, caller, start.Add(c.TokenLife)))
 			}
 		}
 		rec = &statusWriter{ResponseWriter: w, status: http.StatusOK}
@@ -250,7 +257,7 @@ func (c *Check) refusal(id Identity, now time.Time) (reason string, status int, 
 	if id.ZoneMismatch {
 		return ReasonZoneMismatch, http.StatusForbidden, 0
 	}
-	reason, wait = c.tenantRefusal(id.Tenant, now)
+	reason, wait = c.tenantRefusal(id, now)
 	switch reason {
 	case "":
 		return "", 0, 0
@@ -260,17 +267,21 @@ func (c *Check) refusal(id Identity, now time.Time) (reason string, status int, 
 	return reason, http.StatusTooManyRequests, wait
 }
 
-// tenantRefusal gives back the typed reason if the limits refuse the request of the tenant. A
+// tenantRefusal gives back the typed reason if the limits refuse the request of the caller or
+// of the tenant. A
 // request with no tenant label has no tenant limit. It always refuses the reserved label, also
 // with no limits: a request of an App must not share the customer of the calls with no tenant.
-func (c *Check) tenantRefusal(tenant string, now time.Time) (string, time.Duration) {
-	if tenant == tenanttoken.NoTenant {
+func (c *Check) tenantRefusal(id Identity, now time.Time) (string, time.Duration) {
+	if id.Tenant == tenanttoken.NoTenant {
 		return ReasonReservedTenant, 0
 	}
-	if c.Tenants == nil || tenant == "" {
+	if c.Tenants == nil || id.Tenant == "" {
 		return "", 0
 	}
-	return c.Tenants.Allow(tenant, now)
+	if reason, wait := c.Tenants.AllowCaller(id.Tenant, id.Caller, now); reason != "" {
+		return reason, wait
+	}
+	return c.Tenants.Allow(id.Tenant, now)
 }
 
 const (

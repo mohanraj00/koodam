@@ -243,6 +243,20 @@ func loadTenantDefaults(c controller.AppClaimCheck, rate string, burst int, refu
 	return c, nil
 }
 
+// callersMissing names the first part of the install that the limits of a caller need and that the
+// flags do not set. The controller itself finds if the gateway has the caller hook.
+func callersMissing(c controller.AppClaimCheck, e controller.EgressProxy) string {
+	switch {
+	case c.Issuer == "" || c.TenantClaim == "":
+		return "the tenant claim (apps.claimCheck.tenantClaim)"
+	case !c.TenantToken:
+		return "the tenant token (apps.claimCheck.tenantToken)"
+	case e.IP == "":
+		return "the egress proxy (egressProxy.enabled)"
+	}
+	return ""
+}
+
 // maxTenantRate is the largest default rate and the largest default burst of a tenant.
 const maxTenantRate = 1_000_000
 
@@ -876,7 +890,8 @@ func main() {
 			Namespaces:        watched,
 		}, &controller.TenantQuotaReconciler{Client: mgr.GetClient(), Customers: &gateway.SharedCustomers{
 			LiteLLM: gw, MaxAge: min(10*time.Second, tenantUsageInterval/3)},
-			Interval: tenantUsageInterval, Workers: tenantUsageWorkers, Protected: protected})
+			Interval: tenantUsageInterval, Workers: tenantUsageWorkers, Protected: protected,
+			CallersMissing: callersMissing(claim, egress)})
 		if err != nil {
 			setupLog.Error(err, "Failed to create the App controllers")
 			os.Exit(1)
