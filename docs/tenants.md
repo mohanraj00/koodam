@@ -71,6 +71,10 @@ The check examines a request after it verified the signed claim:
 | `TenantQuotaExceeded` | `429` | The file marks the tenant at its limit of the current period. |
 | `TenantRateLimited` | `429` | The token bucket of the tenant is empty. The header `Retry-After` gives the seconds until the next token. |
 | `ReservedTenant` | `403` | The claim has the reserved label `koodam-no-tenant`. The check refuses it also with no limits file. |
+| `CallerQuotaExceeded` | `429` | The file marks the caller at its limit of the current period. |
+| `CallerRateLimited` | `429` | The token bucket of the caller is empty. `Retry-After` has the same meaning. |
+
+The controller does not write limits for the callers to the file yet. See [The limits of a caller](#the-limits-of-a-caller).
 
 - The answer has the reason in the header `Koodam-Reason` and in the body. The app container does not get a refused request.
 - The ingress span of the request has the reason as its `outcome`, with the caller label and the tenant label ([app-ingress-spans.md](app-ingress-spans.md)).
