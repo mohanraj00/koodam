@@ -17,10 +17,12 @@ limitations under the License.
 package controller
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"math"
+	"slices"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -47,6 +49,10 @@ const (
 	tenantsDir = "/etc/koodam-tenants"
 	// tenantsFile is the key of the limits file in the ConfigMap.
 	tenantsFile = "tenants.json"
+	// maxExceededCallers is the largest size of the labels of the callers at their limit in one
+	// limits file, in bytes of JSON. A ConfigMap has 1 MiB at most, and the limits of the tenants
+	// must always have space.
+	maxExceededCallers = 256 << 10
 )
 
 // AppTenantLimits is the configuration of the install for a tenant label with no TenantQuota.
@@ -201,7 +207,8 @@ func (c AppClaimCheck) limits(av *corev1beta1.AppVersion, replicas int32,
 		out.App = new(podLimit(a.RequestsPerSecond, burst, replicas))
 	}
 	owners := tenantOwners(quotas)
-	for i := range quotas {
+	space := maxExceededCallers
+	for _, i := range tenantOrder(quotas) {
 		q := &quotas[i]
 		if q.Namespace != av.Namespace || (q.Spec.AppRef != nil && q.Spec.AppRef.Name != av.Spec.AppRef.Name) {
 			continue
@@ -211,16 +218,63 @@ func (c AppClaimCheck) limits(av *corev1beta1.AppVersion, replicas int32,
 		}
 		var limit appclaim.TenantLimit
 		if rl := q.Spec.RateLimit; rl != nil {
-			burst := int32(0)
-			if rl.Burst != nil {
-				burst = *rl.Burst
-			}
-			limit = podLimit(rl.RequestsPerSecond.AsApproximateFloat64(), burst, replicas)
+			limit = quotaLimit(rl, replicas)
 		}
 		limit.Exceeded = meta.IsStatusConditionTrue(q.Status.Conditions, corev1beta1.TenantQuotaExceeded)
+		if q.Spec.Callers != nil {
+			limit.Callers, space = callerLimits(q, replicas, space)
+		}
 		out.Tenants[q.Spec.Tenant] = limit
 	}
 	return out
+}
+
+// tenantOrder gives the index of each quota in the order of the tenant labels. The cache gives a
+// list in no order. Thus the same quotas always give the same file.
+func tenantOrder(quotas []corev1beta1.TenantQuota) []int {
+	order := make([]int, len(quotas))
+	for i := range order {
+		order[i] = i
+	}
+	slices.SortStableFunc(order, func(a, b int) int {
+		return cmp.Compare(quotas[a].Spec.Tenant, quotas[b].Spec.Tenant)
+	})
+	return order
+}
+
+// callerLimits gives back the limits of each caller of a tenant in one pod, and the space that
+// stays for the callers of the other tenants. With no space, a caller at its limit is not in the
+// file. The gateway then refuses its model calls, and the claim check does not refuse its requests.
+func callerLimits(q *corev1beta1.TenantQuota, replicas int32, space int) (*appclaim.CallerLimits, int) {
+	out := &appclaim.CallerLimits{}
+	if rl := q.Spec.Callers.RateLimit; rl != nil {
+		pod := quotaLimit(rl, replicas)
+		out.Rate, out.Burst = pod.Rate, pod.Burst
+	}
+	for _, c := range q.Status.Callers {
+		if !c.Exceeded {
+			continue
+		}
+		// The label in the file has JSON escapes, a comma and the quotes.
+		text, _ := json.Marshal(c.Caller)
+		if space < len(text)+1 {
+			break
+		}
+		space -= len(text) + 1
+		out.Exceeded = append(out.Exceeded, c.Caller)
+	}
+	// The status has the order of the spend. A change of this order must not change the file.
+	slices.Sort(out.Exceeded)
+	return out, space
+}
+
+// quotaLimit gives back a rate limit of a quota for one pod.
+func quotaLimit(rl *corev1beta1.TenantRateLimit, replicas int32) appclaim.TenantLimit {
+	burst := int32(0)
+	if rl.Burst != nil {
+		burst = *rl.Burst
+	}
+	return podLimit(rl.RequestsPerSecond.AsApproximateFloat64(), burst, replicas)
 }
 
 // applyTenantLimits writes the ConfigMap with the limits file of a version in the namespace of

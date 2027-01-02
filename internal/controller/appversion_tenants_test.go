@@ -19,6 +19,7 @@ package controller
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -154,6 +155,57 @@ func TestTenantLimitsOfVersion(t *testing.T) {
 	empty, _ := json.Marshal(AppClaimCheck{}.limits(av, 1, nil))
 	if string(empty) != `{}` {
 		t.Errorf("empty limits: %s", empty)
+	}
+}
+
+// The file has the rate of each caller and the callers at their limit, in a stable order.
+func TestCallerLimitsOfVersion(t *testing.T) {
+	av := &corev1beta1.AppVersion{ObjectMeta: metav1.ObjectMeta{Name: "v1", Namespace: limitsNS},
+		Spec: corev1beta1.AppVersionSpec{AppRef: corev1beta1.AppReference{Name: limitsApp}}}
+	use := func(caller string, exceeded bool) corev1beta1.TenantCallerUse {
+		return corev1beta1.TenantCallerUse{Caller: caller, Exceeded: exceeded}
+	}
+	callers := func(rate *corev1beta1.TenantRateLimit, uses ...corev1beta1.TenantCallerUse) func(*corev1beta1.TenantQuota) {
+		return func(q *corev1beta1.TenantQuota) {
+			q.Spec.Callers = &corev1beta1.TenantCallerLimits{RateLimit: rate}
+			q.Status.Callers = uses
+		}
+	}
+	claim := AppClaimCheck{Issuer: limitsIssuer, TenantClaim: limitsClaimKey}
+	rate := &corev1beta1.TenantRateLimit{RequestsPerSecond: resource.MustParse("4"), Burst: new(int32(6))}
+	a := limitsQuota("a", limitsNS, limitsTenantA, callers(rate, use("z", true), use("m", false), use("b", true)))
+	b := limitsQuota("b", limitsNS, limitsTenantB, func(q *corev1beta1.TenantQuota) { q.Status.Callers = a.Status.Callers })
+	got, _ := json.Marshal(claim.limits(av, 2, []corev1beta1.TenantQuota{b, a}))
+	want := `{"tenants":{"tenant-a":{"callers":{"rate":2,"burst":3,"exceeded":["b","z"]}},"tenant-b":{}}}`
+	if string(got) != want {
+		t.Errorf("limits %s, want %s", got, want)
+	}
+	if _, err := appclaim.ParseTenantLimits(got); err != nil {
+		t.Errorf("the check container refuses the file: %v", err)
+	}
+
+	// The labels of the callers of all the tenants have one maximum size, and the order of the
+	// list does not change the file.
+	many := make([]corev1beta1.TenantQuota, 0, 20)
+	for i := range 20 {
+		uses := make([]corev1beta1.TenantCallerUse, 0, maxStatusCallers)
+		for j := range maxStatusCallers {
+			uses = append(uses, use(fmt.Sprintf("%03d%s", j, strings.Repeat("<", 250)), true))
+		}
+		name := fmt.Sprintf("t-%02d", i)
+		many = append(many, limitsQuota(name, limitsNS, name, callers(rate, uses...)))
+	}
+	first, _ := json.Marshal(claim.limits(av, 2, many))
+	slices.Reverse(many)
+	second, _ := json.Marshal(claim.limits(av, 2, many))
+	if string(first) != string(second) {
+		t.Error("The order of the quotas changes the file.")
+	}
+	if len(first) < maxExceededCallers || len(first) > maxExceededCallers+4096 {
+		t.Errorf("The file has %d bytes.", len(first))
+	}
+	if n := len(claim.limits(av, 2, many).Tenants); n != 20 {
+		t.Errorf("The file has %d tenants, want 20.", n)
 	}
 }
 
