@@ -251,20 +251,24 @@ func callerLimits(q *corev1beta1.TenantQuota, replicas int32, space int) (*appcl
 		pod := quotaLimit(rl, replicas)
 		out.Rate, out.Burst = pod.Rate, pod.Burst
 	}
+	exceeded := make([]string, 0, len(q.Status.Callers))
 	for _, c := range q.Status.Callers {
-		if !c.Exceeded {
-			continue
+		if c.Exceeded {
+			exceeded = append(exceeded, c.Caller)
 		}
+	}
+	// The status has the order of the spend. A change of this order must not change the file, also
+	// when the space is not sufficient for all the callers.
+	slices.Sort(exceeded)
+	for _, caller := range exceeded {
 		// The label in the file has JSON escapes, a comma and the quotes.
-		text, _ := json.Marshal(c.Caller)
+		text, _ := json.Marshal(caller)
 		if space < len(text)+1 {
 			break
 		}
 		space -= len(text) + 1
-		out.Exceeded = append(out.Exceeded, c.Caller)
+		out.Exceeded = append(out.Exceeded, caller)
 	}
-	// The status has the order of the spend. A change of this order must not change the file.
-	slices.Sort(out.Exceeded)
 	return out, space
 }
 

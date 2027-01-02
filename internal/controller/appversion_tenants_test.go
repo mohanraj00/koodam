@@ -185,7 +185,7 @@ func TestCallerLimitsOfVersion(t *testing.T) {
 	}
 
 	// The labels of the callers of all the tenants have one maximum size, and the order of the
-	// list does not change the file.
+	// quotas and of the callers in a status does not change the file.
 	many := make([]corev1beta1.TenantQuota, 0, 20)
 	for i := range 20 {
 		uses := make([]corev1beta1.TenantCallerUse, 0, maxStatusCallers)
@@ -197,9 +197,12 @@ func TestCallerLimitsOfVersion(t *testing.T) {
 	}
 	first, _ := json.Marshal(claim.limits(av, 2, many))
 	slices.Reverse(many)
+	for i := range many {
+		slices.Reverse(many[i].Status.Callers)
+	}
 	second, _ := json.Marshal(claim.limits(av, 2, many))
 	if string(first) != string(second) {
-		t.Error("The order of the quotas changes the file.")
+		t.Error("The order of the quotas or of the callers changes the file.")
 	}
 	if len(first) < maxExceededCallers || len(first) > maxExceededCallers+4096 {
 		t.Errorf("The file has %d bytes.", len(first))
