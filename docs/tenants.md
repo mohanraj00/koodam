@@ -136,7 +136,7 @@ The quota for each period is in the gateway. The gateway uses the customer ID `<
 - The gateway stops the count of the spend log at a maximum (`SPEND_LOGS_PAGINATION_COUNT_CAP` in LiteLLM), and then it sets the flag `total_is_capped`. The client gives this flag with the count. A count with the flag is a minimum, not an exact count.
 - Each customer has one managed budget. Its ID starts with `kd-tenant-` and ends with a hash of the customer ID. A customer that already exists keeps its spend when it gets this budget.
 - The controller reads the spend of all customers in one call, `/customer/list`, which is at most 10 seconds old. It counts the requests with one call for each customer. After a write to a customer, or if the list fails, it reads that customer alone.
-- The customer ID is in the URL of 2 read calls to the gateway, so it can appear in the gateway access log. Use an opaque ID for the label and for the namespace ([records.md](records.md#use-opaque-ids)).
+- The customer ID is in the URL of 2 read calls to the gateway, so it can appear in the gateway access log. Use an opaque ID for the label and for the namespace ([records.md](records.md#use-opaque-ids)). With [protected records](protected-records.md), the bundled gateway writes no access log.
 
 ## The controller
 

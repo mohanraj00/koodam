@@ -77,7 +77,9 @@ func recordTables() map[string]string {
 // expectNoBodyInRecords makes one model call of the App version with a different marker in the
 // request body, the answer, the caller and the tenant. The namespace of the App is its own marker.
 // Then it searches each record of docs/records.md (#669). No output of the test has a body marker.
-func expectNoBodyInRecords(namespace, version, appURL string) {
+// With protected, the App is in apps.protectedRecords (#707). The test then also sends refused calls
+// and more markers, and only the restricted records of docs/protected-records.md can have a label.
+func expectNoBodyInRecords(namespace, version, appURL string, protected bool) {
 	GinkgoHelper()
 	random := func() string {
 		b := make([]byte, 6)
@@ -101,8 +103,27 @@ func expectNoBodyInRecords(namespace, version, appURL string) {
 	list, err := utils.ReadRecordList(string(page))
 	Expect(err).NotTo(HaveOccurred())
 
+	quotaName, path, headers := "records", "/model?token", map[string]string{}
+	if protected {
+		for _, name := range []string{"App ingress span", "Gateway log", "Gateway database log", "Manager log"} {
+			Expect(list).To(HaveKey(name))
+			list[name] = slices.DeleteFunc(list[name], func(kind string) bool {
+				return kind == utils.MarkerCaller || kind == utils.MarkerTenant
+			})
+		}
+		for _, kind := range []string{"path", "query", "sender", "baggage", "host", "model"} {
+			markers[kind] = "marker-" + kind + "-" + random()
+		}
+		markers["trace ID"] = random() + random() + "00000001"
+		// The name of a TenantQuota can be the label.
+		quotaName = tenant
+		path = "/model/" + markers["path"] + "?token&q=" + markers["query"]
+		headers = map[string]string{"X-Forwarded-For": markers["sender"], "Baggage": "id=" + markers["baggage"],
+			"Traceparent": "00-" + markers["trace ID"] + "-00000000000000a1-01"}
+	}
+
 	By("making a TenantQuota of one request")
-	quota := &corev1beta1.TenantQuota{ObjectMeta: metav1.ObjectMeta{Name: "records", Namespace: namespace},
+	quota := &corev1beta1.TenantQuota{ObjectMeta: metav1.ObjectMeta{Name: quotaName, Namespace: namespace},
 		Spec: corev1beta1.TenantQuotaSpec{Tenant: tenant, Period: corev1beta1.TenantQuotaPeriodDay, Requests: new(int64(1))}}
 	Expect(k8s.Create(ctx, quota)).To(Succeed())
 	DeferCleanup(func() {
@@ -120,23 +141,33 @@ func expectNoBodyInRecords(namespace, version, appURL string) {
 
 	By("making one App model call with a marker in each field")
 	token := claimTokenFor(caller, tenant, "")
-	status, answered := 0, false
-	Eventually(func() int {
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimSuffix(appURL, "/")+"/model?token", nil)
+	// send makes one request to the App, and gives back the status and the answer.
+	send := func(token string, more map[string]string) (int, string) {
+		GinkgoHelper()
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimSuffix(appURL, "/")+path, nil)
 		Expect(err).NotTo(HaveOccurred())
 		req.Header.Set(corev1beta1.AppVersionHeader, version)
 		req.Header.Set("Authorization", "Bearer "+token)
 		req.Header.Set("Koodam-Test-Input", markers[utils.MarkerRequest])
+		for _, h := range []map[string]string{headers, more} {
+			for name, value := range h {
+				req.Header.Set(name, value)
+			}
+		}
 		resp, err := httpClient.Do(req)
 		if err != nil {
-			return 0
+			return 0, ""
 		}
 		defer func() { _ = resp.Body.Close() }()
 		b, _ := io.ReadAll(resp.Body)
-		status, answered = resp.StatusCode, string(b) == markers[utils.MarkerResponse]
+		return resp.StatusCode, string(b)
+	}
+	answer := ""
+	Eventually(func() (status int) {
+		status, answer = send(token, nil)
 		return status
 	}, 2*time.Minute, 2*time.Second).Should(Equal(http.StatusOK), "The request to the App did not work.")
-	Expect(answered).To(BeTrue(), "The App did not get the marker of the model answer.")
+	Expect(answer == markers[utils.MarkerResponse]).To(BeTrue(), "The App did not get the marker of the model answer.")
 
 	By("waiting for the manager to write the exceeded quota, and then raising the quota")
 	Eventually(condition(corev1beta1.TenantQuotaExceeded), 3*time.Minute, 2*time.Second).Should(BeTrue(),
@@ -147,6 +178,11 @@ func expectNoBodyInRecords(namespace, version, appURL string) {
 		limits, err = utils.Stdout(exec.Command("kubectl", "-n", checks, "get", "configmap", check, "-o", "yaml"))
 		return err == nil && strings.Contains(limits, tenant)
 	}, time.Minute, time.Second).Should(BeTrue(), "The limits file does not have the tenant.")
+	if protected {
+		By("sending a request of a tenant at its quota")
+		Eventually(func() int { status, _ := send(token, nil); return status }, 3*time.Minute, 2*time.Second).
+			Should(Equal(http.StatusTooManyRequests), "The claim check did not refuse the tenant.")
+	}
 	Eventually(func() error {
 		q := &corev1beta1.TenantQuota{}
 		if err := k8s.Get(ctx, client.ObjectKeyFromObject(quota), q); err != nil {
@@ -156,6 +192,10 @@ func expectNoBodyInRecords(namespace, version, appURL string) {
 		return k8s.Update(ctx, q)
 	}, time.Minute, time.Second).Should(Succeed())
 	Eventually(condition(corev1beta1.TenantQuotaExceeded), 2*time.Minute, 2*time.Second).Should(BeFalse())
+
+	if protected {
+		expectRefusals(namespace, version, token, markers, send)
+	}
 
 	By("making a customer lookup of the gateway")
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, gatewayURL+"/customer/info?end_user_id="+
@@ -249,6 +289,20 @@ func expectNoBodyInRecords(namespace, version, appURL string) {
 		Expect(tables).To(HaveKey(name), "The gateway database has no record of the call.")
 	}
 
+	if protected {
+		for i := range records {
+			r := &records[i]
+			switch r.Name {
+			case "App ingress span", "Egress span", "Gateway guard line":
+				Expect(strings.Contains(r.Text, `"profile":"protected"`)).To(BeTrue(), r.Name+" has no protected record.")
+			}
+			r.Need = slices.DeleteFunc(r.Need, func(kind string) bool { return !slices.Contains(list[r.Name], kind) })
+			if r.Name == "Gateway log" {
+				r.Need = nil
+			}
+		}
+	}
+
 	By("searching each record for each marker")
 	slices.SortFunc(records, func(a, b utils.Record) int { return strings.Compare(a.Name, b.Name) })
 	report, err := utils.SearchRecords(list, records, markers)
@@ -257,4 +311,65 @@ func expectNoBodyInRecords(namespace, version, appURL string) {
 	}
 	AddReportEntry("The search of the records", strings.Join(report, "\n"))
 	Expect(err).NotTo(HaveOccurred())
+}
+
+// expectRefusals sends the calls that the claim check, the gateway and the egress proxy refuse,
+// each with a marker.
+func expectRefusals(namespace, version, token string, markers map[string]string,
+	send func(string, map[string]string) (int, string)) {
+	GinkgoHelper()
+	By("waiting until the claim check accepts the tenant again")
+	Eventually(func() int { status, _ := send(token, nil); return status }, 3*time.Minute, 2*time.Second).
+		Should(Equal(http.StatusOK))
+
+	By("sending a token with a wrong signature and a malformed token")
+	for _, bad := range []string{token[:strings.LastIndex(token, ".")+1] + strings.Repeat("A", 86), markers[utils.MarkerCaller]} {
+		status, _ := send(bad, nil)
+		Expect(status).To(Equal(http.StatusUnauthorized))
+	}
+
+	By("making a model call that the gateway refuses")
+	status, answer := send(token, map[string]string{"X-Test-Model": markers["model"]})
+	Expect(status).To(Equal(http.StatusOK))
+	Expect(strings.HasPrefix(answer, "4")).To(BeTrue(), "The gateway did not refuse the model.")
+
+	By("calling a host that the egress proxy refuses or cannot reach")
+	cmd := exec.Command("kubectl", "-n", namespace, "exec", "-i", "deployment/kd-"+version, "--", "python", "-c", `
+import os, sys, urllib.error, urllib.request
+proxy = urllib.request.ProxyHandler({"http": os.environ["KOODAM_GATEWAY_URL"]})
+try:
+    print(urllib.request.build_opener(proxy).open("http://" + sys.stdin.read() + ".invalid/", timeout=30).status)
+except urllib.error.HTTPError as e:
+    print(e.code)
+`)
+	cmd.Stdin = strings.NewReader(markers["host"])
+	out, err := cmd.Output()
+	Expect(err == nil).To(BeTrue(), "The call to the host did not run.")
+	Expect(strings.TrimSpace(string(out))).To(MatchRegexp("^[45]..$"))
+}
+
+// protectApp adds the App to apps.protectedRecords with the Helm arguments of the spec. It waits
+// until the new pods of each part run and the old pods are gone, because an old pod writes the
+// default record.
+func protectApp(namespace, app, version string, args ...string) {
+	GinkgoHelper()
+	By("adding the App to the list of the protected records")
+	installChart(append(args, "--set", "apps.protectedRecords[0]="+namespace+"/"+app)...)
+	forwardGateway()
+	Eventually(func(g Gomega) {
+		checks, name := claimCheckOf(g, systemNS, namespace, version)
+		out, err := utils.Stdout(exec.Command("kubectl", "-n", checks, "get", "deployment/"+name, "-o", "yaml"))
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(strings.Contains(out, "--protected-records")).To(BeTrue(), "The claim check is not protected.")
+	}, 2*time.Minute, time.Second).Should(Succeed())
+	checks, _ := expectClaimCheck(systemNS, namespace, version)
+	Eventually(func(g Gomega) {
+		for _, ns := range []string{systemNS, checks} {
+			pods := &corev1.PodList{}
+			g.Expect(k8s.List(ctx, pods, client.InNamespace(ns))).To(Succeed())
+			for _, pod := range pods.Items {
+				g.Expect(pod.DeletionTimestamp).To(BeNil(), "The old pod %s is not gone.", pod.Name)
+			}
+		}
+	}, 3*time.Minute, time.Second).Should(Succeed())
 }

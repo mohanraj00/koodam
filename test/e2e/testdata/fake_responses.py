@@ -1,7 +1,9 @@
 # A fake upstream model for the e2e tests. It answers POST /v1/responses with a fixed text, as
 # a stream of server-sent events or as one JSON object. The gateway sends the Codex calls to it,
-# because the LiteLLM mock_response cannot stream the Responses API. It reads no key and calls
-# no real model.
+# because the LiteLLM mock_response cannot stream the Responses API. It calls no real
+# model. GET / gives the SHA-256 of the key of the last call. A key with the word "refused"
+# gets the status 401 and an error text that has the key, as some providers do.
+import hashlib
 import json
 import re
 import time
@@ -37,12 +39,19 @@ def message(status, text):
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
+    last_key = ""
+
     def do_GET(self):
-        self.send_json({"status": "ok"})
+        self.send_json({"status": "ok", "lastKey": Handler.last_key})
 
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
         model = body.get("model", "fake")
+        key = self.headers.get("Authorization", "").removeprefix("Bearer ")
+        Handler.last_key = hashlib.sha256(key.encode()).hexdigest()
+        if "refused" in key:
+            self.send_json({"error": {"message": "Incorrect API key provided: " + key}}, 401)
+            return
         if not urlparse(self.path).path.rstrip("/").endswith("/responses"):
             self.send_json({"error": {"message": "not found"}}, 404)
             return
