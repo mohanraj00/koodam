@@ -16,7 +16,8 @@
 The hook examines the tool replies and the documents of each model request with fixed rules. It
 records, marks or blocks a match, as the policy in KOODAM_GUARD_POLICY says. For each new block, it
 writes one JSON line with no content. The guard is a tripwire for known forms, not a defense.
-docs/gateway-guard.md has the design and the line contract.
+docs/gateway-guard.md has the design and the line contract. A line of an App in KOODAM_PROTECTED_APPS
+has no digest and no model name (docs/protected-records.md).
 """
 import collections
 import datetime
@@ -80,6 +81,8 @@ def load_policy(text):
 
 
 POLICY, VERSION = load_policy(os.environ.get("KOODAM_GUARD_POLICY", ""))
+# The Apps with the protected record, as namespace/name.
+PROTECTED = frozenset(filter(None, os.environ.get("KOODAM_PROTECTED_APPS", "").split(",")))
 
 
 def notice(rules):
@@ -175,6 +178,12 @@ def identity(key):
     return (namespace if isinstance(namespace, str) else None), (alias if isinstance(alias, str) else None)
 
 
+def protected(key):
+    """Tell if the key is of an App with the protected record. The key metadata comes from the controller."""
+    metadata = getattr(key, "metadata", None)
+    return isinstance(metadata, dict) and "%s/%s" % (metadata.get("namespace"), metadata.get("app")) in PROTECTED
+
+
 def write(line):
     line = {k: v for k, v in line.items() if v is not None}
     print(json.dumps(line, separators=(",", ":")), file=sys.stdout, flush=True)
@@ -199,7 +208,11 @@ class GuardHook(CustomLogger):
                 "namespace": namespace, "keyAlias": alias}
         if not isinstance(data, dict):
             return data
-        model = data.get("model") if isinstance(data.get("model"), str) else None
+        hidden = protected(user_api_key_dict)
+        if hidden:
+            base.update(v=2, profile="protected")
+        none = None if hidden else ""
+        model = data.get("model") if isinstance(data.get("model"), str) and not hidden else None
         matched = []
         try:
             for source, texts in blocks(data):
@@ -213,14 +226,14 @@ class GuardHook(CustomLogger):
                     rules = detect(examined.decode("utf-8", "ignore"))
                     self.remember(entry, rules)
                     write(dict(base, time=now(), outcome=OUTCOMES[POLICY["action"]] if rules else "clean",
-                               rules=rules, source=source, digest=digest, bytes=size,
+                               rules=rules, source=source, digest=None if hidden else digest, bytes=size,
                                truncated=size > len(examined), model=model))
                 else:
                     self.seen.move_to_end(entry)
                 if rules:
                     matched.append((texts, rules, digest))
         except Exception:  # noqa: BLE001 - the guard fails open, and the egress policy is the boundary.
-            write(dict(base, time=now(), outcome="error", rules=[], source="request", digest="", bytes=0,
+            write(dict(base, time=now(), outcome="error", rules=[], source="request", digest=none, bytes=0,
                        truncated=False, model=model, reason="hook-error"))
             return data
         if matched and POLICY["action"] == "block":

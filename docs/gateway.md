@@ -365,7 +365,7 @@ The chart renders each item as an env variable with `secretKeyRef`. Thus the key
 
 Do not put a key value in `modelList`. Helm writes `modelList` into a ConfigMap and the release values.
 
-Each item of `extraEnvFromSecrets` needs `name`, `secretName` and `secretKey`. The `name` must not be a variable of [the settings that can store a body](records.md#the-settings-that-can-store-a-body). The `name` must not be `LITELLM_MASTER_KEY`, `POSTGRES_PASSWORD` or `DATABASE_URL`, because the chart sets these variables. If you change a key in the Secret, restart LiteLLM with `kubectl rollout restart deployment/<fullname>-litellm`.
+Each item of `extraEnvFromSecrets` needs `name`, `secretName` and `secretKey`. The `name` must not be a variable of [the settings that can store a body](records.md#the-settings-that-can-store-a-body). The `name` must not be `LITELLM_MASTER_KEY`, `POSTGRES_PASSWORD`, `DATABASE_URL` or a variable of Koodam that starts with `KOODAM_`, because the chart sets these variables. If you change a key in the Secret, restart LiteLLM with `kubectl rollout restart deployment/<fullname>-litellm`.
 
 ### A provider key of the caller
 
