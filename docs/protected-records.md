@@ -202,4 +202,14 @@ The gateway check is not a part of CI. It needs docker and helm, and it starts t
 python3 -B hack/protected-gateway-check/check.py
 ```
 
-No test runs all parts together in a cluster. No test has a trace collector, because Koodam has no exporter.
+The kind test `test/e2e/records_test.go` runs all parts together in a cluster. It adds an App to the list and then sends these calls:
+
+- a call that succeeds;
+- a call of a tenant at its quota;
+- a call with a wrong signature, and a call with a malformed token;
+- a model call that the gateway refuses;
+- a call to a host that the egress proxy cannot reach.
+
+The calls have markers in the caller, the tenant, the body, the path, the query, the sender address, the trace ID, the baggage, the host and the model name. The test then searches each record of [records.md](records.md). Only the restricted quota records can have the tenant, and no record can have a different marker. The namespace is a name that the operator gives.
+
+No test has a trace collector, because Koodam has no exporter.
