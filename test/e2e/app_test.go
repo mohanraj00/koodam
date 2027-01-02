@@ -110,6 +110,9 @@ class H(http.server.BaseHTTPRequestHandler):
             "x-litellm-customer-id": OTHER, "x-litellm-end-user-id": OTHER}
         if "token" in self.path:
             headers["Koodam-Tenant-Token"] = self.headers.get("Koodam-Tenant-Token", "")
+        forged = self.headers.get("X-Test-Forged-Caller")
+        if forged:
+            headers["Koodam-Caller"] = forged
         caller = self.headers.get("X-Test-Caller-Key")
         if caller:
             headers["Koodam-Provider-Key"] = caller
@@ -777,8 +780,13 @@ for a in sys.argv[1:]:
 
 	// The list stays for the next specs, because they do not read the records.
 	It("keeps no label of a call in the records of a protected App", func() {
-		protectApp(appNS, appName, v1, chartArgs...)
+		protectApp(appNS, appName, v1, "--protected-records", chartArgs...)
 		expectNoBodyInRecords(appNS, v1, localURL, true)
+	})
+
+	It("refuses a caller of a tenant at its limit, and keeps the caller out of the protected records", func() {
+		protectApp(appNS, appName, v1, "--tenant-token-caller", append(chartArgs, "--set", "tenants.callerLimits=true")...)
+		expectCallerLimits(appNS, v1, localURL)
 	})
 
 	It("drains a retiring version and then revokes its key", func() {

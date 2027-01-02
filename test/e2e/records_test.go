@@ -350,8 +350,8 @@ except urllib.error.HTTPError as e:
 
 // protectApp adds the App to apps.protectedRecords with the Helm arguments of the spec. It waits
 // until the new pods of each part run and the old pods are gone, because an old pod writes the
-// default record.
-func protectApp(namespace, app, version string, args ...string) {
+// default record. The flag is a flag of the new claim check.
+func protectApp(namespace, app, version, flag string, args ...string) {
 	GinkgoHelper()
 	By("adding the App to the list of the protected records")
 	installChart(append(args, "--set", "apps.protectedRecords[0]="+namespace+"/"+app)...)
@@ -360,7 +360,7 @@ func protectApp(namespace, app, version string, args ...string) {
 		checks, name := claimCheckOf(g, systemNS, namespace, version)
 		out, err := utils.Stdout(exec.Command("kubectl", "-n", checks, "get", "deployment/"+name, "-o", "yaml"))
 		g.Expect(err).NotTo(HaveOccurred())
-		g.Expect(strings.Contains(out, "--protected-records")).To(BeTrue(), "The claim check is not protected.")
+		g.Expect(strings.Contains(out, flag)).To(BeTrue(), "The claim check does not have "+flag+".")
 	}, 2*time.Minute, time.Second).Should(Succeed())
 	checks, _ := expectClaimCheck(systemNS, namespace, version)
 	Eventually(func(g Gomega) {
