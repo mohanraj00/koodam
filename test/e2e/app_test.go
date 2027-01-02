@@ -155,6 +155,8 @@ var _ = Describe("Thin App", Ordered, Label("app"), func() {
 	var fwd *exec.Cmd
 	// token is the signed claim of each request of call. With no token, call sends no claim.
 	var token string
+	// chartArgs are the Helm arguments of the spec.
+	var chartArgs []string
 
 	gatewayObject := func(kind, namespace, name string, spec map[string]any) *unstructured.Unstructured {
 		u := &unstructured.Unstructured{Object: map[string]any{"spec": spec}}
@@ -238,7 +240,8 @@ var _ = Describe("Thin App", Ordered, Label("app"), func() {
 			anonymousValues(appNS)+callerKeyValues()),
 			0o600)).To(Succeed())
 		By("upgrading the chart with the egress proxy and the claim check")
-		installChart("-f", proxy, "-f", claimValues())
+		chartArgs = []string{"-f", proxy, "-f", claimValues()}
+		installChart(chartArgs...)
 		forwardGateway()
 		DeferCleanup(func() {
 			if fwd != nil && fwd.Process != nil {
@@ -765,11 +768,17 @@ for a in sys.argv[1:]:
 	})
 
 	It("keeps no body of a model call in a record, and each label only in the records of the page", func() {
-		expectNoBodyInRecords(appNS, v1, localURL)
+		expectNoBodyInRecords(appNS, v1, localURL, false)
 	})
 
 	It("uses the provider key of a caller for one call, and keeps it out of the gateway", func() {
 		expectCallerKey(appNS, v1, v2, localURL, token)
+	})
+
+	// The list stays for the next specs, because they do not read the records.
+	It("keeps no label of a call in the records of a protected App", func() {
+		protectApp(appNS, appName, v1, chartArgs...)
+		expectNoBodyInRecords(appNS, v1, localURL, true)
 	})
 
 	It("drains a retiring version and then revokes its key", func() {
